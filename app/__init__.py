@@ -1228,6 +1228,59 @@ def create_app(config_name=None):
     except Exception as e:
         logging.warning(f"[Migration] wa_prospectos_base fecha_wa: {e}")
 
+    # Migración: Estudio Creativo — tabla creative_projects + columnas en content_proposals
+    try:
+        with app.app_context():
+            from app.extensions import db
+            from sqlalchemy import text
+            # Tabla principal de proyectos creativos
+            db.session.execute(text("""
+                CREATE TABLE IF NOT EXISTS creative_projects (
+                    id               SERIAL PRIMARY KEY,
+                    nombre           VARCHAR(300) NOT NULL,
+                    objetivo         TEXT,
+                    pilar            VARCHAR(50),
+                    estado           VARCHAR(30) NOT NULL DEFAULT 'en_desarrollo',
+                    plantilla_origen VARCHAR(100),
+                    canvas_data      JSONB NOT NULL DEFAULT '{}',
+                    contexto         TEXT DEFAULT '',
+                    conversaciones   JSONB NOT NULL DEFAULT '{}',
+                    resultados_hist  JSONB NOT NULL DEFAULT '{}',
+                    version          INTEGER NOT NULL DEFAULT 1,
+                    created_by       INTEGER REFERENCES users(id),
+                    created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
+                    updated_at       TIMESTAMP NOT NULL DEFAULT NOW()
+                )
+            """))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_cp_created_by ON creative_projects(created_by)"
+            ))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_cp_estado ON creative_projects(estado)"
+            ))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_cp_pilar ON creative_projects(pilar)"
+            ))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_cp_updated_at ON creative_projects(updated_at DESC)"
+            ))
+            # 5 columnas nuevas en content_proposals
+            for col_sql in [
+                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS proyecto_id INTEGER REFERENCES creative_projects(id)",
+                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS pilar VARCHAR(50)",
+                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS red_social VARCHAR(30)",
+                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS formato VARCHAR(30)",
+                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS nodo_origen VARCHAR(50)",
+            ]:
+                db.session.execute(text(col_sql))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_cp_proposals_proyecto ON content_proposals(proyecto_id)"
+            ))
+            db.session.commit()
+            logging.info('[Migration] ✅ creative_projects + content_proposals estudio columns OK')
+    except Exception as e:
+        logging.warning(f'[Migration] creative_projects: {e}')
+
     return app
 
 

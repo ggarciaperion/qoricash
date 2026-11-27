@@ -1,542 +1,609 @@
 {% extends "base.html" %}
-{% block title %}Entrega de Hoy — Estudio Creativo{% endblock %}
+
+{% block title %}Estudio Creativo — QoriCash{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='libs/drawflow/drawflow.min.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/estudio_creativo.css') }}">
+{% endblock %}
 
 {% block content %}
-<div class="contenido-wrap">
+<div class="estudio-wrapper" id="estudioApp" x-data="estudio()">
 
-  <div class="page-header-bar d-flex align-items-center justify-content-between mb-3">
-    <div>
-      <h1 class="page-title mb-0">
-        <i class="bi bi-stars me-2" style="color:#00DEA8"></i>Estudio Creativo
-      </h1>
-      <p class="text-muted small mb-0">Entrega diaria · {{ hoy_str }}</p>
-    </div>
-  </div>
-
-  {# ── Tabs ─────────────────────────────────────────────────────────────────── #}
-  <ul class="nav nav-tabs estudio-tabs mb-4">
-    <li class="nav-item">
-      <a class="nav-link {% if active_tab=='hoy' %}active{% endif %}"
-         href="{{ url_for('contenido.hoy') }}">
-        <i class="bi bi-sun me-1"></i>Entrega de Hoy
-      </a>
-    </li>
-    <li class="nav-item">
-      <a class="nav-link {% if active_tab=='agentes' %}active{% endif %}"
-         href="{{ url_for('contenido.agentes') }}">
-        <i class="bi bi-cpu me-1"></i>Agentes
-      </a>
-    </li>
-    <li class="nav-item">
-      <a class="nav-link {% if active_tab=='index' %}active{% endif %}"
-         href="{{ url_for('contenido.index') }}">
-        <i class="bi bi-grid-3x3-gap me-1"></i>Contenidos
-      </a>
-    </li>
-    <li class="nav-item">
-      <a class="nav-link {% if active_tab=='calendario' %}active{% endif %}"
-         href="{{ url_for('contenido.calendario') }}">
-        <i class="bi bi-calendar3 me-1"></i>Calendario
-      </a>
-    </li>
-    <li class="nav-item">
-      <a class="nav-link {% if active_tab=='configuracion' %}active{% endif %}"
-         href="{{ url_for('contenido.configuracion') }}">
-        <i class="bi bi-sliders me-1"></i>Configuración
-      </a>
-    </li>
-  </ul>
-
-  {# ── Estado de la entrega ─────────────────────────────────────────────────── #}
-  {% if not entrega %}
-  <div class="card border-0 shadow-sm mb-4" style="border-left:4px solid #00DEA8 !important;">
-    <div class="card-body text-center py-5">
-      <i class="bi bi-calendar-plus fs-1 mb-3 d-block" style="color:#00DEA8"></i>
-      <h5 class="fw-semibold mb-2">Sin entrega para hoy</h5>
-      <p class="text-muted mb-4">
-        La entrega diaria se puede generar manualmente o se programa automáticamente a las 5–6 AM Lima.
-      </p>
-      <button class="btn btn-success btn-lg px-4" onclick="generarDiario()">
-        <i class="bi bi-play-circle me-2"></i>Generar ahora
-      </button>
-    </div>
-  </div>
-
-  {% else %}
-  {# ── Resumen de estado ──────────────────────────────────────────────────── #}
-  <div class="row g-3 mb-4">
-    <div class="col-6 col-md-3">
-      <div class="card border-0 shadow-sm text-center py-3">
-        <div class="fs-2 fw-bold" style="color:#0ea5e9">
-          {{ noticias|length }}/3
-        </div>
-        <div class="text-muted small">Noticias</div>
-      </div>
-    </div>
-    <div class="col-6 col-md-3">
-      <div class="card border-0 shadow-sm text-center py-3">
-        <div class="fs-2 fw-bold" style="color:#f59e0b">
-          {{ comercial|length }}/3
-        </div>
-        <div class="text-muted small">Comercial</div>
-      </div>
-    </div>
-    <div class="col-6 col-md-3">
-      <div class="card border-0 shadow-sm text-center py-3">
-        {% set prompts_ok = (noticias + comercial)|selectattr('flow_prompt')|list|length %}
-        <div class="fs-2 fw-bold" style="color:#8b5cf6">{{ prompts_ok }}/6</div>
-        <div class="text-muted small">Prompts listos</div>
-      </div>
-    </div>
-    <div class="col-6 col-md-3">
-      <div class="card border-0 shadow-sm text-center py-3">
-        {% set status_color = {'listo':'#00DEA8','parcial':'#f59e0b','generando':'#0ea5e9','error':'#ef4444'} %}
-        <div class="fw-bold" style="color:{{ status_color.get(entrega.status,'#6b7280') }};font-size:.78rem;line-height:1.3">
-          {% if entrega.status == 'generando' %}
-            <i class="bi bi-hourglass-split d-block fs-4 mb-1"></i>Generando…
-          {% elif entrega.status == 'listo' %}
-            <i class="bi bi-file-earmark-text d-block fs-4 mb-1"></i>Textos y prompts<br>listos
-          {% elif entrega.status == 'parcial' %}
-            <i class="bi bi-exclamation-circle-fill d-block fs-4 mb-1"></i>Incompleta
-          {% else %}
-            <i class="bi bi-x-circle-fill d-block fs-4 mb-1"></i>Error
-          {% endif %}
-        </div>
-        <div class="text-muted small">
-          {% if entrega.generado_at %}{{ entrega.generado_at.strftime('%H:%M') }}{% else %}—{% endif %}
-        </div>
-      </div>
-    </div>
-  </div>
-
-  {# ── Advertencia: categorías faltantes ─────────────────────────────────── #}
-  {% if cats_faltantes|default([]) %}
-  <div class="alert alert-warning d-flex align-items-start gap-2 mb-4">
-    <i class="bi bi-exclamation-triangle-fill fs-5 mt-1 flex-shrink-0"></i>
-    <div>
-      <strong>Entrega incompleta</strong> — faltan noticias de:
-      {% for cat in cats_faltantes|default([]) %}
-        <span class="badge bg-warning text-dark ms-1">{{ cat }}</span>
-      {% endfor %}
-      <div class="mt-1 small text-muted">
-        El Investigador no encontró noticias para estas categorías en las últimas 48 h.
-        Podés regenerar la entrega completa cuando haya más fuentes disponibles.
-      </div>
-    </div>
-  </div>
-  {% endif %}
-
-  {# ── Nota de estado: recursos visuales pendientes ─────────────────────── #}
-  {% if entrega.status in ('listo', 'parcial') %}
-  <div class="alert alert-info d-flex align-items-start gap-2 mb-4 py-2">
-    <i class="bi bi-info-circle fs-5 mt-1 flex-shrink-0"></i>
-    <div class="small">
-      <strong>Textos y prompts editoriales listos.</strong>
-      Los recursos visuales (imagen/video) deben generarse externamente con los prompts de Gemini/Flow
-      y cargarse en cada pieza. La aprobación final requiere el recurso cargado.
-    </div>
-  </div>
-  {% endif %}
-
-  {# Estado generando — polling #}
-  {% if entrega.status == 'generando' %}
-  <div class="alert alert-info d-flex align-items-center mb-4" id="pollingAlert">
-    <div class="spinner-border spinner-border-sm me-3" role="status"></div>
-    <div>Generando la entrega… la página se actualizará automáticamente.</div>
-  </div>
-  <script>
-    setTimeout(() => location.reload(), 15000);
-  </script>
-  {% endif %}
-
-  {# Acciones globales #}
-  <div class="d-flex gap-2 mb-4 flex-wrap">
-    {% if pipeline %}
-    <a href="{{ url_for('contenido.pipeline_detail', pid=pipeline.id) }}"
-       class="btn btn-outline-secondary btn-sm">
-      <i class="bi bi-diagram-3 me-1"></i>Ver pipeline #{{ pipeline.id }}
-    </a>
-    {% endif %}
-    {% if entrega.status in ('listo','parcial','error') %}
-    <button class="btn btn-outline-success btn-sm" onclick="generarDiario(true)">
-      <i class="bi bi-arrow-repeat me-1"></i>Regenerar
+  <!-- TOP BAR -->
+  <div class="estudio-topbar">
+    <button class="btn-sm2" @click="pizqV=!pizqV" title="Panel izquierdo">
+      <i class="bi bi-layout-sidebar"></i>
     </button>
-    {% endif %}
+    <span style="font-size:11px;color:#374151;">Estudio Creativo /</span>
+    <input class="proyecto-nombre-input" type="text"
+           :value="proy ? proy.nombre : ''"
+           @blur="renombrar($event.target.value)"
+           :disabled="!proy"
+           placeholder="Selecciona o crea un proyecto...">
+    <span class="save-status" :class="ssClass" x-text="ssLabel"></span>
+    <!-- Market context pill -->
+    <template x-if="mercadoCtx && mercadoCtx.disponible && mercadoCtx.usdpen">
+      <div class="mkt-pill" :title="mercadoCtx.vigente ? 'Actualizado hace '+mercadoCtx.age_min+' min' : 'Datos desactualizados'">
+        <span class="mkt-tc" x-text="'S/'+mercadoCtx.usdpen?.toFixed(4)"></span>
+        <span class="mkt-chg" :class="(mercadoCtx.usdpen_chg||0)>=0?'up':'down'"
+              x-text="((mercadoCtx.usdpen_chg||0)>=0?'+':'')+((mercadoCtx.usdpen_chg||0).toFixed(2))+'%'"></span>
+        <span class="mkt-ts" x-text="mercadoCtx.captured_at_str"></span>
+        <template x-if="mercadoCtx.analisis">
+          <span x-text="mercadoCtx.analisis.trend==='alza'?'↑':mercadoCtx.analisis.trend==='baja'?'↓':'→'"
+                :style="mercadoCtx.analisis.trend==='alza'?'color:#22c55e':mercadoCtx.analisis.trend==='baja'?'color:#ef4444':'color:#94a3b8'"></span>
+        </template>
+      </div>
+    </template>
+    <template x-if="!mercadoCtx || !mercadoCtx.disponible">
+      <span class="mkt-nodata">Sin datos de mercado</span>
+    </template>
+    <div style="flex:1;"></div>
+    <button class="btn-sm2" @click="abrirModal()"><i class="bi bi-plus-lg"></i> Nuevo</button>
+    <button class="btn-sm2" x-show="proy" @click="duplicar()" title="Duplicar proyecto">
+      <i class="bi bi-copy"></i>
+    </button>
+    <button class="btn-sm2" x-show="proy && modificado"
+            @click="guardar()" title="Guardar cambios"
+            style="border-color:#22c55e;color:#22c55e;">
+      <i class="bi bi-save"></i> Guardar
+    </button>
+    <button class="btn-sm2" @click="pderV=!pderV" title="Panel derecho">
+      <i class="bi bi-layout-sidebar-reverse"></i>
+    </button>
   </div>
 
-  {# ── Noticias ─────────────────────────────────────────────────────────────── #}
-  <h5 class="fw-semibold mb-3">
-    <i class="bi bi-newspaper me-2" style="color:#0ea5e9"></i>Noticias
-    <span class="badge bg-primary ms-1">{{ noticias|length }}</span>
-  </h5>
+  <!-- BODY -->
+  <div class="estudio-body">
 
-  {% if noticias %}
-  <div class="row g-3 mb-5">
-    {% for p in noticias %}
-    <div class="col-md-4" id="card-{{ p.id }}">
-      <div class="card border-0 shadow-sm h-100 pieza-card"
-           style="border-top:3px solid #0ea5e9 !important;">
-        <div class="card-body d-flex flex-column">
+    <!-- PANEL IZQ -->
+    <div class="panel-izq" :class="{collapsed: !pizqV}">
 
-          {# Header #}
-          <div class="d-flex align-items-start justify-content-between mb-2">
-            <div>
-              <span class="badge me-1"
-                    style="background:{% if p.noticia_category=='nacional' %}#0ea5e9{% elif p.noticia_category=='mercados' %}#8b5cf6{% else %}#10b981{% endif %}">
-                {{ p.noticia_category|title if p.noticia_category else 'Internacional' }}
-              </span>
-              {% set rs_color = {'prompt_listo':'secondary','recurso_pendiente':'warning','recurso_cargado':'primary','pendiente_aprobacion':'warning','aprobado':'success','planificado':'info'} %}
-              <span class="badge bg-{{ rs_color.get(p.resource_status or 'prompt_listo','secondary') }}">
-                {{ p.resource_status_badge[1] }}
-              </span>
+      <!-- Ideas del día -->
+      <div class="pnl-section">
+        <div class="pnl-header" @click="sIdeas=!sIdeas">
+          <span>💡 IDEAS HOY — {{ hoy_str }}</span>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button class="btn-sm2" style="padding:2px 7px;font-size:10px;"
+                    @click.stop="recargarIdeas()" title="Regenerar">
+              <i class="bi bi-arrow-clockwise"></i>
+            </button>
+            <i :class="sIdeas ? 'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+          </div>
+        </div>
+        <!-- Pillar filter chips -->
+        <div class="pilar-chips">
+          <button class="pilar-chip" :class="{active:filtroIdeas===''}" @click="filtrarIdeas('')">Todas</button>
+          <button class="pilar-chip" :class="{active:filtroIdeas==='mercados'}" @click="filtrarIdeas('mercados')" style="color:#3b82f6;">Mercados</button>
+          <button class="pilar-chip" :class="{active:filtroIdeas==='educacion'}" @click="filtrarIdeas('educacion')" style="color:#8b5cf6;">Educación</button>
+          <button class="pilar-chip" :class="{active:filtroIdeas==='marca'}" @click="filtrarIdeas('marca')" style="color:#f59e0b;">Marca</button>
+          <button class="pilar-chip" :class="{active:filtroIdeas==='comercial'}" @click="filtrarIdeas('comercial')" style="color:#ef4444;">Comercial</button>
+          <button class="pilar-chip" :class="{active:filtroIdeas==='interaccion'}" @click="filtrarIdeas('interaccion')" style="color:#10b981;">Comunidad</button>
+        </div>
+        <div class="pnl-body" x-show="sIdeas" style="max-height:270px;overflow-y:auto;">
+          <template x-if="cargandoIdeas">
+            <div style="text-align:center;padding:14px;color:#4a5568;font-size:11px;">
+              <span class="spi"></span> Cargando ideas...
             </div>
-            <span class="text-muted small">#{{ p.id }}</span>
+          </template>
+          <template x-for="idea in ideas" :key="idea.id">
+            <div class="idea-card">
+              <div class="idea-pilar" :class="'pilar-'+(idea.pilar||'')" x-text="idea.pilar_label||idea.pilar"></div>
+              <div class="idea-titulo" x-text="idea.titulo"></div>
+              <div class="idea-desc"  x-text="idea.descripcion"></div>
+              <template x-if="idea.angulo_sugerido">
+                <div style="font-size:9px;color:#38bdf8;margin-top:2px;" x-text="'📊 '+idea.angulo_sugerido"></div>
+              </template>
+              <div class="idea-acciones">
+                <button @click="usarIdea(idea)">↗ Crear proyecto</button>
+                <button @click="desarrollarIdeaConAsistente(idea)">💬 Explorar</button>
+              </div>
+            </div>
+          </template>
+          <template x-if="!cargandoIdeas && ideas.length===0">
+            <p style="font-size:11px;color:#374151;text-align:center;padding:10px;">Sin ideas para este filtro</p>
+          </template>
+          <div style="display:flex;gap:5px;margin-top:6px;">
+            <input class="inp" x-model="temaLibre" placeholder="Buscar tema específico..."
+                   style="height:30px;font-size:11px;" @keydown.enter="buscarTema()">
+            <button class="btn-sm2" @click="buscarTema()"><i class="bi bi-search"></i></button>
           </div>
+        </div>
+      </div>
 
-          <h6 class="fw-semibold mb-2" style="font-size:.875rem">{{ p.topic }}</h6>
+      <!-- Paleta de nodos -->
+      <div class="pnl-section">
+        <div class="pnl-header" @click="sPaleta=!sPaleta">
+          <span>⬡ NODOS</span>
+          <i :class="sPaleta?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+        </div>
+        <div class="pnl-body" x-show="sPaleta" style="max-height:210px;overflow-y:auto;">
+          <template x-for="n in NODOS" :key="n.tipo">
+            <div class="nodo-pal-item" draggable="true"
+                 @dragstart="dstart($event,n.tipo)"
+                 @click="addNodo(n.tipo)">
+              <div class="nodo-dot" :class="'dot-'+n.tipo"></div>
+              <span x-text="n.emoji+' '+n.label"></span>
+            </div>
+          </template>
+        </div>
+      </div>
 
-          <p class="text-muted small mb-2" style="flex:1; overflow:hidden;
-             display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;">
-            {{ p.text_body|truncate(200) }}
-          </p>
+      <!-- Proyectos -->
+      <div class="pnl-section">
+        <div class="pnl-header" @click="sProyectos=!sProyectos">
+          <span>📁 PROYECTOS</span>
+          <i :class="sProyectos?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+        </div>
+        <div class="pnl-body" x-show="sProyectos" style="max-height:170px;overflow-y:auto;">
+          <template x-for="p in proyectos" :key="p.id">
+            <div class="proy-item" :class="{activo: proy && proy.id===p.id}"
+                 @click="abrirProy(p.id)">
+              <div class="nodo-dot" :class="'dot-'+(p.pilar||'resultado_final')"></div>
+              <span class="proy-nombre" x-text="p.nombre"></span>
+              <span style="font-size:9px;color:#374151;" x-text="(p.updated_at||'').split(' ')[0]"></span>
+            </div>
+          </template>
+          <template x-if="proyectos.length===0">
+            <p style="font-size:11px;color:#374151;text-align:center;padding:8px;">Sin proyectos</p>
+          </template>
+        </div>
+      </div>
 
-          {# Fuente noticia #}
-          {% set fuente = (fuentes_by_cat|default({})).get(p.noticia_category, {}) %}
-          {% if fuente and fuente.fuente_nombre %}
-          <div class="text-muted mb-2" style="font-size:.72rem">
-            <i class="bi bi-link-45deg"></i>
-            {% if fuente.fuente_url %}
-              <a href="{{ fuente.fuente_url }}" target="_blank" rel="noopener"
-                 class="text-muted text-decoration-none">{{ fuente.fuente_nombre }}</a>
-            {% else %}
-              {{ fuente.fuente_nombre }}
-            {% endif %}
-            {% if fuente.fecha %} · {{ fuente.fecha }}{% endif %}
-            {% if fuente.is_market_feed %}
-              <span class="text-warning ms-1" title="Dato del último cierre de la sesión bursátil">
-                <i class="bi bi-clock-history"></i> último cierre
-              </span>
-            {% endif %}
-          </div>
-          {% endif %}
-
-          {# Correcciones del Revisor #}
-          {% if p.correcciones_list %}
-          <div class="alert alert-warning py-1 px-2 mb-2" style="font-size:.78rem">
-            <i class="bi bi-exclamation-triangle me-1"></i>
-            {% for c in p.correcciones_list[:2] %}{{ c }}{% if not loop.last %} · {% endif %}{% endfor %}
-          </div>
-          {% endif %}
-
-          {# Acciones #}
-          <div class="d-flex gap-1 flex-wrap mt-auto">
-            <button class="btn btn-outline-secondary btn-xs"
-                    onclick="verPieza({{ p.id }})"
-                    title="Ver texto completo">
-              <i class="bi bi-eye"></i>
-            </button>
-            {% if p.flow_prompt %}
-            <button class="btn btn-outline-purple btn-xs"
-                    onclick="copiarPrompt({{ p.id }}, this)"
-                    title="Copiar prompt visual">
-              <i class="bi bi-clipboard"></i> Prompt
-            </button>
-            {% endif %}
-            <label class="btn btn-outline-primary btn-xs mb-0"
-                   title="Adjuntar resultado (imagen/video)">
-              <i class="bi bi-upload"></i>
-              <input type="file" class="d-none"
-                     accept=".png,.jpg,.jpeg,.mp4,.mov,.webp"
-                     onchange="cargarRecurso({{ p.id }}, this)">
-            </label>
-            {% if p.resource_status in ('recurso_cargado','pendiente_aprobacion','prompt_listo','aprobado') %}
-            <button class="btn btn-success btn-xs"
-                    onclick="aprobarPieza({{ p.id }}, this)"
-                    {% if p.resource_status == 'aprobado' %}disabled{% endif %}>
-              <i class="bi bi-check-lg"></i>
-              {% if p.resource_status == 'aprobado' %}Aprobado{% else %}Aprobar{% endif %}
-            </button>
-            {% endif %}
-          </div>
-
+      <!-- Plantillas -->
+      <div class="pnl-section" style="border-bottom:none;">
+        <div class="pnl-header" @click="sPlantillas=!sPlantillas">
+          <span>🗂 PLANTILLAS</span>
+          <i :class="sPlantillas?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+        </div>
+        <div class="pnl-body" x-show="sPlantillas" style="max-height:190px;overflow-y:auto;">
+          <template x-for="pl in plantillas" :key="pl.nombre">
+            <div class="plant-item" @click="crearDesdeTemplate(pl)">
+              <span style="font-size:15px;" x-text="pl.icono"></span>
+              <div>
+                <div style="font-size:11px;color:#c8d0e7;" x-text="pl.titulo"></div>
+                <div style="font-size:10px;color:#374151;" x-text="pl.nodos+' nodos'"></div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
     </div>
-    {% endfor %}
-  </div>
-  {% else %}
-  <p class="text-muted mb-5">
-    <i class="bi bi-hourglass me-1"></i>
-    Las noticias se generarán cuando el pipeline complete las etapas del Director Visual.
-  </p>
-  {% endif %}
 
-  {# ── Comercial ────────────────────────────────────────────────────────────── #}
-  <h5 class="fw-semibold mb-3">
-    <i class="bi bi-megaphone me-2" style="color:#f59e0b"></i>Comercial
-    <span class="badge bg-warning text-dark ms-1">{{ comercial|length }}</span>
-  </h5>
+    <!-- CANVAS -->
+    <div class="canvas-area" id="canvasArea"
+         @drop="onDrop($event)" @dragover.prevent>
+      <div id="drawflow"></div>
 
-  {% if comercial %}
-  <div class="row g-3 mb-4">
-    {% for p in comercial %}
-    <div class="col-md-4" id="card-{{ p.id }}">
-      <div class="card border-0 shadow-sm h-100 pieza-card"
-           style="border-top:3px solid #f59e0b !important;">
-        <div class="card-body d-flex flex-column">
+      <!-- Pantalla inicial de bienvenida (onboarding) -->
+      <div class="canvas-onboarding" :class="{hidden: proy}">
+        <div class="ob-header">
+          <div class="ob-logo"><i class="bi bi-bezier2"></i></div>
+          <h2>¿Qué publicamos hoy?</h2>
+          <p class="ob-sub">Crea contenido estratégico para redes sociales con IA</p>
+        </div>
 
-          <div class="d-flex align-items-start justify-content-between mb-2">
-            <div>
-              <span class="badge bg-warning text-dark me-1">Comercial</span>
-              {% set rs_color = {'prompt_listo':'secondary','recurso_pendiente':'warning','recurso_cargado':'primary','pendiente_aprobacion':'warning','aprobado':'success','planificado':'info'} %}
-              <span class="badge bg-{{ rs_color.get(p.resource_status or 'prompt_listo','secondary') }}">
-                {{ p.resource_status_badge[1] }}
-              </span>
+        <!-- Acceso rápido -->
+        <div class="ob-actions">
+          <button class="ob-card ob-card-primary" @click="abrirModal()">
+            <i class="bi bi-plus-circle-fill"></i>
+            <span class="ob-card-title">Nuevo proyecto</span>
+            <span class="ob-card-desc">Canvas completo con todos los nodos creativos</span>
+          </button>
+          <button class="ob-card" @click="abrirModoRapido()">
+            <i class="bi bi-lightning-charge-fill"></i>
+            <span class="ob-card-title">Creación rápida</span>
+            <span class="ob-card-desc">5 campos · publicación lista en minutos</span>
+          </button>
+          <button class="ob-card" @click="abrirDirectorCreativo()">
+            <i class="bi bi-stars"></i>
+            <span class="ob-card-title">Director Creativo</span>
+            <span class="ob-card-desc">Deja que la IA proponga el enfoque editorial</span>
+          </button>
+        </div>
+
+        <!-- Plantillas -->
+        <div class="ob-section">
+          <div class="ob-section-title">Plantillas editoriales</div>
+          <div class="ob-templates">
+            <template x-for="pl in plantillas" :key="pl.nombre">
+              <button class="ob-tpl" @click="crearDesdeOnboarding(pl.nombre)">
+                <i class="bi bi-layout-text-sidebar-reverse"></i>
+                <span x-text="pl.titulo"></span>
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- Proyectos recientes -->
+        <div class="ob-section" x-show="proyectos.length > 0">
+          <div class="ob-section-title">Proyectos recientes</div>
+          <div class="ob-recientes">
+            <template x-for="pr in proyectos.slice(0,6)" :key="pr.id">
+              <button class="ob-rec" @click="cargarProyecto(pr.id)">
+                <i class="bi bi-folder2-open"></i>
+                <span class="ob-rec-nombre" x-text="pr.nombre"></span>
+                <span class="ob-rec-pilar" x-text="pr.pilar||''"></span>
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-tb" x-show="proy">
+        <button @click="df&&df.zoom_in()"    title="Zoom +"><i class="bi bi-zoom-in"></i></button>
+        <button @click="df&&df.zoom_out()"   title="Zoom -"><i class="bi bi-zoom-out"></i></button>
+        <button @click="df&&df.zoom_refresh()" title="Ajustar">Fit</button>
+        <span style="color:#2d3148;padding:0 2px;">|</span>
+        <button @click="toggleFS()" title="Pantalla completa"><i class="bi bi-fullscreen"></i></button>
+      </div>
+    </div>
+
+    <!-- PANEL DER -->
+    <div class="panel-der" :class="{collapsed: !pderV}">
+
+      <div class="p-tabs">
+        <div class="p-tab" :class="{active:tabD==='nodo'}"   @click="tabD='nodo'">Nodo</div>
+        <div class="p-tab" :class="{active:tabD==='ia'}"     @click="tabD='ia'">IA</div>
+        <div class="p-tab" :class="{active:tabD==='result'}" @click="tabD='result'">Resultado</div>
+        <div class="p-tab" :class="{active:tabD==='vista'}"  @click="tabD='vista'">Vista</div>
+        <div class="p-tab" :class="{active:tabD==='export'}" @click="tabD='export'">Exportar</div>
+      </div>
+
+      <!-- Tab Nodo -->
+      <div class="p-tab-body" :class="{active:tabD==='nodo'}">
+        <template x-if="!nsel">
+          <div class="nodo-empty">
+            <i class="bi bi-cursor"></i>
+            <p>Selecciona un nodo en el canvas para editar su contenido</p>
+          </div>
+        </template>
+        <template x-if="nsel">
+          <div>
+            <div class="nodo-ed-hdr">
+              <div class="nodo-ed-ico" :class="'nb-'+nsel.name">
+                <span x-text="emoji(nsel.name)"></span>
+              </div>
+              <div>
+                <div class="nodo-ed-nm" x-text="nsel.data.titulo||label(nsel.name)"></div>
+                <div class="nodo-ed-ty" x-text="label(nsel.name)"></div>
+              </div>
             </div>
-            <span class="text-muted small">#{{ p.id }}</span>
-          </div>
-
-          <h6 class="fw-semibold mb-1" style="font-size:.875rem">{{ p.topic }}</h6>
-          <p class="text-muted small mb-2" style="font-size:.78rem">{{ p.audience }}</p>
-
-          <p class="text-muted small mb-3" style="flex:1;overflow:hidden;
-             display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;">
-            {{ p.text_body|truncate(200) }}
-          </p>
-
-          {% if p.correcciones_list %}
-          <div class="alert alert-warning py-1 px-2 mb-2" style="font-size:.78rem">
-            <i class="bi bi-exclamation-triangle me-1"></i>
-            {% for c in p.correcciones_list[:2] %}{{ c }}{% if not loop.last %} · {% endif %}{% endfor %}
-          </div>
-          {% endif %}
-
-          <div class="d-flex gap-1 flex-wrap mt-auto">
-            <button class="btn btn-outline-secondary btn-xs"
-                    onclick="verPieza({{ p.id }})" title="Ver texto completo">
-              <i class="bi bi-eye"></i>
+            <div x-html="renderForm(nsel)"></div>
+            <div>
+              <label class="lbl">Instrucción adicional</label>
+              <textarea class="inp" x-model="instrExtra" rows="2"
+                        placeholder="Ej: más formal, más corto..."></textarea>
+            </div>
+            <button class="btn-exec" :disabled="ejecutando"
+                    @click="ejecutarNodo()"
+                    x-show="esEjecutable(nsel.name)">
+              <span x-show="!ejecutando"><i class="bi bi-play-fill"></i> Ejecutar</span>
+              <span x-show="ejecutando"><span class="spi"></span> Ejecutando...</span>
             </button>
-            {% if p.flow_prompt %}
-            <button class="btn btn-outline-purple btn-xs"
-                    onclick="copiarPrompt({{ p.id }}, this)" title="Copiar prompt visual">
-              <i class="bi bi-clipboard"></i> Prompt
-            </button>
-            {% endif %}
-            <label class="btn btn-outline-primary btn-xs mb-0"
-                   title="Adjuntar resultado">
-              <i class="bi bi-upload"></i>
-              <input type="file" class="d-none"
-                     accept=".png,.jpg,.jpeg,.mp4,.mov,.webp"
-                     onchange="cargarRecurso({{ p.id }}, this)">
-            </label>
-            {% if p.resource_status in ('recurso_cargado','pendiente_aprobacion','prompt_listo','aprobado') %}
-            <button class="btn btn-success btn-xs"
-                    onclick="aprobarPieza({{ p.id }}, this)"
-                    {% if p.resource_status == 'aprobado' %}disabled{% endif %}>
-              <i class="bi bi-check-lg"></i>
-              {% if p.resource_status == 'aprobado' %}Aprobado{% else %}Aprobar{% endif %}
-            </button>
-            {% endif %}
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button class="btn-sm2" @click="guardarNodo()"><i class="bi bi-save"></i> Guardar</button>
+              <button class="btn-sm2" @click="dupNodo()"><i class="bi bi-copy"></i> Dupl.</button>
+              <button class="btn-sm2 danger" @click="delNodo()"><i class="bi bi-trash"></i> Eliminar</button>
+            </div>
           </div>
+        </template>
+      </div>
 
+      <!-- Tab IA — Director Creativo -->
+      <div class="p-tab-body" :class="{active:tabD==='ia'}">
+        <div style="font-size:11px;color:#818cf8;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
+          <span>🎨 Director Creativo</span>
+          <span x-show="nsel" style="color:#4a5568;">·</span>
+          <span x-show="nsel" style="color:#6366f1;" x-text="nsel?label(nsel.name):''"></span>
+          <span x-show="!proy" style="color:#374151;font-size:9px;">— sin proyecto activo</span>
+        </div>
+        <div class="chat-msgs" id="chatMsgs">
+          <template x-if="chatMsgs.length===0">
+            <div style="color:#374151;font-size:11px;text-align:center;padding:14px;">
+              <i class="bi bi-lightbulb" style="font-size:22px;display:block;margin-bottom:8px;color:#818cf8;"></i>
+              <strong style="color:#94a3b8;">Director Creativo de QoriCash</strong><br>
+              <span style="font-size:10px;">Puedo proponer ideas originales, desarrollar conceptos, sugerir estructuras de nodos y mejorar tu contenido.</span>
+            </div>
+          </template>
+          <template x-for="(m,i) in chatMsgs" :key="i">
+            <div class="chat-b" :class="m.role" x-html="m.role==='assistant' ? nl2br(esc(m.content)) : esc(m.content)"></div>
+          </template>
+          <template x-if="chatSending">
+            <div class="chat-b assistant"><span class="spi"></span> Pensando...</div>
+          </template>
+        </div>
+        <!-- Canvas structure proposal -->
+        <template x-if="propuestaNodos">
+          <div class="canvas-prop-box">
+            <div class="canvas-prop-title">📐 Estructura de nodos propuesta</div>
+            <div class="canvas-prop-desc" x-text="propuestaNodos.descripcion||'El Director Creativo sugiere esta estructura para el canvas'"></div>
+            <div style="font-size:10px;color:#64748b;margin-bottom:7px;" x-text="(propuestaNodos.nodos||[]).length+' nodos — '+(propuestaNodos.nodos||[]).map(n=>n.tipo).join(' → ')"></div>
+            <div style="display:flex;gap:5px;">
+              <button class="btn-sm2" style="border-color:#3b82f6;color:#3b82f6;"
+                      @click="aplicarEstructuraCanvas(propuestaNodos)">
+                <i class="bi bi-plus-circle"></i> Agregar al canvas
+              </button>
+              <button class="btn-sm2" @click="propuestaNodos=null">Descartar</button>
+            </div>
+          </div>
+        </template>
+        <div style="display:flex;gap:5px;margin-top:6px;">
+          <textarea class="inp" x-model="chatIn" style="flex:1;height:56px;resize:none;"
+                    placeholder="Pregunta, pide ideas o solicita una estructura de nodos..."
+                    @keydown.enter.prevent="if(!$event.shiftKey)enviarChat()"></textarea>
+          <button class="btn-exec" style="width:auto;padding:7px 11px;align-self:flex-end;"
+                  @click="enviarChat()" :disabled="chatSending||!chatIn.trim()">
+            <i class="bi bi-send"></i>
+          </button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;">
+          <template x-for="sg in chatSugs" :key="sg">
+            <button class="btn-sm2" style="font-size:10px;" @click="chatIn=sg" x-text="sg"></button>
+          </template>
+        </div>
+      </div>
+
+      <!-- Tab Resultado -->
+      <div class="p-tab-body" :class="{active:tabD==='result'}">
+        <template x-if="!ultimo">
+          <div class="nodo-empty">
+            <i class="bi bi-terminal"></i>
+            <p>El resultado del último nodo ejecutado aparecerá aquí</p>
+          </div>
+        </template>
+        <template x-if="ultimo">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
+              <div style="font-size:10px;color:#64748b;">
+                <span x-text="ultimo.tipo"></span>
+                <span x-show="ultimo.tokens" style="color:#374151;">
+                  · <span x-text="ultimo.tokens"></span> tokens
+                </span>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button class="btn-sm2" @click="usarResultadoEnChat()" title="Enviar al asistente">
+                  <i class="bi bi-chat-dots"></i>
+                </button>
+                <button class="btn-sm2" @click="copiar()"><i class="bi bi-clipboard"></i> Copiar</button>
+              </div>
+            </div>
+            <div x-html="renderResultadoHtml(ultimo.resultado, ultimo.tipo)"></div>
+          </div>
+        </template>
+      </div>
+
+      <!-- Tab Vista — Fase 1C: vista previa referencial -->
+      <div class="p-tab-body" :class="{active:tabD==='vista'}">
+        <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Vista previa referencial</div>
+        <div class="vista-selector">
+          <button class="vista-btn" :class="{active:vistaRed==='instagram'}" @click="vistaRed='instagram'">📱 Instagram</button>
+          <button class="vista-btn" :class="{active:vistaRed==='facebook'}"  @click="vistaRed='facebook'">📘 Facebook</button>
+          <button class="vista-btn" :class="{active:vistaRed==='linkedin'}"  @click="vistaRed='linkedin'">💼 LinkedIn</button>
+        </div>
+        <div x-html="renderVistaPrevia()"></div>
+      </div>
+
+      <!-- Tab Exportar — Fase 1C: paquete final -->
+      <div class="p-tab-body" :class="{active:tabD==='export'}">
+        <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Paquete de publicación</div>
+        <template x-if="!paqueteExport">
+          <div>
+            <div class="nodo-empty" style="padding:14px 0;">
+              <i class="bi bi-box-arrow-up"></i>
+              <p>Genera el paquete completo con todos los contenidos del proyecto</p>
+            </div>
+            <button class="btn-exec" :disabled="!proy||exportando" @click="exportarPaquete()">
+              <span x-show="!exportando"><i class="bi bi-box-arrow-up"></i> Generar paquete</span>
+              <span x-show="exportando"><span class="spi"></span> Generando...</span>
+            </button>
+          </div>
+        </template>
+        <template x-if="paqueteExport">
+          <div>
+            <div style="display:flex;gap:5px;margin-bottom:8px;flex-wrap:wrap;">
+              <button class="btn-sm2" @click="exportarJSON()"><i class="bi bi-filetype-json"></i> JSON</button>
+              <button class="btn-sm2" @click="descargarZIP()"><i class="bi bi-file-zip"></i> ZIP</button>
+              <button class="btn-sm2" @click="paqueteExport=null">Limpiar</button>
+              <button class="btn-sm2" @click="exportarPaquete()" :disabled="exportando">
+                <i class="bi bi-arrow-repeat"></i> Regenerar
+              </button>
+            </div>
+            <div x-html="renderPaquete()"></div>
+          </div>
+        </template>
+
+        <!-- Continuidad visual -->
+        <div class="pnl-section" style="margin-top:14px;border-radius:6px;border:1px solid #1e2340;">
+          <div class="pnl-header" @click="sContVisual=!sContVisual">
+            <span>🔗 Continuidad visual</span>
+            <span x-text="sContVisual?'▲':'▼'" style="font-size:9px;"></span>
+          </div>
+          <div class="pnl-body" x-show="sContVisual">
+            <template x-if="!contextoVisual || !Object.keys(contextoVisual).length">
+              <div style="font-size:11px;color:#374151;text-align:center;padding:8px;">
+                Sin contexto visual. Se genera automáticamente desde el storyboard.
+              </div>
+            </template>
+            <template x-if="contextoVisual && Object.keys(contextoVisual).length">
+              <div>
+                <div x-show="contextoVisual.paleta_general" style="font-size:10px;color:#94a3b8;margin-bottom:5px;">
+                  <span style="color:#818cf8;font-weight:700;">Paleta:</span>
+                  <span x-text="contextoVisual.paleta_general"></span>
+                </div>
+                <template x-if="contextoVisual.colores_recurrentes?.length">
+                  <div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:5px;">
+                    <template x-for="c in contextoVisual.colores_recurrentes" :key="c">
+                      <span class="artdir-tag" x-text="c"></span>
+                    </template>
+                  </div>
+                </template>
+                <button class="btn-sm2 danger" style="font-size:10px;margin-top:5px;"
+                        @click="guardarContextoVisual({})">
+                  <i class="bi bi-trash"></i> Limpiar
+                </button>
+              </div>
+            </template>
+          </div>
         </div>
       </div>
     </div>
-    {% endfor %}
   </div>
-  {% else %}
-  <p class="text-muted">
-    <i class="bi bi-hourglass me-1"></i>Las propuestas comerciales se generarán con el pipeline.
-  </p>
-  {% endif %}
 
-  {% endif %}{# /if entrega #}
+  <!-- Toasts -->
+  <div class="ec-toast-wrap" id="toasts"></div>
 
-</div>{# /contenido-wrap #}
+</div>
 
-
-{# ── Modal: Ver texto completo ────────────────────────────────────────────── #}
-<div class="modal fade" id="modalPieza" tabindex="-1">
-  <div class="modal-dialog modal-lg">
+<!-- MODAL CREACIÓN RÁPIDA -->
+<div class="modal fade modal-dark" id="mRapido" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title" id="modalPiezaTitulo">Pieza</h5>
+        <h5 class="modal-title" style="font-size:14px;font-weight:700;">
+          <i class="bi bi-lightning-charge-fill" style="color:#818cf8;"></i> Creación rápida
+        </h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
-        <div id="modalPiezaTexto" class="mb-3" style="white-space:pre-wrap;font-size:.9rem"></div>
-        <div id="modalPiezaPrompt" class="d-none">
-          <h6 class="fw-semibold">Prompt visual (Gemini / Flow)</h6>
-          <div class="bg-dark text-light rounded p-3 mb-2"
-               style="font-size:.8rem;white-space:pre-wrap;max-height:200px;overflow-y:auto"
-               id="modalPromptTexto"></div>
-          <button class="btn btn-outline-light btn-sm"
-                  onclick="copiarTexto(document.getElementById('modalPromptTexto').innerText)">
-            <i class="bi bi-clipboard me-1"></i>Copiar prompt
-          </button>
+        <p style="font-size:11px;color:#818cf8;margin-bottom:14px;">
+          Completa los 5 campos y el estudio genera el canvas automáticamente.
+        </p>
+        <div class="mb-3">
+          <label class="lbl">Pilar de contenido *</label>
+          <select class="inp" id="rPilar">
+            <option value="">Seleccionar...</option>
+            {% for key, lbl in pilares.items() %}
+            <option value="{{ key }}">{{ lbl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="lbl">Tema o noticia *</label>
+          <input type="text" class="inp" id="rTema" placeholder="Ej: Tipo de cambio sube a S/ 3.78">
+        </div>
+        <div class="mb-3">
+          <label class="lbl">Red social</label>
+          <select class="inp" id="rRed">
+            <option value="instagram">Instagram</option>
+            <option value="facebook">Facebook</option>
+            <option value="linkedin">LinkedIn</option>
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="lbl">Formato</label>
+          <select class="inp" id="rFormato">
+            <option value="carrusel">Carrusel</option>
+            <option value="imagen">Imagen estática</option>
+            <option value="video">Video / Reel</option>
+            <option value="texto">Solo texto</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl">Enfoque o ángulo editorial</label>
+          <input type="text" class="inp" id="rEnfoque"
+                 placeholder="Ej: educativo para ahorradores, tono cercano">
         </div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+        <button class="btn-sm2" data-bs-dismiss="modal">Cancelar</button>
+        <button class="btn-exec" style="width:auto;padding:8px 18px;"
+                onclick="window._estudio.crearRapido()">
+          <i class="bi bi-lightning-charge-fill"></i> Crear
+        </button>
       </div>
     </div>
   </div>
 </div>
 
+<!-- MODAL NUEVO PROYECTO -->
+<div class="modal fade modal-dark" id="mNuevo" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" style="font-size:14px;font-weight:700;">Nuevo proyecto creativo</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-3">
+          <label class="lbl">Nombre del proyecto *</label>
+          <input type="text" class="inp" id="mNombre" placeholder="Ej: Carrusel tipo de cambio — diciembre">
+        </div>
+        <div class="mb-3">
+          <label class="lbl">Pilar de contenido</label>
+          <select class="inp" id="mPilar">
+            <option value="">Sin definir</option>
+            {% for key, lbl in pilares.items() %}
+            <option value="{{ key }}">{{ lbl }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="lbl">Plantilla inicial</label>
+          <select class="inp" id="mPlantilla">
+            <option value="proyecto_libre">Canvas en blanco</option>
+            {% for pl in [
+              ('noticia_economica','📊 Noticia económica'),
+              ('tip_financiero','🎓 Tip financiero'),
+              ('carrusel_educativo','🗂 Carrusel educativo'),
+              ('imagen_conceptual','🏢 Imagen conceptual'),
+              ('video_cinematografico','🎬 Video Google Flow'),
+              ('publicacion_linkedin','💼 LinkedIn profesional'),
+            ] %}
+            <option value="{{ pl[0] }}">{{ pl[1] }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label class="lbl">Objetivo (opcional)</label>
+          <textarea class="inp" id="mObjetivo" rows="2"
+                    placeholder="¿Qué queremos lograr con este contenido?"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-sm2" data-bs-dismiss="modal">Cancelar</button>
+        <button class="btn-exec" style="width:auto;padding:8px 18px;"
+                onclick="window._estudio.crearDesdeModal()">
+          <i class="bi bi-plus-lg"></i> Crear
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
 
-<style>
-.btn-xs { padding:.2rem .5rem; font-size:.75rem; }
-.btn-outline-purple { color:#8b5cf6; border-color:#8b5cf6; }
-.btn-outline-purple:hover { background:#8b5cf6; color:#fff; }
-.pieza-card { transition:box-shadow .15s; }
-.pieza-card:hover { box-shadow:0 4px 20px rgba(0,0,0,.1) !important; }
-</style>
-
-
+{% block extra_js %}
+<script src="{{ url_for('static', filename='libs/drawflow/drawflow.min.js') }}"></script>
 <script>
-// ── Datos de propuestas (inyectados desde servidor) ───────────────────────────
-const PIEZAS = {
-  {% for p in (noticias + comercial) %}
-  {{ p.id }}: {
-    id: {{ p.id }},
-    topic: {{ p.topic|tojson }},
-    text_body: {{ (p.text_body or '')|tojson }},
-    flow_prompt: {{ (p.flow_prompt or '')|tojson }},
-    resource_status: {{ (p.resource_status or 'prompt_listo')|tojson }},
-  },
-  {% endfor %}
-};
+const CSRF  = "{{ csrf_token() }}";
+const _PROYECTOS = {{ (proyectos | map(attribute='to_dict') | list) | tojson }};
+const _IDEAS     = {{ ideas_hoy | tojson }};
+const _PLANTILLAS = {{ (plantillas | default([])) | tojson }};
 
-// ── Generar entrega diaria ────────────────────────────────────────────────────
-function generarDiario(force=false) {
-  const btn = event.target;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Iniciando…';
+const NODOS = [
+  {tipo:'idea',                label:'Idea',               emoji:'💡', exec:false},
+  {tipo:'fuente_info',         label:'Fuente de info',     emoji:'🔗', exec:false},
+  {tipo:'investigacion',       label:'Investigación',      emoji:'🔍', exec:true},
+  {tipo:'concepto_creativo',   label:'Concepto creativo',  emoji:'🎨', exec:true},
+  {tipo:'direccion_artistica', label:'Dir. Artística',     emoji:'🎭', exec:true},
+  {tipo:'asistente_ia',        label:'Asistente IA',       emoji:'🤖', exec:true},
+  {tipo:'texto_publicacion',   label:'Texto publicación',  emoji:'📝', exec:true},
+  {tipo:'carrusel',            label:'Carrusel',           emoji:'🗂',  exec:true},
+  {tipo:'prompt_imagen',       label:'Prompt imagen',      emoji:'🖼',  exec:true},
+  {tipo:'guion_audiovisual',   label:'Guion audiovisual',  emoji:'🎞',  exec:true},
+  {tipo:'storyboard',          label:'Storyboard',         emoji:'📋', exec:true},
+  {tipo:'prompt_video',        label:'Prompt video',       emoji:'🎬', exec:true},
+  {tipo:'recurso_multimedia',  label:'Recurso',            emoji:'📸', exec:false},
+  {tipo:'variante',            label:'Variante',           emoji:'🔀', exec:true},
+  {tipo:'adapt_instagram',     label:'Instagram',          emoji:'📱', exec:true},
+  {tipo:'adapt_facebook',      label:'Facebook',           emoji:'📘', exec:true},
+  {tipo:'adapt_linkedin',      label:'LinkedIn',           emoji:'💼', exec:true},
+  {tipo:'revision',            label:'Revisión',           emoji:'✅', exec:true},
+  {tipo:'resultado_final',     label:'Resultado final',    emoji:'🏁', exec:true},
+];
+const NMAP = {};
+NODOS.forEach(n => NMAP[n.tipo] = n);
 
-  fetch('/contenido/api/generar-diario', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({force}),
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (d.ok) {
-      location.reload();
-    } else if (d.duplicate) {
-      btn.disabled = false;
-      btn.innerHTML = 'Generar ahora';
-      alert('Ya existe una entrega para hoy. Usa Regenerar si quieres volver a generar.');
-    } else {
-      btn.disabled = false;
-      btn.innerHTML = 'Generar ahora';
-      alert('Error: ' + (d.msg || 'desconocido'));
-    }
-  })
-  .catch(e => {
-    btn.disabled = false;
-    btn.innerHTML = 'Generar ahora';
-    alert('Error de red: ' + e);
-  });
-}
-
-// ── Ver pieza completa ────────────────────────────────────────────────────────
-function verPieza(id) {
-  const p = PIEZAS[id];
-  if (!p) return;
-  document.getElementById('modalPiezaTitulo').textContent = p.topic;
-  document.getElementById('modalPiezaTexto').textContent  = p.text_body;
-  const promptDiv   = document.getElementById('modalPiezaPrompt');
-  const promptTexto = document.getElementById('modalPromptTexto');
-  if (p.flow_prompt) {
-    promptDiv.classList.remove('d-none');
-    promptTexto.textContent = p.flow_prompt;
-  } else {
-    promptDiv.classList.add('d-none');
-  }
-  new bootstrap.Modal(document.getElementById('modalPieza')).show();
-}
-
-// ── Copiar prompt visual ──────────────────────────────────────────────────────
-function copiarPrompt(id, btn) {
-  const p = PIEZAS[id];
-  if (!p || !p.flow_prompt) return;
-  navigator.clipboard.writeText(p.flow_prompt)
-    .then(() => {
-      const orig = btn.innerHTML;
-      btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>Copiado';
-      btn.classList.add('btn-purple');
-      setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('btn-purple'); }, 2000);
-    });
-}
-
-function copiarTexto(text) {
-  navigator.clipboard.writeText(text);
-}
-
-// ── Cargar recurso (imagen/video) ─────────────────────────────────────────────
-function cargarRecurso(id, input) {
-  if (!input.files.length) return;
-  const file     = input.files[0];
-  const formData = new FormData();
-  formData.append('file', file);
-
-  const card = document.getElementById('card-' + id);
-  const label = input.closest('label');
-  label.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-
-  fetch(`/contenido/api/propuesta/${id}/cargar-recurso-diario`, {
-    method: 'POST',
-    body: formData,
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (d.ok) {
-      location.reload();
-    } else {
-      label.innerHTML = '<i class="bi bi-upload"></i>';
-      alert('Error al cargar: ' + (d.msg || 'desconocido'));
-    }
-  })
-  .catch(e => {
-    label.innerHTML = '<i class="bi bi-upload"></i>';
-    alert('Error de red: ' + e);
-  });
-}
-
-// ── Aprobar pieza ─────────────────────────────────────────────────────────────
-function aprobarPieza(id, btn) {
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-
-  fetch(`/contenido/api/propuesta/${id}/aprobar-diario`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (d.ok) {
-      btn.innerHTML = '<i class="bi bi-check-lg"></i> Aprobado';
-      btn.classList.remove('btn-success');
-      btn.classList.add('btn-outline-success');
-      btn.disabled = true;
-      // Actualizar badge de estado
-      const card = btn.closest('.pieza-card');
-      if (card) {
-        const badges = card.querySelectorAll('.badge');
-        badges.forEach(b => {
-          if (['Pendiente aprobación','Prompt listo','Recurso cargado'].includes(b.textContent.trim())) {
-            b.className = 'badge bg-success';
-            b.textContent = 'Aprobado';
-          }
-        });
-      }
-    } else {
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-check-lg"></i> Aprobar';
-      alert('Error: ' + (d.msg || 'desconocido'));
-    }
-  });
-}
 </script>
-
+<script src="{{ url_for('static', filename='js/estudio_creativo.js') }}"></script>
 {% endblock %}

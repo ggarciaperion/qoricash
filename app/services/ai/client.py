@@ -139,6 +139,31 @@ def _anthropic_subprocess(api_key: str, model: str, messages: list,
     return out['text'], out['in_tok'], out['out_tok']
 
 
+class AnthropicCreditsError(RuntimeError):
+    """Se lanza cuando Anthropic reporta créditos insuficientes."""
+    pass
+
+
+class AnthropicOverloadError(RuntimeError):
+    """Se lanza cuando Anthropic está temporalmente sobrecargado."""
+    pass
+
+
+def _classify_api_error(msg: str) -> None:
+    """Relanza como excepción específica si el mensaje indica error conocido."""
+    lower = msg.lower()
+    if any(k in lower for k in ('credit', 'balance', 'billing', 'payment')):
+        raise AnthropicCreditsError(
+            'Créditos de API insuficientes. '
+            'Recarga tu cuenta en console.anthropic.com para continuar generando contenido.'
+        )
+    if 'overloaded' in lower or 'overload' in lower:
+        raise AnthropicOverloadError(
+            'El servicio de IA está temporalmente sobrecargado. '
+            'Espera unos minutos e intenta nuevamente.'
+        )
+
+
 def _call(api_key: str, model: str, messages: list,
           system: str, max_tokens: int) -> tuple:
     """
@@ -156,13 +181,26 @@ def _call(api_key: str, model: str, messages: list,
        - Desde OS thread: I/O bloqueante normal, ningún problema.
        NO usa tpool internamente para evitar deadlock si el llamador ya
        está dentro de un tpool worker (scheduler).
+
+    Errores de créditos o sobrecarga propagan AnthropicCreditsError /
+    AnthropicOverloadError para que la UI los muestre claramente.
     """
     try:
         return _anthropic_blocking(api_key, model, messages, system, max_tokens)
+    except (AnthropicCreditsError, AnthropicOverloadError):
+        raise
     except Exception as e:
-        _log.warning(f'[Claude] SDK falló ({str(e)[:80]}), usando subprocess')
+        err_str = str(e)
+        _classify_api_error(err_str)
+        _log.warning(f'[Claude] SDK falló ({err_str[:80]}), usando subprocess')
 
-    return _anthropic_subprocess(api_key, model, messages, system, max_tokens)
+    try:
+        return _anthropic_subprocess(api_key, model, messages, system, max_tokens)
+    except (AnthropicCreditsError, AnthropicOverloadError):
+        raise
+    except Exception as e:
+        _classify_api_error(str(e))
+        raise
 
 
 # ── API pública ───────────────────────────────────────────────────────────────

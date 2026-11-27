@@ -87,6 +87,17 @@ class ContentProposal(db.Model):
     correcciones     = db.Column(db.Text)   # JSON list of correction strings
     retry_count      = db.Column(db.Integer, default=0)
 
+    # ── Estudio Creativo — proyecto canvas ────────────────────────────────────
+    proyecto_id  = db.Column(db.Integer, db.ForeignKey('creative_projects.id'), nullable=True)
+    pilar        = db.Column(db.String(50), nullable=True)
+    # mercados | educacion | marca | comercial | interaccion
+    red_social   = db.Column(db.String(30), nullable=True)
+    # instagram | facebook | linkedin | whatsapp | youtube
+    formato      = db.Column(db.String(30), nullable=True)
+    # post | story | reel | carrusel | video_corto
+    nodo_origen  = db.Column(db.String(50), nullable=True)
+    # clave del nodo canvas que generó esta propuesta
+
     batch        = db.relationship('ContentBatch', back_populates='proposals')
 
     # ── Helpers ──────────────────────────────────────────────────────────────

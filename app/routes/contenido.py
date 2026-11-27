@@ -665,57 +665,889 @@ def api_configuracion_guardar():
 @contenido_bp.route('/hoy')
 @_require_access
 def hoy():
-    """Vista principal de la Entrega de Hoy."""
-    from app.models.content_pipeline import EntregaDiaria
-    from app.models.content_proposal import ContentProposal
+    """
+    Estudio Creativo — vista principal con canvas de nodos.
+    Mantiene la URL /contenido/hoy para compatibilidad.
+    """
+    from app.models.creative_project import CreativeProject
+    from app.models.content_pipeline import BrandConfig
+
+    proyectos = (
+        CreativeProject.query
+        .filter(CreativeProject.estado != 'archivado')
+        .order_by(CreativeProject.updated_at.desc())
+        .limit(20)
+        .all()
+    )
+
+    # Ideas del día (sin IA — las curadas del servicio)
+    from app.services.content.ideas_diarias import generar_ideas_del_dia, PILARES
+    ideas_hoy = generar_ideas_del_dia()
+
+    brand_config = BrandConfig.get_current()
+
     from datetime import date
-
-    entrega  = EntregaDiaria.get_today()
-    pipeline = entrega.pipeline if entrega else None
-
-    noticias       = []
-    comercial      = []
-    fuentes_by_cat = {}   # {cat: {fuente_nombre, fuente_url, fecha}}
-    cats_faltantes = []   # categorías que el Investigador no pudo cubrir
-
-    if pipeline:
-        noticias  = ContentProposal.query.filter_by(
-            pipeline_id=pipeline.id, delivery_type='noticia'
-        ).order_by(ContentProposal.id).all()
-        comercial = ContentProposal.query.filter_by(
-            pipeline_id=pipeline.id, delivery_type='comercial'
-        ).order_by(ContentProposal.id).all()
-
-        # Fuentes desde el output del Investigador (sin columnas extra en DB)
-        from app.models.content_pipeline import PipelineStage
-        inv_stage = PipelineStage.query.filter_by(
-            pipeline_id=pipeline.id, agent_role='investigador'
-        ).first()
-        if inv_stage and inv_stage.output_data:
-            inv_out = inv_stage.output_dict
-            cats_faltantes = inv_out.get('categorias_faltantes', [])
-            for cat, noticia in inv_out.get('categorized', {}).items():
-                fuentes_by_cat[cat] = {
-                    'fuente_nombre':  noticia.get('source_name',
-                                      noticia.get('source', noticia.get('fuente_nombre', ''))),
-                    'fuente_url':     noticia.get('url', noticia.get('fuente_url', '')),
-                    'fecha':          (noticia.get('published_at') or
-                                       noticia.get('fecha') or
-                                       noticia.get('published') or ''),
-                    'is_market_feed': bool(noticia.get('is_market_feed', False)),
-                }
-
     return render_template(
         'contenido/hoy.html',
-        entrega        = entrega,
-        pipeline       = pipeline,
-        noticias       = noticias,
-        comercial      = comercial,
-        fuentes_by_cat = fuentes_by_cat,
-        cats_faltantes = cats_faltantes,
-        hoy_str        = date.today().strftime('%d de %B de %Y'),
-        active_tab     = 'hoy',
+        proyectos    = proyectos,
+        ideas_hoy    = ideas_hoy,
+        brand_config = brand_config,
+        pilares      = PILARES,
+        hoy_str      = date.today().strftime('%d de %B de %Y'),
+        active_tab   = 'estudio',
     )
+
+
+# ── API Estudio Creativo — Proyectos ──────────────────────────────────────────
+
+@contenido_bp.route('/api/proyectos', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_proyectos_list():
+    """Lista proyectos creativos del usuario (excluyendo archivados)."""
+    from app.models.creative_project import CreativeProject
+    proyectos = (
+        CreativeProject.query
+        .filter(CreativeProject.estado != 'archivado')
+        .order_by(CreativeProject.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    return jsonify({'ok': True, 'proyectos': [p.to_dict() for p in proyectos]})
+
+
+@contenido_bp.route('/api/proyectos', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_proyecto_crear():
+    """Crea un nuevo proyecto creativo, opcionalmente desde una plantilla."""
+    from app.models.creative_project import CreativeProject
+    from app.services.content.canvas_node_executor import TIPOS_NODO
+    from flask_login import current_user
+
+    data = request.json or {}
+    nombre          = (data.get('nombre') or 'Nuevo proyecto').strip()[:300]
+    objetivo        = (data.get('objetivo') or '').strip()
+    pilar           = data.get('pilar') or ''
+    plantilla       = data.get('plantilla') or ''
+    canvas_inicial  = data.get('canvas_data') or {}
+
+    # Si viene canvas_data vacío y hay plantilla, cargar plantilla
+    if not canvas_inicial and plantilla:
+        canvas_inicial = _cargar_canvas_plantilla(plantilla)
+
+    # Si sigue vacío, crear canvas mínimo con nodo Idea
+    if not canvas_inicial:
+        canvas_inicial = _canvas_vacio(nombre)
+
+    user_id = current_user.id if current_user and current_user.is_authenticated else None
+
+    p = CreativeProject(
+        nombre           = nombre,
+        objetivo         = objetivo,
+        pilar            = pilar or None,
+        estado           = 'en_desarrollo',
+        plantilla_origen = plantilla or None,
+        canvas_data      = canvas_inicial,
+        created_by       = user_id,
+    )
+    db.session.add(p)
+    db.session.commit()
+
+    return jsonify({'ok': True, 'proyecto': p.to_dict(), 'canvas_data': p.canvas_data})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_proyecto_get(pid):
+    """Retorna proyecto completo incluyendo canvas_data."""
+    from app.models.creative_project import CreativeProject
+    p = CreativeProject.query.get_or_404(pid)
+    data = p.to_dict()
+    data['canvas_data']     = p.canvas_data or {}
+    data['contexto']        = p.contexto or ''
+    data['resultados_hist'] = p.resultados_hist or {}
+    return jsonify({'ok': True, 'proyecto': data})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>', methods=['PATCH'])
+@_require_access
+@csrf.exempt
+def api_proyecto_autosave(pid):
+    """
+    Autosave del canvas.
+    Implementa control de versión optimista: rechaza si version < actual.
+    """
+    from app.models.creative_project import CreativeProject
+    p = CreativeProject.query.get_or_404(pid)
+    data = request.json or {}
+
+    # Control de versión — evitar overwrites de versiones antiguas
+    client_version = data.get('version')
+    if client_version is not None and client_version < p.version:
+        return jsonify({
+            'ok': False,
+            'error': 'version_conflict',
+            'server_version': p.version,
+            'msg': 'Conflicto de versión — el servidor tiene cambios más recientes',
+        }), 409
+
+    # Actualizar campos permitidos
+    if 'canvas_data' in data:
+        p.canvas_data = data['canvas_data']
+    if 'nombre' in data and data['nombre']:
+        p.nombre = str(data['nombre'])[:300]
+    if 'objetivo' in data:
+        p.objetivo = str(data['objetivo'])[:2000]
+    if 'pilar' in data:
+        p.pilar = data['pilar'] or None
+    if 'estado' in data and data['estado'] in ('borrador', 'en_desarrollo', 'listo', 'archivado'):
+        p.estado = data['estado']
+    if 'contexto' in data:
+        p.contexto = str(data['contexto'])[:5000]
+
+    p.version  = (p.version or 1) + 1
+    p.updated_at = now_peru()
+
+    db.session.commit()
+    return jsonify({'ok': True, 'version': p.version, 'updated_at': p.updated_at.isoformat()})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/duplicar', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_proyecto_duplicar(pid):
+    """Clona un proyecto existente."""
+    from app.models.creative_project import CreativeProject
+    from flask_login import current_user
+
+    original = CreativeProject.query.get_or_404(pid)
+    user_id = current_user.id if current_user and current_user.is_authenticated else None
+
+    clon = CreativeProject(
+        nombre           = f'Copia de {original.nombre}'[:300],
+        objetivo         = original.objetivo,
+        pilar            = original.pilar,
+        estado           = 'borrador',
+        plantilla_origen = original.plantilla_origen,
+        canvas_data      = dict(original.canvas_data or {}),
+        contexto         = original.contexto or '',
+        created_by       = user_id,
+    )
+    db.session.add(clon)
+    db.session.commit()
+    return jsonify({'ok': True, 'proyecto': clon.to_dict()})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>', methods=['DELETE'])
+@_require_access
+@csrf.exempt
+def api_proyecto_archivar(pid):
+    """Archiva (soft delete) un proyecto."""
+    from app.models.creative_project import CreativeProject
+    p = CreativeProject.query.get_or_404(pid)
+    p.estado = 'archivado'
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+# ── API Estudio Creativo — Ejecución de nodos ─────────────────────────────────
+
+@contenido_bp.route('/api/proyectos/<int:pid>/nodo/<node_key>/ejecutar', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_nodo_ejecutar(pid, node_key):
+    """
+    Ejecuta un nodo del canvas.
+    Recibe los datos del nodo y el contexto de inputs conectados.
+    No ejecuta en cascada — solo el nodo solicitado.
+    """
+    from app.models.creative_project import CreativeProject
+    from app.services.content.canvas_node_executor import ejecutar_nodo
+
+    p = CreativeProject.query.get_or_404(pid)
+    data = request.json or {}
+
+    node_type    = data.get('node_type', '')
+    node_data    = data.get('node_data', {})
+    input_ctx    = data.get('input_context', {})
+    instruccion  = (data.get('instruccion') or '').strip()[:500]
+
+    if not node_type:
+        return jsonify({'ok': False, 'error': 'Falta node_type'}), 400
+
+    result = ejecutar_nodo(
+        proyecto_id          = pid,
+        node_key             = node_key,
+        node_type            = node_type,
+        node_data            = node_data,
+        input_context        = input_ctx,
+        instruccion_adicional= instruccion,
+    )
+
+    return jsonify(result)
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/nodo/<node_key>/ia', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_nodo_chat_ia(pid, node_key):
+    """Chat con el Director Creativo en contexto del proyecto y nodo activo."""
+    from app.models.creative_project import CreativeProject
+    from app.services.content.canvas_node_executor import chat_con_proyecto
+
+    CreativeProject.query.get_or_404(pid)
+    data     = request.json or {}
+    mensaje  = (data.get('mensaje') or '').strip()
+    historial = data.get('historial', [])
+
+    if not mensaje:
+        return jsonify({'ok': False, 'error': 'Falta mensaje'}), 400
+    if len(mensaje) > 2000:
+        return jsonify({'ok': False, 'error': 'Mensaje demasiado largo (máx 2000 chars)'}), 400
+
+    result = chat_con_proyecto(
+        proyecto_id      = pid,
+        mensaje          = mensaje,
+        node_key         = node_key if node_key != '__global__' else None,
+        historial_externo= historial[-10:] if historial else None,
+    )
+    return jsonify(result)
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/nodo/<node_key>/recurso', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_nodo_subir_recurso(pid, node_key):
+    """Sube un archivo multimedia y lo asocia a un nodo del proyecto."""
+    from app.models.creative_project import CreativeProject
+    import os
+    from flask import current_app
+    from werkzeug.utils import secure_filename
+
+    p = CreativeProject.query.get_or_404(pid)
+    f = request.files.get('file')
+    if not f:
+        return jsonify({'ok': False, 'msg': 'Falta archivo'}), 400
+
+    ext     = os.path.splitext(f.filename)[1].lower()
+    allowed = {'.mp4', '.mov', '.png', '.jpg', '.jpeg', '.webp', '.gif'}
+    if ext not in allowed:
+        return jsonify({'ok': False, 'msg': f'Extensión no permitida: {ext}'}), 400
+
+    # Validar tamaño — máx 50MB
+    f.seek(0, 2)
+    size = f.tell()
+    f.seek(0)
+    if size > 50 * 1024 * 1024:
+        return jsonify({'ok': False, 'msg': 'Archivo demasiado grande (máx 50 MB)'}), 400
+
+    save_dir = os.path.join(current_app.root_path, 'static', 'content', 'proyectos', str(pid))
+    os.makedirs(save_dir, exist_ok=True)
+
+    fname = secure_filename(f'nodo_{node_key}_{now_peru().strftime("%Y%m%d%H%M%S")}{ext}')
+    fpath = os.path.join(save_dir, fname)
+    f.save(fpath)
+
+    rel_path = f'content/proyectos/{pid}/{fname}'
+
+    # Guardar referencia en canvas_data del nodo si existe
+    canvas = dict(p.canvas_data or {})
+    nodos  = canvas.get('drawflow', {}).get('Home', {}).get('data', {})
+    if node_key in nodos:
+        if 'recursos' not in (nodos[node_key].get('data') or {}):
+            nodos[node_key].setdefault('data', {})['recursos'] = []
+        nodos[node_key]['data']['recursos'].append({
+            'path': f'/static/{rel_path}',
+            'nombre': f.filename,
+            'tipo': ext.lstrip('.'),
+        })
+        p.canvas_data = canvas
+    db.session.commit()
+
+    return jsonify({
+        'ok': True,
+        'path': f'/static/{rel_path}',
+        'nombre': fname,
+    })
+
+
+# ── API Estudio Creativo — Ideas del día ──────────────────────────────────────
+
+@contenido_bp.route('/api/ideas-hoy', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_ideas_hoy():
+    """
+    Retorna las ideas creativas del día.
+    Query params: tema, pilar, red
+    """
+    from app.services.content.ideas_diarias import generar_ideas_del_dia
+    tema  = request.args.get('tema', '').strip()
+    pilar = request.args.get('pilar', '').strip()
+    red   = request.args.get('red', '').strip()
+    ideas = generar_ideas_del_dia(
+        tema_libre   = tema if tema else None,
+        pilar_filtro = pilar if pilar else None,
+        red_filtro   = red if red else None,
+    )
+    return jsonify({'ok': True, 'ideas': ideas, 'total': len(ideas)})
+
+
+@contenido_bp.route('/api/ideas/por-pilar/<pilar>', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_ideas_por_pilar(pilar):
+    """Ideas curadas para un pilar específico."""
+    from app.services.content.ideas_diarias import generar_ideas_por_pilar, PILARES
+    if pilar not in PILARES:
+        return jsonify({'ok': False, 'error': f'Pilar desconocido: {pilar}'}), 400
+    n = min(int(request.args.get('n', 3)), 10)
+    ideas = generar_ideas_por_pilar(pilar, n)
+    return jsonify({'ok': True, 'ideas': ideas, 'pilar': pilar, 'pilar_label': PILARES[pilar]})
+
+
+@contenido_bp.route('/api/ideas/por-red/<red>', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_ideas_por_red(red):
+    """Ideas optimizadas para una red social específica."""
+    from app.services.content.ideas_diarias import generar_ideas_por_red
+    redes_validas = {'instagram', 'facebook', 'linkedin'}
+    if red not in redes_validas:
+        return jsonify({'ok': False, 'error': f'Red no válida. Opciones: {redes_validas}'}), 400
+    n = min(int(request.args.get('n', 5)), 10)
+    ideas = generar_ideas_por_red(red, n)
+    return jsonify({'ok': True, 'ideas': ideas, 'red': red})
+
+
+@contenido_bp.route('/api/contexto-mercado', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_contexto_mercado():
+    """Retorna el snapshot de mercado actual para mostrar en el Estudio Creativo."""
+    try:
+        from app.services.content.creative_assistant import obtener_contexto_mercado
+        ctx = obtener_contexto_mercado()
+        return jsonify({'ok': True, **ctx})
+    except Exception as e:
+        log.warning(f'[Contenido] Error en api_contexto_mercado: {e}')
+        return jsonify({'ok': True, 'disponible': False, 'motivo': str(e)})
+
+
+@contenido_bp.route('/api/chat-director', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_chat_director():
+    """
+    Chat global con el Director Creativo.
+    No requiere proyecto activo — funciona como asistente standalone.
+    Acepta proyecto_id opcional para enriquecer el contexto.
+    """
+    from app.services.content.creative_assistant import chat_director_creativo
+
+    data       = request.get_json(force=True) or {}
+    mensaje    = (data.get('mensaje') or '').strip()
+    historial  = data.get('historial', [])
+    proyecto_id= data.get('proyecto_id')
+    node_key   = data.get('node_key')
+
+    if not mensaje:
+        return jsonify({'ok': False, 'error': 'Falta mensaje'}), 400
+    if len(mensaje) > 2000:
+        return jsonify({'ok': False, 'error': 'Mensaje demasiado largo (máx 2000 chars)'}), 400
+
+    proyecto = None
+    if proyecto_id:
+        from app.models.creative_project import CreativeProject
+        proyecto = db.session.get(CreativeProject, int(proyecto_id))
+
+    result = chat_director_creativo(
+        mensaje   = mensaje,
+        proyecto  = proyecto,
+        historial = historial[-12:] if historial else [],
+        node_key  = node_key,
+    )
+    return jsonify(result)
+
+
+# ── API Estudio Creativo — Plantillas ─────────────────────────────────────────
+
+@contenido_bp.route('/api/plantillas', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_plantillas_list():
+    """Lista plantillas disponibles."""
+    plantillas = _get_plantillas_meta()
+    return jsonify({'ok': True, 'plantillas': plantillas})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/contexto-visual', methods=['GET', 'PATCH'])
+@_require_access
+@csrf.exempt
+def api_proyecto_contexto_visual(pid):
+    """
+    GET  — Retorna el contexto visual del proyecto (continuidad visual).
+    PATCH — Actualiza el contexto visual. Acepta extraccion automatica de un storyboard.
+    """
+    from app.models.creative_project import CreativeProject
+
+    p = CreativeProject.query.get_or_404(pid)
+
+    if request.method == 'GET':
+        return jsonify({'ok': True, 'contexto_visual': p.get_contexto_visual()})
+
+    # PATCH
+    data = request.get_json(force=True) or {}
+
+    # Opcion A: datos directos del cliente
+    if 'contexto_visual' in data:
+        cv = data['contexto_visual']
+        if not isinstance(cv, dict):
+            return jsonify({'ok': False, 'error': 'contexto_visual debe ser un objeto'}), 400
+        p.set_contexto_visual(cv)
+
+    # Opcion B: extraer desde storyboard enviado en el body
+    elif 'storyboard_data' in data:
+        from app.services.content.art_direction_service import extraer_continuidad_visual
+        cv = extraer_continuidad_visual(data['storyboard_data'])
+        p.set_contexto_visual(cv)
+    else:
+        return jsonify({'ok': False, 'error': 'Falta contexto_visual o storyboard_data'}), 400
+
+    p.updated_at = now_peru()
+    db.session.commit()
+    return jsonify({'ok': True, 'contexto_visual': p.get_contexto_visual()})
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/exportar', methods=['POST'])
+@_require_access
+@csrf.exempt
+def api_proyecto_exportar(pid):
+    """
+    Ensambla y retorna el paquete final de publicacion del proyecto.
+    Incluye: textos por red, prompts de imagen/video, storyboard, revision, recomendaciones.
+    No publica nada automaticamente — solo retorna el paquete para revision manual.
+    """
+    from app.models.creative_project import CreativeProject
+    from app.services.content.art_direction_service import ensamblar_paquete_final
+
+    p = CreativeProject.query.get_or_404(pid)
+    result = ensamblar_paquete_final(p)
+    return jsonify(result)
+
+
+@contenido_bp.route('/api/proyectos/<int:pid>/exportar/zip', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_proyecto_exportar_zip(pid):
+    """
+    Descarga un paquete ZIP organizado con todos los materiales del proyecto.
+    Estructura:
+      Instagram/publicacion.txt
+      Facebook/publicacion.txt
+      LinkedIn/publicacion.txt
+      Produccion/direccion_artistica.txt
+      Produccion/guion.txt
+      Produccion/storyboard.txt
+      Produccion/prompts_imagen.txt
+      Produccion/prompts_google_flow.txt
+      Documentacion/revision.txt
+      Documentacion/recomendaciones.txt
+      Documentacion/fuentes.txt
+      proyecto.json
+    Solo incluye archivos con contenido real (no vacíos).
+    """
+    import io
+    import zipfile
+    from app.models.creative_project import CreativeProject
+    from app.services.content.art_direction_service import (
+        ensamblar_paquete_final,
+        formatear_direccion_artistica_txt,
+        formatear_storyboard_txt,
+        formatear_prompts_video_txt,
+        formatear_revision_txt,
+    )
+
+    import os as _os
+    from flask import current_app
+
+    p = CreativeProject.query.get_or_404(pid)
+    result = ensamblar_paquete_final(p)
+    # ensamblar_paquete_final retorna {'ok': bool, 'paquete': dict}
+    paquete = result.get('paquete', {}) if result.get('ok') else {}
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+
+        textos = paquete.get('textos', {})
+
+        # ── Textos por red social ──────────────────────────────────────────
+        RED_MAP = {
+            'instagram': 'Instagram',
+            'facebook':  'Facebook',
+            'linkedin':  'LinkedIn',
+        }
+        for clave_red, carpeta in RED_MAP.items():
+            bloque = textos.get(clave_red)
+            contenido = bloque.get('contenido', '') if isinstance(bloque, dict) else str(bloque or '')
+            if contenido.strip():
+                zf.writestr(f'{carpeta}/publicacion.txt', contenido)
+        # También texto principal si no hay adaptaciones
+        principal = textos.get('principal')
+        if principal:
+            contenido = principal.get('contenido', '') if isinstance(principal, dict) else str(principal)
+            if contenido.strip() and not any(textos.get(r) for r in ('instagram', 'facebook', 'linkedin')):
+                zf.writestr('Publicacion/texto_principal.txt', contenido)
+
+        imagenes = paquete.get('imagenes', {})
+
+        # ── Dirección artística ───────────────────────────────────────────
+        da = imagenes.get('direccion_artistica')
+        if da:
+            txt = formatear_direccion_artistica_txt(da)
+            zf.writestr('Produccion/direccion_artistica.txt', txt)
+
+        # ── Prompts de imagen ─────────────────────────────────────────────
+        pi = imagenes.get('prompt_imagen')
+        if pi:
+            contenido = pi.get('contenido', '') if isinstance(pi, dict) else str(pi)
+            if contenido.strip():
+                zf.writestr('Produccion/prompts_imagen.txt', contenido)
+
+        video = paquete.get('video', {})
+
+        # ── Guion ─────────────────────────────────────────────────────────
+        guion = video.get('guion')
+        if guion:
+            txt = str(guion) if not isinstance(guion, str) else guion
+            if txt.strip():
+                zf.writestr('Produccion/guion.txt', txt)
+
+        # ── Storyboard ────────────────────────────────────────────────────
+        sb = video.get('storyboard')
+        if sb:
+            txt = formatear_storyboard_txt(sb)
+            zf.writestr('Produccion/storyboard.txt', txt)
+
+        # ── Prompts Google Flow (video) ───────────────────────────────────
+        pv = video.get('prompts')
+        if pv:
+            txt = formatear_prompts_video_txt(pv)
+            zf.writestr('Produccion/prompts_google_flow.txt', txt)
+
+        # ── Revisión editorial ────────────────────────────────────────────
+        rev = paquete.get('revision')
+        if rev:
+            txt = formatear_revision_txt(rev)
+            zf.writestr('Documentacion/revision.txt', txt)
+
+        # ── Recomendaciones ───────────────────────────────────────────────
+        recs = paquete.get('recomendaciones')
+        if recs:
+            txt = '\n'.join(f'- {r}' for r in recs) if isinstance(recs, list) else str(recs)
+            if txt.strip():
+                zf.writestr('Documentacion/recomendaciones.txt', txt)
+
+        # ── Fuentes (resumen del canvas) ──────────────────────────────────
+        resumen = paquete.get('resumen', [])
+        if resumen:
+            lineas = []
+            for item in resumen:
+                lineas.append(f"[{item.get('tipo','').upper()}] {item.get('titulo','')}")
+                lineas.append(item.get('contenido', ''))
+                lineas.append('')
+            zf.writestr('Documentacion/fuentes.txt', '\n'.join(lineas))
+
+        # ── Archivos multimedia reales ────────────────────────────────────
+        # Recorre todos los nodos y adjunta recursos físicos subidos
+        static_root = _os.path.join(current_app.root_path, 'static')
+        canvas = p.canvas_data or {}
+        nodos_data = canvas.get('drawflow', {}).get('Home', {}).get('data', {})
+        for nkey, nodo in nodos_data.items():
+            recursos = (nodo.get('data') or {}).get('recursos', [])
+            for rec in recursos:
+                ruta_rel = rec.get('path', '').lstrip('/')
+                # ruta_rel es 'static/content/proyectos/...'
+                if ruta_rel.startswith('static/'):
+                    ruta_rel = ruta_rel[len('static/'):]
+                abs_path = _os.path.join(static_root, ruta_rel)
+                if _os.path.isfile(abs_path):
+                    nombre_tipo = nodo.get('name', 'recurso')
+                    nombre_arch = _os.path.basename(abs_path)
+                    zf.write(abs_path, f'Multimedia/{nombre_tipo}/{nombre_arch}')
+
+        # ── proyecto.json (snapshot completo) ────────────────────────────
+        proyecto_dict = p.to_dict()
+        zf.writestr('proyecto.json', json.dumps(proyecto_dict, ensure_ascii=False, indent=2))
+
+    buf.seek(0)
+    nombre_proyecto = (p.nombre or 'proyecto').replace(' ', '_')
+    nombre_archivo = f'QoriCash_{nombre_proyecto}.zip'
+    return send_file(
+        buf,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=nombre_archivo,
+    )
+
+
+@contenido_bp.route('/api/plantillas/<nombre>', methods=['GET'])
+@_require_access
+@csrf.exempt
+def api_plantilla_get(nombre):
+    """Retorna el canvas JSON de una plantilla específica."""
+    canvas = _cargar_canvas_plantilla(nombre)
+    if not canvas:
+        return jsonify({'ok': False, 'error': 'Plantilla no encontrada'}), 404
+    return jsonify({'ok': True, 'canvas_data': canvas})
+
+
+# ── Helpers privados del Estudio Creativo ─────────────────────────────────────
+
+def _canvas_vacio(nombre: str) -> dict:
+    """Canvas mínimo con un nodo Idea centrado."""
+    return {
+        'drawflow': {
+            'Home': {
+                'data': {
+                    '1': {
+                        'id':       1,
+                        'name':     'idea',
+                        'data':     {'titulo': nombre, 'texto': ''},
+                        'class':    'nodo-idea',
+                        'html':     'idea',
+                        'typenode': False,
+                        'inputs':   {},
+                        'outputs':  {'output_1': {'connections': []}},
+                        'pos_x':    400,
+                        'pos_y':    200,
+                    }
+                }
+            }
+        }
+    }
+
+
+def _get_plantillas_meta() -> list:
+    """Metadatos de las plantillas disponibles."""
+    return [
+        {
+            'nombre': 'noticia_economica',
+            'titulo': 'Noticia económica del día',
+            'descripcion': 'Idea → Investigación → Texto → Adaptaciones × 3 redes → Revisión → Resultado',
+            'pilar': 'mercados',
+            'nodos': 7,
+            'icono': '📊',
+        },
+        {
+            'nombre': 'tip_financiero',
+            'titulo': 'Tip financiero o de ahorro',
+            'descripcion': 'Idea → Concepto → Texto → Carrusel → Resultado',
+            'pilar': 'educacion',
+            'nodos': 5,
+            'icono': '🎓',
+        },
+        {
+            'nombre': 'carrusel_educativo',
+            'titulo': 'Carrusel educativo',
+            'descripcion': 'Idea → Investigación → Concepto → Carrusel → Adaptación IG → Resultado',
+            'pilar': 'educacion',
+            'nodos': 6,
+            'icono': '🗂',
+        },
+        {
+            'nombre': 'imagen_conceptual',
+            'titulo': 'Imagen conceptual de marca',
+            'descripcion': 'Idea → Concepto creativo → Prompt imagen → Recurso multimedia → Resultado',
+            'pilar': 'marca',
+            'nodos': 5,
+            'icono': '🏢',
+        },
+        {
+            'nombre': 'video_cinematografico',
+            'titulo': 'Video cinematográfico (Google Flow)',
+            'descripcion': 'Idea → Concepto → Guion → Storyboard → Prompt video → Recurso → Resultado',
+            'pilar': 'marca',
+            'nodos': 7,
+            'icono': '🎬',
+        },
+        {
+            'nombre': 'publicacion_linkedin',
+            'titulo': 'Publicación profesional LinkedIn',
+            'descripcion': 'Idea → Concepto → Texto → Adaptación LinkedIn → Revisión → Resultado',
+            'pilar': 'educacion',
+            'nodos': 6,
+            'icono': '💼',
+        },
+        {
+            'nombre': 'proyecto_libre',
+            'titulo': 'Proyecto creativo libre',
+            'descripcion': 'Canvas en blanco con un nodo Idea. Construye tu propio flujo.',
+            'pilar': '',
+            'nodos': 1,
+            'icono': '✨',
+        },
+    ]
+
+
+def _cargar_canvas_plantilla(nombre: str) -> dict:
+    """
+    Genera el canvas JSON para una plantilla específica.
+    Los nodos están pre-posicionados en cuadrícula horizontal.
+    """
+    plantillas = {
+        'noticia_economica': _plantilla_noticia_economica(),
+        'tip_financiero':    _plantilla_tip_financiero(),
+        'carrusel_educativo': _plantilla_carrusel_educativo(),
+        'imagen_conceptual': _plantilla_imagen_conceptual(),
+        'video_cinematografico': _plantilla_video_cinematografico(),
+        'publicacion_linkedin':  _plantilla_linkedin(),
+        'proyecto_libre':        None,  # Canvas vacío
+    }
+    if nombre not in plantillas:
+        return {}
+    canvas = plantillas[nombre]
+    if canvas is None:
+        return _canvas_vacio('Proyecto libre')
+    return canvas
+
+
+def _build_nodo(nid: int, tipo: str, titulo: str, x: int, y: int,
+                data_extra: dict = None, n_outputs: int = 1, n_inputs: int = 1) -> dict:
+    """Construye la estructura de un nodo Drawflow."""
+    outputs = {f'output_{i+1}': {'connections': []} for i in range(n_outputs)}
+    inputs  = {f'input_{i+1}': {'connections': []} for i in range(n_inputs)}
+    if n_inputs == 0:
+        inputs = {}
+    if n_outputs == 0:
+        outputs = {}
+
+    nodo_data = {'titulo': titulo}
+    if data_extra:
+        nodo_data.update(data_extra)
+
+    return {
+        'id':       nid,
+        'name':     tipo,
+        'data':     nodo_data,
+        'class':    f'nodo-{tipo}',
+        'html':     tipo,
+        'typenode': False,
+        'inputs':   inputs,
+        'outputs':  outputs,
+        'pos_x':    x,
+        'pos_y':    y,
+    }
+
+
+def _plantilla_noticia_economica() -> dict:
+    """Plantilla: Noticia económica (7 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Noticia económica',          100, 300, n_inputs=0),
+        '2': _build_nodo(2, 'investigacion', 'Investigar noticia', 350, 300),
+        '3': _build_nodo(3, 'texto_publicacion', 'Texto base',     600, 300),
+        '4': _build_nodo(4, 'adapt_instagram', 'Instagram',         850, 150),
+        '5': _build_nodo(5, 'adapt_linkedin',  'LinkedIn',          850, 300),
+        '6': _build_nodo(6, 'revision', 'Revisión editorial',       850, 450, n_inputs=3),
+        '7': _build_nodo(7, 'resultado_final', 'Publicar',         1100, 300, n_outputs=0),
+    }
+    # Conexiones: 1→2→3→4→6, 3→5→6, 6→7
+    nodos['1']['outputs']['output_1']['connections'] = [{'node': '2', 'output': 'input_1'}]
+    nodos['2']['outputs']['output_1']['connections'] = [{'node': '3', 'output': 'input_1'}]
+    nodos['3']['outputs']['output_1']['connections'] = [
+        {'node': '4', 'output': 'input_1'},
+        {'node': '5', 'output': 'input_1'},
+    ]
+    nodos['4']['outputs']['output_1']['connections'] = [{'node': '6', 'output': 'input_1'}]
+    nodos['5']['outputs']['output_1']['connections'] = [{'node': '6', 'output': 'input_2'}]
+    nodos['6']['outputs']['output_1']['connections'] = [{'node': '7', 'output': 'input_1'}]
+    return {'drawflow': {'Home': {'data': nodos}}}
+
+
+def _plantilla_tip_financiero() -> dict:
+    """Plantilla: Tip financiero (5 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Tip financiero',               100, 250, n_inputs=0),
+        '2': _build_nodo(2, 'concepto_creativo', 'Desarrollar concepto', 350, 250),
+        '3': _build_nodo(3, 'texto_publicacion', 'Texto del tip',    600, 250),
+        '4': _build_nodo(4, 'adapt_instagram', 'Versión Instagram',  850, 250),
+        '5': _build_nodo(5, 'resultado_final', 'Publicar',          1100, 250, n_outputs=0),
+    }
+    nodos['1']['outputs']['output_1']['connections'] = [{'node': '2', 'output': 'input_1'}]
+    nodos['2']['outputs']['output_1']['connections'] = [{'node': '3', 'output': 'input_1'}]
+    nodos['3']['outputs']['output_1']['connections'] = [{'node': '4', 'output': 'input_1'}]
+    nodos['4']['outputs']['output_1']['connections'] = [{'node': '5', 'output': 'input_1'}]
+    return {'drawflow': {'Home': {'data': nodos}}}
+
+
+def _plantilla_carrusel_educativo() -> dict:
+    """Plantilla: Carrusel educativo (6 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Tema del carrusel',            100, 300, n_inputs=0),
+        '2': _build_nodo(2, 'investigacion', 'Investigar tema',      350, 300),
+        '3': _build_nodo(3, 'concepto_creativo', 'Concepto visual',  600, 300),
+        '4': _build_nodo(4, 'carrusel', 'Contenido slides',          850, 300),
+        '5': _build_nodo(5, 'adapt_instagram', 'Caption + hashtags', 1100, 300),
+        '6': _build_nodo(6, 'resultado_final', 'Publicar',          1350, 300, n_outputs=0),
+    }
+    for i in range(1, 6):
+        nodos[str(i)]['outputs']['output_1']['connections'] = [
+            {'node': str(i+1), 'output': 'input_1'}
+        ]
+    return {'drawflow': {'Home': {'data': nodos}}}
+
+
+def _plantilla_imagen_conceptual() -> dict:
+    """Plantilla: Imagen conceptual de marca (5 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Concepto visual',               100, 250, n_inputs=0),
+        '2': _build_nodo(2, 'concepto_creativo', 'Dirección artística', 350, 250),
+        '3': _build_nodo(3, 'prompt_imagen', 'Prompt para imagen',   600, 250),
+        '4': _build_nodo(4, 'recurso_multimedia', 'Imagen generada', 850, 250),
+        '5': _build_nodo(5, 'resultado_final', 'Publicar',          1100, 250, n_outputs=0),
+    }
+    for i in range(1, 5):
+        nodos[str(i)]['outputs']['output_1']['connections'] = [
+            {'node': str(i+1), 'output': 'input_1'}
+        ]
+    return {'drawflow': {'Home': {'data': nodos}}}
+
+
+def _plantilla_video_cinematografico() -> dict:
+    """Plantilla: Video cinematográfico Google Flow (7 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Concepto audiovisual',          100, 300, n_inputs=0),
+        '2': _build_nodo(2, 'concepto_creativo', 'Dirección creativa', 350, 300),
+        '3': _build_nodo(3, 'guion_audiovisual', 'Guion por escenas', 600, 300),
+        '4': _build_nodo(4, 'storyboard', 'Descripción visual',       850, 300),
+        '5': _build_nodo(5, 'prompt_video', 'Prompts Google Flow',   1100, 300),
+        '6': _build_nodo(6, 'recurso_multimedia', 'Video generado',  1350, 300),
+        '7': _build_nodo(7, 'resultado_final', 'Publicar',           1600, 300, n_outputs=0),
+    }
+    for i in range(1, 7):
+        nodos[str(i)]['outputs']['output_1']['connections'] = [
+            {'node': str(i+1), 'output': 'input_1'}
+        ]
+    return {'drawflow': {'Home': {'data': nodos}}}
+
+
+def _plantilla_linkedin() -> dict:
+    """Plantilla: Publicación profesional LinkedIn (6 nodos)."""
+    nodos = {
+        '1': _build_nodo(1, 'idea', 'Tema para LinkedIn',           100, 250, n_inputs=0),
+        '2': _build_nodo(2, 'concepto_creativo', 'Ángulo profesional', 350, 250),
+        '3': _build_nodo(3, 'texto_publicacion', 'Texto borrador',   600, 250),
+        '4': _build_nodo(4, 'adapt_linkedin', 'Versión LinkedIn',    850, 250),
+        '5': _build_nodo(5, 'revision', 'Revisión editorial',       1100, 250),
+        '6': _build_nodo(6, 'resultado_final', 'Publicar',          1350, 250, n_outputs=0),
+    }
+    for i in range(1, 6):
+        nodos[str(i)]['outputs']['output_1']['connections'] = [
+            {'node': str(i+1), 'output': 'input_1'}
+        ]
+    return {'drawflow': {'Home': {'data': nodos}}}
 
 
 @contenido_bp.route('/api/generar-diario', methods=['POST'])
