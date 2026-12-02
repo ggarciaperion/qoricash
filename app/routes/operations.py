@@ -2101,6 +2101,27 @@ def revert_completed_operation(operation_id):
         return jsonify({'success': False, 'message': 'Error: ' + str(e)}), 500
 
 
+@operations_bp.route('/api/force_complete/<string:operation_code>', methods=['POST'])
+@csrf.exempt
+@login_required
+@require_role('Master')
+def force_complete_operation(operation_code):
+    """ADMIN: Fuerza estado Completada sin validar transiciones. Solo Master."""
+    from app.models.operation import Operation
+    op = Operation.query.filter_by(operation_id=operation_code).first()
+    if not op:
+        return jsonify({'success': False, 'message': f'Operación {operation_code} no encontrada'}), 404
+    old_status = op.status
+    op.status = 'Completada'
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'message': str(e)}), 500
+    return jsonify({'success': True, 'operation_id': op.operation_id,
+                    'old_status': old_status, 'new_status': 'Completada'})
+
+
 @operations_bp.route('/api/<string:operation_code>/generate-invoice', methods=['POST'])
 @csrf.exempt
 @login_required
