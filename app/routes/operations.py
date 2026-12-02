@@ -2112,8 +2112,11 @@ def force_complete_operation(operation_code):
     op = Operation.query.filter_by(operation_id=operation_code).first()
     if not op:
         return jsonify({'success': False, 'message': f'Operación {operation_code} no encontrada'}), 404
+    from app.utils.formatters import now_peru
     old_status = op.status
     op.status = 'Completada'
+    if not op.completed_at:
+        op.completed_at = now_peru()
     try:
         db.session.commit()
     except Exception as e:
