@@ -2107,6 +2107,7 @@ def revert_completed_operation(operation_id):
 @require_role('Master')
 def force_complete_operation(operation_code):
     """ADMIN: Fuerza estado Completada sin validar transiciones. Solo Master."""
+    from app.extensions import db
     from app.models.operation import Operation
     op = Operation.query.filter_by(operation_id=operation_code).first()
     if not op:
