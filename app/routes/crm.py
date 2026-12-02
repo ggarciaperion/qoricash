@@ -3051,7 +3051,7 @@ def api_prospectos_panel():
         ))
     # Mostrar todos — col N (fecha_email) ahora es opcional
     # Los prospectos se seleccionan diariamente por seleccionar_wa_diario.py
-    all_base = bq.order_by(WaProspectoBase.fecha_email.desc().nullslast()).all()
+    all_base = bq.order_by(WaProspectoBase.fecha_wa.desc().nullslast(), WaProspectoBase.fecha_email.desc().nullslast()).all()
 
     # ── Conteos por tab ───────────────────────────────────────────────────────
     _c = {0: 0, 1: 0, 2: 0, 3: 0}
