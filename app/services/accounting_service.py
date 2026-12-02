@@ -45,12 +45,18 @@ class AccountingService:
         if fecha_inicio:
             if isinstance(fecha_inicio, str):
                 fecha_inicio = datetime.strptime(fecha_inicio, '%Y-%m-%d').date()
-            query = query.filter(func.date(Operation.completed_at) >= fecha_inicio)
+            query = query.filter(or_(
+                Operation.completed_at == None,
+                func.date(Operation.completed_at) >= fecha_inicio
+            ))
 
         if fecha_fin:
             if isinstance(fecha_fin, str):
                 fecha_fin = datetime.strptime(fecha_fin, '%Y-%m-%d').date()
-            query = query.filter(func.date(Operation.completed_at) <= fecha_fin)
+            query = query.filter(or_(
+                Operation.completed_at == None,
+                func.date(Operation.completed_at) <= fecha_fin
+            ))
 
         return query.order_by(Operation.completed_at.desc()).all()
 
