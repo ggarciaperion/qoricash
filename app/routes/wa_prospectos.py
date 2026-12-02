@@ -886,8 +886,8 @@ def api_auto_marcar_enviado():
                 nombre_guardado  = nombre,
                 empresa_guardada = empresa,
                 estado           = 'prospecto',
-                bot_pausado      = True,
-                estado_atencion  = 'esperando',
+                bot_pausado      = False,
+                estado_atencion  = 'resuelto',
             )
             db.session.add(sesion)
         else:
@@ -895,7 +895,7 @@ def api_auto_marcar_enviado():
                 sesion.nombre_guardado  = nombre
             if not sesion.empresa_guardada:
                 sesion.empresa_guardada = empresa
-            sesion.estado_atencion = 'esperando'
+            # No tocar estado_atencion ni bot_pausado en sesiones existentes
 
         texto_msg = f'[Auto] Plantilla: qoricash_precio_dia · Compra S/{compra} · Venta S/{venta}'
         db.session.add(WaMessage(
