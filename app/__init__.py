@@ -1862,6 +1862,38 @@ def start_market_schedulers(app):
 
     eventlet.spawn(_fx_monitor_watchdog)
 
+    # FX Monitor Watchdog de alertas — email + WA cuando hay problemas de scraping
+    def _fx_alert_watchdog():
+        """
+        Greenlet independiente que revisa el estado del monitor cada 30 min.
+        Envia alertas por WhatsApp y email cuando detecta problemas:
+          - Competidor sin datos > 24 h
+          - Competidor fallando > 1 h durante el mercado
+          - > 50% de scrapers caidos simultaneamente
+          - 0 datos frescos en horario de mercado (monitor caido)
+        """
+        import eventlet as _ev
+        from datetime import datetime, timezone, timedelta
+        _LIMA_TZ = timezone(timedelta(hours=-5))
+        _log = logging.getLogger(__name__)
+        _ev.sleep(120)  # delay inicial — esperar primer ciclo de scraping
+        while True:
+            try:
+                with app.app_context():
+                    from app.services.fx_monitor.watchdog_alerts import check_and_alert
+                    check_and_alert()
+                    db.session.remove()
+            except Exception as _e:
+                _log.error(f"[FX-ALERT-WD] Error en check_and_alert: {_e}")
+                try:
+                    db.session.remove()
+                except Exception:
+                    pass
+            # Revisar cada 30 min
+            _ev.sleep(30 * 60)
+
+    eventlet.spawn(_fx_alert_watchdog)
+
     # Análisis diario a las 8:30 AM Lima, lunes a viernes
     def _daily_analysis_at_time():
         from datetime import datetime, timezone, timedelta

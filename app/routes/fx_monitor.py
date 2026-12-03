@@ -154,6 +154,24 @@ def api_debug():
     })
 
 
+@fx_monitor_bp.route("/api/check-alerts", methods=["POST"])
+@login_required
+@role_required("Master")
+def api_check_alerts():
+    """Fuerza una revision del watchdog y envia alertas pendientes (solo Master)."""
+    try:
+        from app.services.fx_monitor.watchdog_alerts import check_and_alert, _last_alert
+        # Limpiar dedup para que el test siempre dispare alertas
+        force = request.json.get("force", False) if request.is_json else False
+        if force:
+            _last_alert.clear()
+        check_and_alert()
+        return jsonify({"success": True, "message": "Revision completada. Ver logs para detalle."})
+    except Exception as e:
+        logger.error(f"[FXMonitor] api_check_alerts error: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @fx_monitor_bp.route("/api/seed", methods=["POST"])
 @login_required
 @role_required("Master")
