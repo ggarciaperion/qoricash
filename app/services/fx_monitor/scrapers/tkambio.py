@@ -7,6 +7,9 @@ Respuesta: {"buying_rate":3.4,"selling_rate":3.428,"text_updated_at":"2 horas","
 
 Nota: text_updated_at es una cadena legible ("2 horas"), no un timestamp ISO.
 source_updated_at no se puede poblar desde esta fuente.
+
+Cloudflare WAF: tkambio.com está detrás de Cloudflare que bloquea IPs cloud (Render).
+Requiere proxy residencial → configurar SCRAPER_CF_PROXY_URL en variables de entorno.
 """
 import time
 import requests
@@ -19,8 +22,9 @@ _RATE_MAX  = 6.0
 
 
 class TKambioScraper(BaseScraper):
-    slug = "tkambio"
-    url  = "https://tkambio.com"
+    slug                 = "tkambio"
+    url                  = "https://tkambio.com"
+    cloudflare_protected = True
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

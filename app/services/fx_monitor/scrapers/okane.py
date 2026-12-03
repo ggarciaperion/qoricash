@@ -18,6 +18,9 @@ Endpoint confirmado (público, sin auth):
 URL del monitor actualizada de okane.pe a okanecambiodigital.com.
 El monitor CED ("okane") también apuntaba al sitio erróneo; el path en CED
 corresponde al negocio, no al dominio actual.
+
+Cloudflare WAF: okanecambiodigital.com está detrás de Cloudflare que bloquea IPs cloud (Render).
+Requiere proxy residencial → configurar SCRAPER_CF_PROXY_URL en variables de entorno.
 """
 import time
 import requests
@@ -34,8 +37,9 @@ _LIMA_TZ   = timezone(timedelta(hours=-5))
 
 
 class OkaneScraper(BaseScraper):
-    slug = "okane"
-    url  = _SITE_URL
+    slug                 = "okane"
+    url                  = _SITE_URL
+    cloudflare_protected = True
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

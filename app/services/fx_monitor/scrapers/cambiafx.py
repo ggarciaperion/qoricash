@@ -5,6 +5,9 @@ Respuesta: {"status":200,"data":[{"tc_compra":3.399,"tc_venta":3.416,...}]}
 
 Nota: CambiaFX y TuCambio comparten el mismo backend.
 (Reemplaza CED — el dato de CED estaba 21 días desactualizado a 2026-06-25)
+
+Cloudflare WAF: cambiafx.pe está detrás de Cloudflare que bloquea IPs cloud (Render).
+Requiere proxy residencial → configurar SCRAPER_CF_PROXY_URL en variables de entorno.
 """
 import time
 import requests
@@ -15,8 +18,9 @@ _API_URL = "https://cambiafx.pe/api/tc"
 
 
 class CambiaFXScraper(BaseScraper):
-    slug = "cambiafx"
-    url  = "https://cambiafx.pe"
+    slug                 = "cambiafx"
+    url                  = "https://cambiafx.pe"
+    cloudflare_protected = True
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

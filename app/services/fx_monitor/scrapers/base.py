@@ -13,12 +13,16 @@ from app.utils.formatters import now_peru
 logger = logging.getLogger(__name__)
 
 # ── Proxy HTTP opcional ───────────────────────────────────────────────────────
-# Si se define SCRAPER_PROXY_URL en las variables de entorno, TODOS los scrapers
-# enrutarán sus requests a través de ese proxy (residencial o datacenter alternativo).
+# SCRAPER_PROXY_URL   — proxy global para TODOS los scrapers.
+# SCRAPER_CF_PROXY_URL — proxy solo para scrapers con cloudflare_protected=True.
+#   Permite usar un proxy residencial caro solo donde es necesario (CF WAF)
+#   y dejar el resto de los scrapers con conexión directa (o proxy barato).
+#   Si SCRAPER_CF_PROXY_URL no está definido, se usa SCRAPER_PROXY_URL como fallback.
 # Formato: http://user:pass@host:port  o  http://host:port  (sin auth)
 # Servicios compatibles: WebShare.io, BrightData, Oxylabs, ScraperAPI, etc.
 # Ejemplo ScraperAPI: http://scraperapi:TU_API_KEY@proxy-server.scraperapi.com:8001
-_PROXY_URL: str = os.environ.get('SCRAPER_PROXY_URL', '')
+_PROXY_URL:    str = os.environ.get('SCRAPER_PROXY_URL', '')
+_CF_PROXY_URL: str = os.environ.get('SCRAPER_CF_PROXY_URL', '')
 
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -42,8 +46,11 @@ class RateResult:
 
 
 class BaseScraper:
-    slug: str
-    url:  str
+    slug:                str
+    url:                 str
+    # True → scraper usa SCRAPER_CF_PROXY_URL cuando está definido.
+    # Marcar en scrapers cuyo sitio está detrás de Cloudflare WAF que bloquea IPs cloud.
+    cloudflare_protected: bool = False
 
     def get_headers(self):
         # NOTE: Accept-Encoding is intentionally omitted — setting it manually
@@ -78,10 +85,16 @@ class BaseScraper:
         return h
 
     def get_session(self) -> requests.Session:
-        """Session con proxy configurado si SCRAPER_PROXY_URL está definido."""
+        """
+        Session con proxy configurado.
+        - Si cloudflare_protected=True y SCRAPER_CF_PROXY_URL está definido → usa CF proxy.
+        - Si SCRAPER_PROXY_URL está definido → proxy global para todos.
+        - Si ninguno → conexión directa.
+        """
         sess = requests.Session()
-        if _PROXY_URL:
-            sess.proxies.update({"http": _PROXY_URL, "https": _PROXY_URL})
+        proxy = (_CF_PROXY_URL if (self.cloudflare_protected and _CF_PROXY_URL) else _PROXY_URL)
+        if proxy:
+            sess.proxies.update({"http": proxy, "https": proxy})
         return sess
 
     def fetch(self) -> RateResult:

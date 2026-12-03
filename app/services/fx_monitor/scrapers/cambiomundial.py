@@ -7,9 +7,9 @@ Estado observado (2026-12-03):
   Ejemplo: [{"buy":3.471,"sell":3.477,"tipoTasa":"REGULAR","fecha":"2026-12-03T09:11:10"}, ...]
   Se usa la entrada con tipoTasa="REGULAR".
 
-Histórico: en 2026-09 el endpoint devolvía HTTP 403 (Cloudflare antibot desde IP cloud).
-  Si vuelve a bloquearse, el CED fallback (path="cambiomundial") puede activarse como
-  respaldo, aunque su frecuencia de actualización es de ~24h.
+Cloudflare WAF: cambiomundial.com está detrás de Cloudflare.
+  Si bloquea IPs cloud (HTTP 403), configurar SCRAPER_CF_PROXY_URL para proxy residencial.
+  El CED fallback (path="cambiomundial", ~24h de frecuencia) actúa si el directo falla.
 """
 import re
 import time
@@ -32,8 +32,9 @@ _API_CANDIDATES = [
 
 
 class CambioMundialScraper(BaseScraper):
-    slug = "cambiomundial"
-    url  = _SITE_URL
+    slug                 = "cambiomundial"
+    url                  = _SITE_URL
+    cloudflare_protected = True
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()
@@ -44,7 +45,7 @@ class CambioMundialScraper(BaseScraper):
             "Origin":  _SITE_URL,
         })
 
-        sess = requests.Session()
+        sess = self.get_session()
         for path in _API_CANDIDATES:
             try:
                 resp = sess.get(
