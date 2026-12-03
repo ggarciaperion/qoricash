@@ -1,13 +1,24 @@
 """
 Scraper para Cambio Seguro — cambioseguro.com
-Los tipos de cambio están en <span class="value-rate"> (primero=compra, segundo=venta)
-(verificado con inspección real del HTML, 2026-03)
+
+Cambio 2026-12: el sitio migró a Nuxt.js (SPA). El HTML ya no contiene tasas
+estáticas — el widget JS las carga dinámicamente.
+
+Fuente descubierta: Firebase Realtime Database pública en:
+  GET https://cambioseguro-1549467225171.firebaseio.com/rates.json
+  Respuesta: {"purchase_price": 3.46, "sale_price": 3.487,
+              "created_at": "2026-12-03T15:12:03.168Z", ...}
+
+No requiere autenticación. created_at = timestamp de la última actualización.
 """
 import time
 import requests
-from bs4 import BeautifulSoup
 from app.utils.formatters import now_peru
 from .base import BaseScraper, RateResult
+
+_API_URL  = "https://cambioseguro-1549467225171.firebaseio.com/rates.json"
+_RATE_MIN = 2.5
+_RATE_MAX = 6.0
 
 
 class CambioSeguroScraper(BaseScraper):
@@ -15,21 +26,30 @@ class CambioSeguroScraper(BaseScraper):
     url  = "https://cambioseguro.com"
 
     def fetch(self) -> RateResult:
-        t0   = time.monotonic()
-        resp = self.get_session().get(self.url, headers=self.get_headers(), timeout=12, verify=False)
-        ms   = int((time.monotonic() - t0) * 1000)
+        t0 = time.monotonic()
+
+        headers = self.get_json_headers()
+        headers["Referer"] = "https://cambioseguro.com/"
+        headers["Origin"]  = "https://cambioseguro.com"
+
+        sess = self.get_session()
+        resp = sess.get(_API_URL, headers=headers, timeout=10, verify=False)
         resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "lxml")
 
-        # <span class="value-rate">3.4360</span>  (compra)
-        # <span class="value-rate">3.4700</span>  (venta)
-        rate_els = soup.find_all("span", class_="value-rate")
+        data = resp.json()
+        buy  = float(data["purchase_price"])
+        sell = float(data["sale_price"])
 
-        if len(rate_els) >= 2:
-            buy  = self._parse_rate(rate_els[0].get_text(strip=True))
-            sell = self._parse_rate(rate_els[1].get_text(strip=True))
-        else:
-            raise ValueError(f"Se esperaban ≥2 span.value-rate, se encontraron {len(rate_els)}")
+        if not (_RATE_MIN < buy < _RATE_MAX and _RATE_MIN < sell < _RATE_MAX):
+            raise ValueError(
+                f"CambioSeguro: tasas fuera de rango buy={buy} sell={sell} "
+                f"(esperado {_RATE_MIN}–{_RATE_MAX})"
+            )
+        if buy >= sell:
+            raise ValueError(
+                f"CambioSeguro: buy ({buy}) >= sell ({sell}) — dato inválido"
+            )
 
+        ms = int((time.monotonic() - t0) * 1000)
         return RateResult(slug=self.slug, buy_rate=buy, sell_rate=sell,
-                          scraped_at=now_peru(), response_ms=ms)
+                          scraped_at=now_peru(), response_ms=ms, source="direct")
