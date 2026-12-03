@@ -480,7 +480,7 @@ def generar(output_path: str):
     fecha_footer = today_long  # ej: "Jueves, 25 de septiembre de 2026"
 
     # ── Query datos ───────────────────────────────────────────────────────────
-    snap = _one('SELECT * FROM market_snapshots ORDER BY captured_at DESC LIMIT 1')
+    snap = _one('SELECT * FROM market_snapshots WHERE usdpen IS NOT NULL ORDER BY captured_at DESC LIMIT 1')
     snap = dict(snap) if snap else {}
 
     snap_hora = '—'
@@ -523,8 +523,8 @@ def generar(output_path: str):
     print('[AI] Llamando a Claude Sonnet...')
     ai = {}
     try:
-        ai = _ask_claude(prompt, max_tokens=5000)
-        print('[AI] OK')
+        ai = _ask_claude(prompt, max_tokens=8192)
+        print('[AI] OK — keys:', list(ai.keys())[:5])
     except Exception as e:
         print(f'[WARN] Claude: {e}')
 

@@ -3,7 +3,6 @@
 {% block title %}Trading Monitor FX — QoriCash{% endblock %}
 
 {% block head %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <style>
@@ -475,146 +474,6 @@ body.has-trading-monitor {
 .src-alias     { background: rgba(120,120,120,0.12); color: #888; }
 
 /* ═══════════════════════════════════════════════════════════════
-   5. CHARTS SECTION
-═══════════════════════════════════════════════════════════════ */
-.tm-charts {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 1px;
-  background: var(--tm-border);
-  border-top: 1px solid var(--tm-border);
-}
-
-.chart-panel {
-  background: var(--tm-surface);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 10px 14px 8px;
-}
-.chart-panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  flex-shrink: 0;
-}
-.chart-panel-title {
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--tm-text2);
-}
-.chart-range-btns {
-  display: flex;
-  gap: 3px;
-}
-.chart-range-btn {
-  background: transparent;
-  border: 1px solid var(--tm-border2);
-  color: var(--tm-muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  padding: 2px 7px;
-  border-radius: 3px;
-  cursor: pointer;
-  transition: all .15s;
-}
-.chart-range-btn.active,
-.chart-range-btn:hover {
-  background: rgba(255,255,255,0.07);
-  color: var(--tm-text);
-  border-color: var(--tm-border2);
-}
-.chart-range-btn.active { color: var(--tm-gold); border-color: rgba(255,214,0,0.3); }
-
-.chart-canvas-wrap {
-  flex: 1;
-  position: relative;
-  min-height: 0;
-}
-
-/* Right panel: spread stats */
-.stats-panel {
-  background: var(--tm-surface);
-  display: flex;
-  flex-direction: column;
-  padding: 10px 14px 8px;
-  overflow: hidden;
-}
-.stats-panel-title {
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--tm-text2);
-  margin-bottom: 10px;
-}
-
-.stat-block {
-  margin-bottom: 10px;
-}
-.stat-block-label {
-  font-size: 8px;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: var(--tm-muted);
-  margin-bottom: 3px;
-}
-.stat-block-value {
-  font-family: var(--mono);
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.spread-bar-wrap {
-  flex: 1;
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-.spread-bar-wrap::-webkit-scrollbar { display: none; }
-
-.spread-entity-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 0;
-  border-bottom: 1px solid rgba(22,41,68,0.5);
-  gap: 8px;
-}
-.spread-entity-name {
-  font-size: 10px;
-  color: var(--tm-text2);
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.spread-bar-track {
-  flex: 2;
-  height: 4px;
-  background: var(--tm-border2);
-  border-radius: 2px;
-  overflow: hidden;
-}
-.spread-bar-fill {
-  height: 100%;
-  border-radius: 2px;
-  transition: width .6s ease;
-}
-.spread-val {
-  font-family: var(--mono);
-  font-size: 10px;
-  color: var(--tm-text2);
-  min-width: 40px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-/* ═══════════════════════════════════════════════════════════════
    UTILITY & ANIMATIONS
 ═══════════════════════════════════════════════════════════════ */
 .tm-no-data {
@@ -754,19 +613,6 @@ body.has-trading-monitor {
   .row-delta       { font-size: 10px; }
   .rank-badge      { width: 20px; height: 20px; font-size: 9px; }
 
-  /* ── 5. Charts — apilados verticalmente ────────────────────── */
-  .tm-charts {
-    grid-template-columns: 1fr;
-    height: auto;
-    gap: 1px;
-  }
-  .chart-panel        { height: 200px; }
-  .chart-panel-title  { font-size: 8px; letter-spacing: 0.1em; }
-  .stats-panel        { height: auto; padding: 10px 12px; }
-  .stat-block-value   { font-size: 18px; }
-  .stats-panel-title  { font-size: 8px; }
-  .spread-entity-name { font-size: 9px; }
-  .spread-val         { font-size: 9px; }
 }
 </style>
 {% endblock %}
@@ -891,49 +737,6 @@ body.has-trading-monitor {
     </div>
   </div>
 
-  <!-- ══════════════════════════════════════════════════════
-       5. CHARTS
-  ══════════════════════════════════════════════════════════ -->
-  <div class="tm-charts">
-    <!-- Evolution Chart -->
-    <div class="chart-panel">
-      <div class="chart-panel-header">
-        <div class="chart-panel-title">Evolución del Mercado — Compra / Venta Promedio</div>
-        <div class="chart-range-btns">
-          <button class="chart-range-btn" onclick="loadChart(1)"  id="rng1">1h</button>
-          <button class="chart-range-btn active" onclick="loadChart(4)" id="rng4">4h</button>
-          <button class="chart-range-btn" onclick="loadChart(8)"  id="rng8">8h</button>
-          <button class="chart-range-btn" onclick="loadChart(24)" id="rng24">1d</button>
-        </div>
-      </div>
-      <div class="chart-canvas-wrap">
-        <canvas id="evoChart"></canvas>
-      </div>
-    </div>
-
-    <!-- Spread Stats Panel -->
-    <div class="stats-panel">
-      <div class="stats-panel-title">Spread por Entidad</div>
-
-      <div class="stat-block">
-        <div class="stat-block-label">Spread mínimo mercado</div>
-        <div class="stat-block-value" id="statMinSpread" style="color:var(--tm-buy)">—</div>
-      </div>
-      <div class="stat-block">
-        <div class="stat-block-label">Spread máximo mercado</div>
-        <div class="stat-block-value" id="statMaxSpread" style="color:var(--tm-sell)">—</div>
-      </div>
-      <div class="stat-block">
-        <div class="stat-block-label">Spread promedio</div>
-        <div class="stat-block-value" id="statAvgSpread" style="color:var(--tm-gold)">—</div>
-      </div>
-
-      <div class="stats-panel-title" style="margin-top:6px;">Ranking Spread</div>
-      <div class="spread-bar-wrap" id="spreadBars">
-        <!-- generated -->
-      </div>
-    </div>
-  </div>
 
 </div><!-- /.tm -->
 {% endblock %}
@@ -950,11 +753,8 @@ body.has-trading-monitor {
 
 // ── Constants ─────────────────────────────────────────────────
 const POLL_MS       = 3000;   // fallback polling interval (SSE offline)
-const CHART_RANGE_H = 4;
 const LIVE_API      = '/monitor/api/live';
 const STREAM_API    = '/monitor/api/stream';
-const CHART_API     = '/monitor/api/price-evolution';
-const CHART_AUTO_MS = 5 * 60 * 1000;
 
 // ── State ─────────────────────────────────────────────────────
 const state = {
@@ -965,9 +765,6 @@ const state = {
   lastSellOrder: null,
   pollTimer:     null,
   clockTimer:    null,
-  chartTimer:    null,
-  chartHours:    CHART_RANGE_H,
-  evoChart:      null,
   lastFetch:     0,
   nextFetch:     0,
   abortCtrl:     null,
@@ -1317,51 +1114,7 @@ function updateLists(data, forceRebuild) {
   }
 }
 
-// ── Spread panel ──────────────────────────────────────────────
-let _lastSpreadSig = '';
-function updateSpreadPanel(data) {
-  const active = data.competitors.filter(c => c.scrape_ok && c.buy > 0);
-  if (!active.length) return;
-  const spreads = active.map(c => ({name:c.name, spread:c.spread, slug:c.slug}))
-                        .sort((a,b) => a.spread - b.spread);
-  const sig = spreads.map(s=>s.slug+':'+s.spread).join('|');
-  if (sig === _lastSpreadSig) return;  // nothing changed — skip
-  _lastSpreadSig = sig;
-
-  const minS = spreads[0].spread;
-  const maxS = spreads[spreads.length-1].spread;
-  const avgS = spreads.reduce((s,c)=>s+c.spread,0) / spreads.length;
-
-  setText('statMinSpread', fmt4(minS));
-  setText('statMaxSpread', fmt4(maxS));
-  setText('statAvgSpread', fmt4(avgS));
-
-  const frag = document.createDocumentFragment();
-  spreads.forEach(s => {
-    const pct = maxS > 0 ? (s.spread / maxS * 100) : 0;
-    const hue = Math.round(120 - pct * 1.2);
-    const div = document.createElement('div');
-    div.className = 'spread-entity-row';
-    div.innerHTML =
-      `<div class="spread-entity-name" title="${s.name}">${s.name}</div>` +
-      `<div class="spread-bar-track"><div class="spread-bar-fill" style="width:${pct.toFixed(1)}%;background:hsl(${hue},80%,45%)"></div></div>` +
-      `<div class="spread-val">${fmt4(s.spread)}</div>`;
-    frag.appendChild(div);
-  });
-  const el = $('spreadBars');
-  el.innerHTML = '';
-  el.appendChild(frag);
-}
-
-// ── Chart ─────────────────────────────────────────────────────
-async function loadChartData(hours) {
-  try {
-    const resp = await fetch(`${CHART_API}?hours=${hours}`);
-    const json = await resp.json();
-    if (json.success) renderEvoChart(json.data);
-  } catch(e) { /* silent fail — chart is non-critical */ }
-}
-
+// ── Chart (eliminado) ─────────────────────────────────────────
 function renderEvoChart(chartData) {
   const canvas = $('evoChart');
   if (!canvas) return;
@@ -1441,7 +1194,6 @@ async function fetchAndRender() {
     updateHero(json);
     updateQCBar(json);
     updateLists(json, !state.initialized);
-    updateSpreadPanel(json);
     state.initialized = true;
 
   } catch(e) {
@@ -1471,23 +1223,16 @@ function startPolling() {
 }
 
 // ── Chart auto-reload every 5 min ─────────────────────────────
-function startChartAutoRefresh() {
-  loadChartData(state.chartHours);
-  state.chartTimer = setInterval(() => loadChartData(state.chartHours), CHART_AUTO_MS);
-}
-
 // ── Visibility API ────────────────────────────────────────────
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearInterval(state.pollTimer);
-    clearInterval(state.chartTimer);
     state.pollTimer = null;
     if (state.sse) { state.sse.close(); state.sse = null; }
   } else {
     fetchAndRender();
     startPolling();
     startSSE();
-    state.chartTimer = setInterval(() => loadChartData(state.chartHours), CHART_AUTO_MS);
   }
 });
 
@@ -1495,13 +1240,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('beforeunload', () => {
   clearInterval(state.pollTimer);
   clearInterval(state.clockTimer);
-  clearInterval(state.chartTimer);
   if (state.sse)       { state.sse.close(); state.sse = null; }
-  if (state.evoChart)  { state.evoChart.destroy(); state.evoChart = null; }
   if (state.abortCtrl) state.abortCtrl.abort();
 });
 
-// ── Public: fullscreen & chart range ─────────────────────────
+// ── Public: fullscreen ────────────────────────────────────────
 window.toggleFullscreen = function() {
   if (!document.fullscreenElement) {
     document.documentElement.requestFullscreen().catch(()=>{});
@@ -1510,15 +1253,6 @@ window.toggleFullscreen = function() {
     document.exitFullscreen().catch(()=>{});
     $('btnFullscreen').textContent = '⛶ FULLSCREEN';
   }
-};
-
-window.loadChart = function(hours) {
-  state.chartHours = hours;
-  ['rng1','rng4','rng8','rng24'].forEach(id => {
-    const btn = $(id);
-    if (btn) btn.classList.toggle('active', btn.getAttribute('onclick').includes(`(${hours})`));
-  });
-  loadChartData(hours);
 };
 
 // ── Force refresh ─────────────────────────────────────────────
@@ -1559,7 +1293,6 @@ function init() {
   fetchAndRender();   // fetch inmediato al cargar
   startPolling();     // polling constante cada 3s — garantizado
   startSSE();         // SSE encima del polling para updates extra-rápidos
-  setTimeout(startChartAutoRefresh, 1200);
 }
 
 if (document.readyState === 'loading') {

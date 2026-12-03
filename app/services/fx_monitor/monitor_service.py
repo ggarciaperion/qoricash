@@ -72,6 +72,10 @@ COMPETITORS_SEED = [
     {"slug": "tkambio",       "name": "TKambio",        "website": "https://tkambio.com"},
     {"slug": "cambiosol",     "name": "Cambiosol",      "website": "https://cambiosol.pe"},
     {"slug": "okane",         "name": "Okane",          "website": "https://okanecambiodigital.com"},
+    {"slug": "dolarex",       "name": "Dolarex",        "website": "https://dolarex.pe"},
+    {"slug": "kambio",            "name": "Kambio",             "website": "https://www.kambio.com.pe"},
+    {"slug": "cambiodigitalperu", "name": "Cambio Digital Perú", "website": "https://cambiodigitalperu.com"},
+    {"slug": "roblex",            "name": "Roblex",             "website": "https://roblex.pe"},
 ]
 
 

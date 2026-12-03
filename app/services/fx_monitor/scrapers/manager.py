@@ -24,6 +24,10 @@ from .cambiomundial import CambioMundialScraper
 from .tkambio       import TKambioScraper
 from .cambiosol     import CambiosolScraper
 from .okane         import OkaneScraper
+from .dolarex       import DolarexScraper
+from .kambio              import KambioScraper
+from .cambiodigitalperu   import CambioDigitalPeruScraper
+from .roblex              import RoblexScraper
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +99,10 @@ ALL_SCRAPERS = [
     TKambioScraper(),
     CambiosolScraper(),
     OkaneScraper(),
+    DolarexScraper(),
+    KambioScraper(),
+    CambioDigitalPeruScraper(),
+    RoblexScraper(),
 ]
 
 # ── In-flight tracking ─────────────────────────────────────────────────────────
@@ -118,7 +126,9 @@ _CED_FALLBACK = {
     "tkambio":     "tkambio",
     "cambiosol":   "cambiosol",
     "cambiafx":    "cambia-fx",
-    # "cambiomundial": CED desactualizado desde 2026-05 — permanentemente desactivado
+    "cambiomundial":"cambiomundial",  # CED volvió a actualizar desde 2026-12
+    "kambio":             "kambio.com.pe",        # API directo principal; CED como fallback
+    "cambiodigitalperu":  "cambiodigitalperu",    # CED actualiza ~cada 24h
     "westernunion":"western-union",
     "okane":       "okane",
     "tucambio":    "tu-cambio",    # comparte backend con cambiafx; CED puede tener entrada

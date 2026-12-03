@@ -1809,15 +1809,20 @@ def start_market_schedulers(app):
                     _fx_monitor()
                     db.session.remove()
                 consecutive_errors = 0
-                t = datetime.now(_LIMA).time()
+                now_lima = datetime.now(_LIMA)
                 from datetime import time as _time
-                in_market = _time(9, 0) <= t < _time(13, 30)
+                in_market = _time(9, 0) <= now_lima.time() < _time(13, 30)
                 _gc.collect()
                 if in_market:
                     _ev.sleep(45)   # horario de mercado: ciclo cada 45s
                 else:
-                    _log.info('[FX-WATCH] Fuera de horario — próximo ciclo en 30 min')
-                    _ev.sleep(1800)
+                    # Calcular segundos exactos hasta las 9:00 AM del próximo día hábil
+                    next_open = now_lima.replace(hour=9, minute=0, second=0, microsecond=0)
+                    if now_lima.time() >= _time(9, 0):
+                        next_open += timedelta(days=1)
+                    secs = max(60, (next_open - now_lima).total_seconds())
+                    _log.info(f'[FX-WATCH] Fuera de horario — pausado hasta {next_open.strftime("%d/%m %H:%M")} Lima ({secs/3600:.1f}h)')
+                    _ev.sleep(secs)
             except Exception as e:
                 import traceback
                 consecutive_errors += 1

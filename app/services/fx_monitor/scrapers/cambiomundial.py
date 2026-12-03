@@ -1,20 +1,15 @@
 """
 Scraper para Cambio Mundial — cambiomundial.com
-SPA Angular protegida por Cloudflare.
+SPA Angular con backend REST en /backend/tasaCambio/daily.
 
-Estado observado (2026-09-24 desde IP cloud de Render):
-  GET /backend/tasaCambio/daily → HTTP 403, Content-Type text/html,
-  página "Just a moment…" (desafío Cloudflare antibot).
-  La petición directa sin warm-up también recibió 403; el warm-up previo
-  no era la causa del problema.
-  No se identificó en ese momento una alternativa pública accesible.
+Estado observado (2026-12-03):
+  GET /backend/tasaCambio/daily → HTTP 200, JSON lista con tipoTasa REGULAR/DIFERENCIADA.
+  Ejemplo: [{"buy":3.471,"sell":3.477,"tipoTasa":"REGULAR","fecha":"2026-12-03T09:11:10"}, ...]
+  Se usa la entrada con tipoTasa="REGULAR".
 
-  Comportamiento actual: scrape_ok=False, last_attempt_at actualizado.
-  Último precio almacenado conservado como referencia vencida y excluido
-  del ranking activo mientras el scrape siga fallando.
-  Si el endpoint vuelve a responder con JSON válido, se recupera normalmente.
-
-Fuente CED: path="cambiomundial", updated_at=2026-08-24 (31d > 4h límite) → rechazada.
+Histórico: en 2026-09 el endpoint devolvía HTTP 403 (Cloudflare antibot desde IP cloud).
+  Si vuelve a bloquearse, el CED fallback (path="cambiomundial") puede activarse como
+  respaldo, aunque su frecuencia de actualización es de ~24h.
 """
 import re
 import time
