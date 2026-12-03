@@ -191,7 +191,7 @@ def _ced_batch_fallback(failed_slugs: list) -> dict:
                         upd_dt  = datetime.fromisoformat(upd_m.group(1).replace("Z", "+00:00"))
                         now_utc = datetime.now(timezone.utc)
                         stale_h = (now_utc - upd_dt).total_seconds() / 3600
-                        if stale_h > 26.0:
+                        if stale_h > 48.0:
                             logger.warning(f"[CED-BATCH] {slug}: dato CED tiene {stale_h:.1f}h — ignorando")
                             continue
                         if upd_dt <= now_utc:   # descartar timestamps futuros

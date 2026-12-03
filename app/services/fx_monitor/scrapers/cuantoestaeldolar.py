@@ -70,9 +70,14 @@ def _get_ced_text(session, headers, timeout: int = 15) -> str:
 # Umbral máximo de antigüedad de datos CED.
 # Si CED no ha actualizado el dato en más de este tiempo, se rechaza.
 # Evidencia (2026-06-25): dollarhouse/cambiosol ≈ 87 min.
-# Evidencia (2026-12): westernunion actualiza 1×/día (~24h) — ajustado a 26h.
+# Evidencia (2026-12): westernunion actualiza 1×/día (~24h).
+# Evidencia (2026-12): cambiomundial bloqueado en cloud IPs (Cloudflare) →
+#   CED es la única fuente; CED lo actualiza ~1×/48h → threshold 48h.
 # TKambio = 14d, CambiaFX = 21d, Okane = 174d, Cambix = 908d → todos rechazados.
-_CED_MAX_STALE_HOURS = 26.0
+# Nota: datos > _CED_ELIGIBLE_HOURS (2h en api_live) se muestran como referencia
+# vencida en el UI, excluidos de rankings y promedios. Este umbral solo controla
+# la aceptación en DB, no la elegibilidad para cálculos competitivos.
+_CED_MAX_STALE_HOURS = 48.0
 
 
 def _extract_rates_from_text(text: str, ced_path: str) -> tuple:

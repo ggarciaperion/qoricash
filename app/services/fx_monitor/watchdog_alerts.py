@@ -79,6 +79,7 @@ def check_and_alert():
 
     now = datetime.now(_LIMA)
     threshold_24h = now - timedelta(hours=24)
+    threshold_48h = now - timedelta(hours=48)   # para competidores con fuente CED de baja frecuencia
     threshold_1h  = now - timedelta(hours=1)
 
     try:
@@ -108,12 +109,15 @@ def check_and_alert():
         if ts_valid and (now - ts_valid).total_seconds() <= 7200:
             fresh_count += 1
 
-        # ── Check 1: stale > 24 h ────────────────────────────────────────
-        # Si el último dato válido es de hace más de 24 h, el competidor se
-        # perdió por completo al menos una sesión de mercado.
+        # ── Check 1: stale > 24 h (o 48 h para fuentes CED de baja frecuencia) ──
+        # Umbral ampliado a 48 h para competidores cuya única fuente accesible
+        # es CED y CED los actualiza ~1×/48h (ej. cambiomundial, westernunion).
+        is_ced_source = current.data_source in ('ced_direct', 'ced_batch')
+        stale_threshold = threshold_48h if is_ced_source else threshold_24h
         stale_secs = (now - ts_valid).total_seconds() if ts_valid else None
-        if stale_secs is None or stale_secs > 86400:
-            alert_key = f"stale_24h:{comp.slug}"
+        stale_limit_secs = 48 * 3600 if is_ced_source else 86400
+        if stale_secs is None or stale_secs > stale_limit_secs:
+            alert_key = f"stale_24h:{comp.slug}"   # misma clave independiente del umbral
             if _should_alert(alert_key):
                 _mark_alerted(alert_key)
                 h = int(stale_secs / 3600) if stale_secs else "?"
