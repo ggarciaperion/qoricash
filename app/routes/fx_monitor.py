@@ -207,7 +207,7 @@ def trading_monitor():
 @trading_desk_required
 def api_live():
     """
-    JSON optimizado para el trading monitor — polled cada 12 segundos.
+    JSON optimizado para el trading monitor — polled cada 3 segundos.
     Incluye:
       - Competidores con timestamp epoch para calcular 'hace X segundos'
       - best_buy / best_sell pre-calculados
@@ -220,19 +220,7 @@ def api_live():
         logger.error(f'[FXMonitor] api_live error: {e}', exc_info=True)
         data = FXMonitorService.empty_dashboard_data()
 
-    # Own rate update timestamp (same as widget)
-    own_updated_epoch = 0
-    try:
-        from app.models.exchange_rate import ExchangeRate
-        rate = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
-        if rate and rate.updated_at:
-            ts = rate.updated_at
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=_LIMA)  # DB guarda hora Lima naive
-            own_updated_epoch = int(ts.timestamp())
-    except Exception:
-        pass
-
+    own_updated_epoch = data.get("own_updated_epoch", 0)
     competitors = data["competitors"]
 
     # updated_epoch ya viene calculado por get_dashboard_data() usando last_valid_at.
@@ -383,9 +371,6 @@ def api_live():
     stats_pool = fresh or [c for c in stale_ranked if c.get("buy", 0) > 0]
     avg_buy  = round(sum(c["buy"]  for c in stats_pool) / len(stats_pool), 4) if stats_pool else 0
     avg_sell = round(sum(c["sell"] for c in stats_pool) / len(stats_pool), 4) if stats_pool else 0
-
-    # Server time Lima
-    now_lima = datetime.now(_LIMA)
 
     return jsonify({
         "success":       True,

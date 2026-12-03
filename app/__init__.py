@@ -164,6 +164,21 @@ def create_app(config_name=None):
     except Exception as e:
         logging.warning(f"[Migration] push_subscriptions: {e}")
 
+    # Migración: índices fx_change_events (idempotente)
+    try:
+        with app.app_context():
+            from app.extensions import db
+            from sqlalchemy import text
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_fx_change_events_time ON fx_change_events(detected_at DESC)"
+            ))
+            db.session.execute(text(
+                "CREATE INDEX IF NOT EXISTS idx_fx_change_events_comp ON fx_change_events(competitor_id)"
+            ))
+            db.session.commit()
+    except Exception as e:
+        logging.warning(f"[Migration] fx_change_events indices: {e}")
+
     # Migración: columna bot_pausado en wa_bot_sessions (idempotente)
     try:
         with app.app_context():

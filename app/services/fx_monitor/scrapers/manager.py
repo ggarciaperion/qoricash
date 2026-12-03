@@ -231,7 +231,7 @@ def _is_valid_rate(buy: float, sell: float) -> bool:
     return (_RATE_MIN < buy < _RATE_MAX and _RATE_MIN < sell < _RATE_MAX and buy < sell)
 
 
-def scrape_all_gen(active_slugs=None, max_workers=18):
+def scrape_all_gen(active_slugs=None, max_workers=20):
     """
     Generador: emite RateResult conforme llegan los scrapers.
 
@@ -351,7 +351,7 @@ def scrape_all_gen(active_slugs=None, max_workers=18):
             )
 
 
-def scrape_all(active_slugs=None, max_workers=18):
+def scrape_all(active_slugs=None, max_workers=20):
     """
     Wrapper síncrono sobre scrape_all_gen: retorna lista completa (fase 1 + fase 2).
     Último resultado por slug prevalece (CED batch sobreescribe fallo directo).

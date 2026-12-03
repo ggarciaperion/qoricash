@@ -51,7 +51,7 @@ _HISTORY_INTERVAL = 900       # 15 minutos entre muestras forzadas
 # seed_competitors() los desactiva en cada arranque. Agregar aquí solo cuando no exista
 # ninguna fuente alternativa (directo ni CED) que devuelva datos frescos.
 _FORCE_INACTIVE_SLUGS: set = {
-    "cambiomundial",   # HTTP 403 Cloudflare permanente desde IPs cloud; CED 31d desactualizado
+    # cambiomundial: reactivado 2026-12-03 — API /backend/tasaCambio/daily responde HTTP 200
 }
 
 # Datos iniciales de competidores
@@ -338,6 +338,13 @@ class FXMonitorService:
         own_buy  = own["compra"]
         own_sell = own["venta"]
 
+        # Timestamp de la última actualización del TC propio (para api_live)
+        _own_rate = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
+        _own_ts = _own_rate.updated_at if _own_rate else None
+        if _own_ts and _own_ts.tzinfo is None:
+            _own_ts = _own_ts.replace(tzinfo=_LIMA_TZ)
+        own_updated_epoch = int(_own_ts.timestamp()) if _own_ts else 0
+
         rows = (
             db.session.query(CompetitorRateCurrent, Competitor)
             .join(Competitor, CompetitorRateCurrent.competitor_id == Competitor.id)
@@ -407,20 +414,22 @@ class FXMonitorService:
         )
 
         return {
-            "own_buy":    own_buy,
-            "own_sell":   own_sell,
-            "competitors": competitors,
-            "changes":    [e.to_dict() for e in recent_changes],
+            "own_buy":           own_buy,
+            "own_sell":          own_sell,
+            "own_updated_epoch": own_updated_epoch,
+            "competitors":       competitors,
+            "changes":           [e.to_dict() for e in recent_changes],
         }
 
     @staticmethod
     def empty_dashboard_data() -> dict:
         """Datos vacíos para mostrar dashboard sin error cuando las tablas no existen aún."""
         return {
-            "own_buy":     3.75,
-            "own_sell":    3.77,
-            "competitors": [],
-            "changes":     [],
+            "own_buy":           3.75,
+            "own_sell":          3.77,
+            "own_updated_epoch": 0,
+            "competitors":       [],
+            "changes":           [],
         }
 
     @staticmethod

@@ -115,6 +115,11 @@ class CompetitorRateChangeEvent(db.Model):
     detected_at   = db.Column(db.DateTime, default=now_peru)
     alert_sent    = db.Column(db.Boolean, default=False)
 
+    __table_args__ = (
+        db.Index('idx_fx_change_events_time', 'detected_at'),
+        db.Index('idx_fx_change_events_comp', 'competitor_id'),
+    )
+
     competitor    = db.relationship('Competitor', backref='change_events')
 
     def to_dict(self):
