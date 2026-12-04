@@ -93,6 +93,9 @@
 .pp-wa.sin_historial{ color:#64748b; background:#f8fafc; border:1px solid #e2e8f0; }
 .pp-wa.bot_session  { color:#7c3aed; background:#f5f3ff; border:1px solid #ddd6fe; }
 
+/* WA contactado badge (en celda empresa) */
+.pp-wa-badge { display:inline-block; margin-left:5px; padding:1px 5px; border-radius:4px; font-size:.62rem; font-weight:700; color:#16a34a; background:#f0fdf4; border:1px solid #bbf7d0; vertical-align:middle; }
+
 /* Contact date cell */
 .pp-cdate { font-size:.75rem; }
 .pp-cdate-fecha { font-weight:600; color:#0f172a; }
@@ -331,7 +334,7 @@ function ppRender(rows) {
       return `<tr id="ppr-${esc(r.numero)}" class="${ppSel.has(r.numero)?'sel':''}">
         <td><input type="checkbox" class="ppck" data-n="${esc(r.numero)}" ${ppSel.has(r.numero)?'checked':''} onchange="ppToggle(this)"></td>
         <td class="pp-sem-col"><div class="pp-sem-bar ${r.semaforo}"></div></td>
-        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
+        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}${r.tipo_ultimo_envio==='whatsapp'?'<span class="pp-wa-badge" title="Contactado por WhatsApp">WA</span>':''}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
         <td><div class="pp-cn">${esc(r.nombre)||'—'}</div><div class="pp-cg">${esc(r.cargo)}</div></td>
         <td><div style="font-size:.8rem;font-family:monospace">${esc(r.numero)}</div><span class="pp-wa ${r.wa_validado}">${ppWaLbl(r.wa_validado)}</span></td>
         <td style="text-align:center;font-size:.82rem;font-weight:700;color:${semColor(r.semaforo)}">${r.num_contactos}</td>
@@ -356,7 +359,7 @@ function ppRender(rows) {
     </tr>`;
     body = rows.map(r => `<tr id="ppr-${esc(r.numero)}" class="${ppSel.has(r.numero)?'sel':''}">
       <td><input type="checkbox" class="ppck" data-n="${esc(r.numero)}" ${ppSel.has(r.numero)?'checked':''} onchange="ppToggle(this)"></td>
-      <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
+      <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}${r.tipo_ultimo_envio==='whatsapp'?'<span class="pp-wa-badge" title="Contactado por WhatsApp">WA</span>':''}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
       <td><div class="pp-cn">${esc(r.nombre)||'—'}</div><div class="pp-cg">${esc(r.cargo)}</div></td>
       <td><div style="font-size:.8rem;font-family:monospace">${esc(r.numero)}</div><span class="pp-wa ${r.wa_validado}">${ppWaLbl(r.wa_validado)}</span></td>
       <td style="font-size:.75rem;color:#64748b">${esc(r.fecha_email)||'—'}</td>
@@ -382,7 +385,7 @@ function ppRender(rows) {
       const dias = c1 ? diasDesde(c1.fecha) : null;
       return `<tr id="ppr-${esc(r.numero)}" class="${ppSel.has(r.numero)?'sel':''}">
         <td><input type="checkbox" class="ppck" data-n="${esc(r.numero)}" ${ppSel.has(r.numero)?'checked':''} onchange="ppToggle(this)"></td>
-        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
+        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}${r.tipo_ultimo_envio==='whatsapp'?'<span class="pp-wa-badge" title="Contactado por WhatsApp">WA</span>':''}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
         <td><div class="pp-cn">${esc(r.nombre)||'—'}</div><div class="pp-cg">${esc(r.cargo)}</div></td>
         <td><div style="font-size:.8rem;font-family:monospace">${esc(r.numero)}</div><span class="pp-wa ${r.wa_validado}">${ppWaLbl(r.wa_validado)}</span></td>
         <td>${c1 ? `<div class="pp-cdate"><div class="pp-cdate-fecha">${esc(c1.fecha)}</div><div class="pp-cdate-estado">${estadoBadge(c1)}</div></div>` : '—'}</td>
@@ -411,7 +414,7 @@ function ppRender(rows) {
       const dias = c2 ? diasDesde(c2.fecha) : null;
       return `<tr id="ppr-${esc(r.numero)}" class="${ppSel.has(r.numero)?'sel':''}">
         <td><input type="checkbox" class="ppck" data-n="${esc(r.numero)}" ${ppSel.has(r.numero)?'checked':''} onchange="ppToggle(this)"></td>
-        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
+        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}${r.tipo_ultimo_envio==='whatsapp'?'<span class="pp-wa-badge" title="Contactado por WhatsApp">WA</span>':''}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
         <td><div class="pp-cn">${esc(r.nombre)||'—'}</div><div class="pp-cg">${esc(r.cargo)}</div></td>
         <td><div style="font-size:.8rem;font-family:monospace">${esc(r.numero)}</div></td>
         <td>${c1 ? `<div class="pp-cdate"><div class="pp-cdate-fecha">${esc(c1.fecha)}</div>${estadoBadge(c1)}</div>` : '—'}</td>
@@ -438,7 +441,7 @@ function ppRender(rows) {
     body = rows.map(r => {
       const c1=r.contactos?.[0], c2=r.contactos?.[1], c3=r.contactos?.[2];
       return `<tr>
-        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
+        <td><div class="pp-co" title="${esc(r.empresa)}">${esc(r.empresa)||'—'}${r.tipo_ultimo_envio==='whatsapp'?'<span class="pp-wa-badge" title="Contactado por WhatsApp">WA</span>':''}</div><div class="pp-rub">${esc(r.rubro)}</div></td>
         <td><div class="pp-cn">${esc(r.nombre)||'—'}</div><div class="pp-cg">${esc(r.cargo)}</div></td>
         <td><div style="font-size:.8rem;font-family:monospace">${esc(r.numero)}</div></td>
         <td>${c1 ? `<div class="pp-cdate-fecha">${esc(c1.fecha)}</div>${estadoBadge(c1)}` : '—'}</td>
