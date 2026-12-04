@@ -32,21 +32,27 @@ _PROXY_URL: str = os.environ.get('SCRAPER_PROXY_URL', '')
 #   - El primer hilo (líder) realiza el request y almacena el resultado/excepción.
 #   - El segundo hilo (seguidor) detecta el in-flight, espera el Event y reutiliza
 #     el mismo resultado — sin hacer un segundo request HTTP.
-#   - Tanto éxitos como fallos (p. ej. CF 403) se cachean durante TTL 60s.
-#   - Después del TTL, el primer hilo del siguiente ciclo vuelve a ser líder.
+#   - TTLs diferenciados por resultado:
+#       · Éxito  → 60s (cubre el intervalo de ciclo completo — no reenvía si el dato es fresco)
+#       · Fallo  →  5s (cubre solo la ventana de ejecución concurrente; expira antes del siguiente
+#                       ciclo a 45s, permitiendo reintentar sin esperar el TTL largo)
+#   Este diseño es correcto para ciclos de 45s:
+#       Ciclo N falla a t=0 → fallo cacheado expira a t=5s
+#       Ciclo N+1 arranca a t=45s → cache vacío → líder hace nuevo request ✓
 _sf_lock    = threading.Lock()
 _sf_pending: dict = {}   # url → threading.Event  (petición en vuelo)
 _sf_results: dict = {}   # url → (data_or_exc, monotonic_ts)
-_SF_TTL = 60.0           # segundos — un ciclo completo de scraping
+_SF_TTL_OK  = 60.0       # éxito: válido durante todo el ciclo (45s) + margen
+_SF_TTL_ERR =  5.0       # fallo: solo cubre la ventana concurrente del ciclo actual
 
 
 def shared_json_get(session: requests.Session, url: str, **kwargs) -> dict:
     """
-    Single-flight GET con caché TTL 60s.
+    Single-flight GET con TTLs diferenciados (éxito=60s, fallo=5s).
 
-    Garantiza que, aunque dos scrapers llamen en paralelo al mismo endpoint,
-    solo se envía UNA petición HTTP por ciclo. El segundo hilo espera a que
-    el primero termine y recibe exactamente el mismo resultado (éxito o error).
+    Dentro de un ciclo: dos scrapers en paralelo comparten 1 request (éxito o fallo).
+    Entre ciclos (45s): un fallo del ciclo anterior nunca bloquea el siguiente — su
+    TTL de 5s ya expiró mucho antes de que arranque el próximo ciclo.
     """
     now = time.monotonic()
 
@@ -55,9 +61,13 @@ def shared_json_get(session: requests.Session, url: str, **kwargs) -> dict:
         cached = _sf_results.get(url)
         if cached:
             result, ts = cached
-            if now - ts < _SF_TTL:
+            ttl = _SF_TTL_ERR if isinstance(result, BaseException) else _SF_TTL_OK
+            if now - ts < ttl:
+                age_ms = int((now - ts) * 1000)
                 if isinstance(result, BaseException):
+                    logger.debug(f"[SF] caché-fallo {url} ({age_ms}ms) → re-raise")
                     raise type(result)(str(result))
+                logger.debug(f"[SF] caché-ok {url} ({age_ms}ms) → reutilizando")
                 return result
 
         # 2. ¿Hay ya un request en vuelo para esta URL?
@@ -71,24 +81,30 @@ def shared_json_get(session: requests.Session, url: str, **kwargs) -> dict:
 
     if not is_leader:
         # Seguidor: esperar a que el líder termine (máx. 15s)
+        logger.debug(f"[SF] seguidor esperando {url}")
         event.wait(timeout=15)
         with _sf_lock:
             cached = _sf_results.get(url)
         if cached:
             result, ts = cached
             if isinstance(result, BaseException):
+                logger.debug(f"[SF] seguidor recibe fallo de {url}")
                 raise type(result)(str(result))
+            logger.debug(f"[SF] seguidor recibe ok de {url}")
             return result
         raise RuntimeError(f"shared_json_get: sin resultado tras espera ({url})")
 
     # Líder: realizar el request y almacenar resultado o excepción
+    logger.debug(f"[SF] líder: GET {url}")
     result: object
     try:
         resp = session.get(url, **kwargs)
         resp.raise_for_status()
         result = resp.json()
+        logger.info(f"[SF] líder OK {url}")
     except Exception as exc:
         result = exc
+        logger.info(f"[SF] líder FALLO {url}: {exc}")
     finally:
         with _sf_lock:
             _sf_results[url] = (result, time.monotonic())
