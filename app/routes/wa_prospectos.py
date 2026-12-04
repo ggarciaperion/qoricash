@@ -911,21 +911,49 @@ def api_auto_marcar_enviado():
     except Exception as e:
         log.warning(f'[auto/marcar-enviado] No se pudo crear sesión/mensaje para {num_full}: {e}')
 
-    # Actualizar Prospecto.fecha_primer_contacto si existe y aún no tiene valor
+    # Upsert Prospecto para que el contacto WA aparezca en /crm/prospectos
     try:
         from app.models.prospecto import Prospecto
+        ahora_str = ahora.strftime('%Y-%m-%d %H:%M')
         prospecto = Prospecto.query.filter(
             or_(
                 Prospecto.telefono.contains(num9),
                 Prospecto.telefono_alt.contains(num9),
+                Prospecto.contacto_wa.contains(num9),
             )
         ).first()
-        if prospecto and not prospecto.fecha_primer_contacto:
-            prospecto.fecha_primer_contacto = ahora
+        if prospecto:
+            # Ya existe — actualizar campos de contacto
+            if not prospecto.fecha_primer_contacto:
+                prospecto.fecha_primer_contacto = ahora_str
+            prospecto.fecha_ultimo_contacto = ahora_str
             prospecto.tipo_ultimo_envio     = 'whatsapp'
-            log.info(f'[auto/marcar-enviado] Prospecto {prospecto.id} — fecha_primer_contacto actualizada')
+            prospecto.num_contactos         = (prospecto.num_contactos or 0) + 1
+            if not prospecto.contacto_wa:
+                prospecto.contacto_wa = num9
+            log.info(f'[auto/marcar-enviado] Prospecto {prospecto.id} actualizado (num_contactos={prospecto.num_contactos})')
+        else:
+            # No existe en Prospecto — crear desde WaProspectoBase
+            prospecto = Prospecto(
+                razon_social          = base.empresa if base else empresa,
+                ruc                   = base.ruc     if base else None,
+                rubro                 = base.rubro   if base else None,
+                nombre_contacto       = base.nombre  if base else nombre,
+                cargo                 = base.cargo   if base else None,
+                email                 = base.email   if base else None,
+                telefono              = num9,
+                contacto_wa           = num9,
+                canal                 = 'whatsapp',
+                fuente                = 'wa_prospectos',
+                tipo_ultimo_envio     = 'whatsapp',
+                fecha_primer_contacto = ahora_str,
+                fecha_ultimo_contacto = ahora_str,
+                num_contactos         = 1,
+            )
+            db.session.add(prospecto)
+            log.info(f'[auto/marcar-enviado] Prospecto creado para {num9} ({base.empresa if base else empresa})')
     except Exception as e:
-        log.warning(f'[auto/marcar-enviado] No se pudo actualizar Prospecto para {num9}: {e}')
+        log.warning(f'[auto/marcar-enviado] No se pudo upsert Prospecto para {num9}: {e}')
 
     try:
         db.session.commit()
@@ -993,7 +1021,13 @@ def api_backfill_primer_contacto():
 
     log.info(f'[backfill] {len(fecha_por_num)} números únicos con actividad WA')
 
+    # Pre-cargar índice WaProspectoBase para los números sin Prospecto
+    base_index = {b.numero: b for b in WaProspectoBase.query.all()}
+
+    creados = 0
     for num9, fecha_wa in fecha_por_num.items():
+        ts = fecha_wa.strftime('%Y-%m-%d %H:%M') if hasattr(fecha_wa, 'strftime') else str(fecha_wa)[:16]
+
         prospecto = Prospecto.query.filter(
             or_(
                 Prospecto.telefono.contains(num9),
@@ -1002,15 +1036,34 @@ def api_backfill_primer_contacto():
             )
         ).first()
 
-        if not prospecto:
-            no_encontrados += 1
-            continue
-
-        if not prospecto.fecha_primer_contacto:
-            ts = fecha_wa.strftime('%Y-%m-%d %H:%M:%S') if hasattr(fecha_wa, 'strftime') else str(fecha_wa)
-            prospecto.fecha_primer_contacto = ts
-            prospecto.tipo_ultimo_envio     = 'whatsapp'
-            actualizados += 1
+        if prospecto:
+            if not prospecto.fecha_primer_contacto:
+                prospecto.fecha_primer_contacto = ts
+                prospecto.tipo_ultimo_envio     = 'whatsapp'
+                prospecto.num_contactos         = max(prospecto.num_contactos or 0, 1)
+                if not prospecto.contacto_wa:
+                    prospecto.contacto_wa = num9
+                actualizados += 1
+        else:
+            # Crear Prospecto desde WaProspectoBase
+            base = base_index.get(num9)
+            db.session.add(Prospecto(
+                razon_social          = base.empresa       if base else '',
+                ruc                   = base.ruc           if base else None,
+                rubro                 = base.rubro         if base else None,
+                nombre_contacto       = base.nombre        if base else '',
+                cargo                 = base.cargo         if base else None,
+                email                 = base.email         if base else None,
+                telefono              = num9,
+                contacto_wa           = num9,
+                canal                 = 'whatsapp',
+                fuente                = 'wa_prospectos',
+                tipo_ultimo_envio     = 'whatsapp',
+                fecha_primer_contacto = ts,
+                fecha_ultimo_contacto = ts,
+                num_contactos         = 1,
+            ))
+            creados += 1
 
     try:
         db.session.commit()
@@ -1019,10 +1072,11 @@ def api_backfill_primer_contacto():
         log.error(f'[backfill] commit error: {e}')
         return jsonify({'ok': False, 'error': str(e)}), 500
 
-    log.info(f'[backfill] actualizados={actualizados} no_encontrados={no_encontrados}')
+    log.info(f'[backfill] actualizados={actualizados} creados={creados} no_encontrados={no_encontrados}')
     return jsonify({
         'ok': True,
         'numeros_unicos': len(fecha_por_num),
-        'actualizados': actualizados,
+        'actualizados':   actualizados,
+        'creados':        creados,
         'no_encontrados': no_encontrados,
     })
