@@ -2,6 +2,12 @@
 Módulo Alertas TC — QoriCash Trading V2
 Vista admin de alertas de tipo de cambio creadas en qoricash.pe
 Visible para: Master
+
+Notificaciones WhatsApp:
+  - Se usan templates aprobados por Meta (qoricash_alerta_tc) → sin ventana de 24h.
+  - Se notifica cuando /api/trigger detecta alertas disparadas en la respuesta de qoricashweb.
+  - qoricashweb también puede llamar directamente a POST /alertas-tc/api/notificar con
+    el secreto CRON_SECRET para notificar en tiempo real sin esperar el trigger manual.
 """
 import os
 import requests
@@ -83,14 +89,55 @@ def api_data():
     return jsonify({'success': True, 'alertas': alertas, 'lastCheck': last_check})
 
 
+def _enviar_wa_alertas_disparadas(fired: list, tc_compra: float, tc_venta: float):
+    """
+    Envía WhatsApp a cada alerta disparada usando la plantilla qoricash_alerta_tc.
+    fired: lista de dicts con claves nombre, telefono, tipo, tcObjetivo (opcionales).
+    Llama de forma no-bloqueante vía eventlet.spawn_n.
+    """
+    if not fired:
+        return
+    try:
+        from app.services.wa_bot import wa_notify_alerta_tc
+        import eventlet as _ev
+        from flask import current_app
+
+        def _send_all():
+            with current_app.app_context():
+                for alerta in fired:
+                    nombre   = (alerta.get('nombre') or alerta.get('name') or 'Cliente').split()[0]
+                    telefono = alerta.get('telefono') or alerta.get('phone') or ''
+                    tipo_raw = (alerta.get('tipo') or alerta.get('type') or 'compra').lower()
+                    tipo     = 'Compra' if tipo_raw == 'compra' else 'Venta'
+                    tc_obj   = alerta.get('tcObjetivo') or alerta.get('objetivo') or ''
+                    # tc_actual proviene de la alerta si está disponible; fallback al TC del ciclo
+                    tc_act   = alerta.get('tcActual') or (tc_compra if tipo_raw == 'compra' else tc_venta)
+                    if not telefono:
+                        logger.warning(f'[AlertasTC] Alerta sin teléfono — skipping WA: {alerta}')
+                        continue
+                    wa_notify_alerta_tc(
+                        nombre=str(nombre),
+                        telefono=str(telefono),
+                        tipo=tipo,
+                        tc_objetivo=f'{float(tc_obj):.4f}' if tc_obj else '—',
+                        tc_actual=f'{float(tc_act):.4f}' if tc_act else '—',
+                    )
+
+        _ev.spawn_n(_send_all)
+    except Exception as e:
+        logger.error(f'[AlertasTC] Error preparando WA para alertas disparadas: {e}')
+
+
 @alertas_tc_bp.route('/api/trigger', methods=['POST'])
 @login_required
 @require_role('Master')
 def api_trigger():
-    """Dispara manualmente la verificación de alertas TC en qoricashweb."""
+    """
+    Dispara manualmente la verificación de alertas TC en qoricashweb.
+    Si la respuesta incluye alertas disparadas (campo 'fired'), envía WA a cada una.
+    """
     try:
         from app.models.exchange_rate import ExchangeRate
-        from app.extensions import csrf
         rates  = ExchangeRate.get_current_rates()
         compra = float(rates.get('compra') or 0)
         venta  = float(rates.get('venta')  or 0)
@@ -104,9 +151,55 @@ def api_trigger():
         )
         if resp.status_code == 200:
             result = resp.json()
-            logger.info(f'[AlertasTC] Trigger manual: {result}')
-            return jsonify({'success': True, 'result': result, 'tc': {'compra': compra, 'venta': venta}})
+            fired  = result.get('fired') or []
+            logger.info(f'[AlertasTC] Trigger manual: {len(fired)} alertas disparadas')
+            if fired:
+                _enviar_wa_alertas_disparadas(fired, compra, venta)
+            return jsonify({'success': True, 'result': result,
+                            'wa_notificadas': len(fired),
+                            'tc': {'compra': compra, 'venta': venta}})
         return jsonify({'success': False, 'error': f'HTTP {resp.status_code}'}), 502
     except Exception as e:
         logger.error(f'[AlertasTC] Error en trigger: {e}')
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@alertas_tc_bp.route('/api/notificar', methods=['POST'])
+def api_notificar():
+    """
+    Webhook interno: qoricashweb llama a este endpoint en tiempo real cuando
+    detecta alertas disparadas, sin esperar el trigger manual del operador.
+
+    Autenticación: campo 'secret' en el body JSON debe coincidir con CRON_SECRET.
+
+    Body esperado:
+    {
+      "secret": "<CRON_SECRET>",
+      "fired": [
+        {
+          "nombre":     "Juan Pérez",
+          "telefono":   "51999999999",
+          "tipo":       "compra",
+          "tcObjetivo": 3.70,
+          "tcActual":   3.68
+        }
+      ],
+      "compra": 3.68,
+      "venta":  3.72
+    }
+    """
+    data   = request.get_json(silent=True) or {}
+    secret = data.get('secret', '')
+    if not secret or secret != _SECRET():
+        return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+
+    fired  = data.get('fired') or []
+    compra = float(data.get('compra') or 0)
+    venta  = float(data.get('venta')  or 0)
+
+    if not fired:
+        return jsonify({'success': True, 'wa_notificadas': 0})
+
+    _enviar_wa_alertas_disparadas(fired, compra, venta)
+    logger.info(f'[AlertasTC] Webhook notificar: {len(fired)} alertas → WA encoladas')
+    return jsonify({'success': True, 'wa_notificadas': len(fired)})

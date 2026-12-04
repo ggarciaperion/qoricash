@@ -489,6 +489,36 @@ def send_template(numero, template_name, lang_code, params, header_image_url=Non
         log.error(f'[WaBot] Error send_template {template_name} a {numero}: {e}')
 
 
+def wa_notify_alerta_tc(nombre: str, telefono: str, tipo: str,
+                        tc_objetivo: str, tc_actual: str):
+    """
+    Envía la plantilla 'qoricash_alerta_tc' al número indicado.
+
+    Funciona SIN ventana de 24h — válida para clientes y prospectos que nunca
+    hayan enviado un mensaje al bot.
+
+    Args:
+        nombre:      Primer nombre del usuario (ej. "Juan").
+        telefono:    Número en formato E.164 sin '+' (ej. "51999999999").
+        tipo:        "Compra" o "Venta" según el tipo de alerta.
+        tc_objetivo: Tasa configurada por el usuario (ej. "3.70").
+        tc_actual:   Tasa que disparó la alerta (ej. "3.68").
+    """
+    phone = ''.join(c for c in telefono if c.isdigit())
+    if not phone:
+        log.warning('[WaBot-AlertaTC] Teléfono vacío — no se envía WA')
+        return
+    if not phone.startswith('51'):
+        phone = '51' + phone
+
+    send_template(
+        phone,
+        'qoricash_alerta_tc',
+        'es_PE',
+        [nombre, tipo, tc_objetivo, tc_actual],
+    )
+
+
 def wa_notify_operacion_completada(client, op_id, titular, email_txt):
     """
     Envía notificación de operación completada usando plantilla aprobada.
