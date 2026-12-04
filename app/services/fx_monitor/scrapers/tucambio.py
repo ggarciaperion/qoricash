@@ -11,10 +11,9 @@ from .base import BaseScraper, RateResult
 
 
 class TuCambioScraper(BaseScraper):
-    slug                 = "tucambio"
-    url                  = "https://www.tucambio.pe"
-    api_url              = "https://cambiafx.pe/api/tc"
-    cloudflare_protected = True  # backend cambiafx.pe detrás de Cloudflare
+    slug    = "tucambio"
+    url     = "https://www.tucambio.pe"
+    api_url = "https://cambiafx.pe/api/tc"
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

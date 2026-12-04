@@ -22,9 +22,8 @@ _RATE_MAX  = 6.0
 
 
 class TKambioScraper(BaseScraper):
-    slug                 = "tkambio"
-    url                  = "https://tkambio.com"
-    cloudflare_protected = True
+    slug = "tkambio"
+    url  = "https://tkambio.com"
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

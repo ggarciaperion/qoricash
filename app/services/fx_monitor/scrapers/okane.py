@@ -37,9 +37,8 @@ _LIMA_TZ   = timezone(timedelta(hours=-5))
 
 
 class OkaneScraper(BaseScraper):
-    slug                 = "okane"
-    url                  = _SITE_URL
-    cloudflare_protected = True
+    slug = "okane"
+    url  = _SITE_URL
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

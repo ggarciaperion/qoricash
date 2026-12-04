@@ -18,9 +18,8 @@ _API_URL = "https://cambiafx.pe/api/tc"
 
 
 class CambiaFXScraper(BaseScraper):
-    slug                 = "cambiafx"
-    url                  = "https://cambiafx.pe"
-    cloudflare_protected = True
+    slug = "cambiafx"
+    url  = "https://cambiafx.pe"
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()

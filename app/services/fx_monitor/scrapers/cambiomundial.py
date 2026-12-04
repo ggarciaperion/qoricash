@@ -32,9 +32,8 @@ _API_CANDIDATES = [
 
 
 class CambioMundialScraper(BaseScraper):
-    slug                 = "cambiomundial"
-    url                  = _SITE_URL
-    cloudflare_protected = True
+    slug = "cambiomundial"
+    url  = _SITE_URL
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()
