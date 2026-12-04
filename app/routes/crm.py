@@ -1835,6 +1835,7 @@ def api_import_prospectos():
                 'fuente':                 p.fuente or '',
                 'remitente':              p.remitente or '',
                 'tipo_ultimo_envio':      p.tipo_ultimo_envio or '',
+                'contacto_wa':            getattr(p, 'contacto_wa', '') or '',
                 'estado_email':           p.estado_email or '',
                 'estado_comercial':       p.estado_comercial or '',
                 'nivel_interes':          p.nivel_interes or '',
