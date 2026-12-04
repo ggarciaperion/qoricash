@@ -21,41 +21,83 @@ logger = logging.getLogger(__name__)
 # Ejemplo ScraperAPI: http://scraperapi:TU_API_KEY@proxy-server.scraperapi.com:8001
 _PROXY_URL: str = os.environ.get('SCRAPER_PROXY_URL', '')
 
-# ── Shared per-URL JSON response cache ───────────────────────────────────────
-# Evita requests HTTP duplicadas cuando dos scrapers apuntan al mismo endpoint.
+# ── Single-flight GET compartido por URL ─────────────────────────────────────
+# Garantiza exactamente UNA petición HTTP por URL por ciclo de scraping,
+# incluso cuando dos scrapers corren en paralelo (ThreadPoolExecutor).
+#
 # Caso conocido: TuCambio y CambiaFX usan exactamente https://cambiafx.pe/api/tc
-# con la misma estructura de respuesta y la misma semántica de valores.
-# TTL 60s (mismo valor que el caché CED) — suficiente para un ciclo de scraping.
-# Comportamiento ante falla: solo cachea éxitos. Si el primer intento falla,
-# el segundo scraper hace su propio request (comportamiento normal de fallo).
-_shared_url_cache_lock = threading.Lock()
-_shared_url_cache: dict = {}   # url → (json_data, monotonic_ts)
-_SHARED_URL_TTL = 60.0         # segundos
+# con la misma estructura y la misma semántica de valores.
+#
+# Patrón:
+#   - El primer hilo (líder) realiza el request y almacena el resultado/excepción.
+#   - El segundo hilo (seguidor) detecta el in-flight, espera el Event y reutiliza
+#     el mismo resultado — sin hacer un segundo request HTTP.
+#   - Tanto éxitos como fallos (p. ej. CF 403) se cachean durante TTL 60s.
+#   - Después del TTL, el primer hilo del siguiente ciclo vuelve a ser líder.
+_sf_lock    = threading.Lock()
+_sf_pending: dict = {}   # url → threading.Event  (petición en vuelo)
+_sf_results: dict = {}   # url → (data_or_exc, monotonic_ts)
+_SF_TTL = 60.0           # segundos — un ciclo completo de scraping
 
 
 def shared_json_get(session: requests.Session, url: str, **kwargs) -> dict:
     """
-    GET con caché JSON compartida por URL (TTL 60s).
-    Si otro scraper ya consultó este endpoint en los últimos 60s,
-    devuelve el resultado cacheado sin hacer un nuevo request HTTP.
-    Solo cachea respuestas exitosas (raise_for_status implícito).
+    Single-flight GET con caché TTL 60s.
+
+    Garantiza que, aunque dos scrapers llamen en paralelo al mismo endpoint,
+    solo se envía UNA petición HTTP por ciclo. El segundo hilo espera a que
+    el primero termine y recibe exactamente el mismo resultado (éxito o error).
     """
     now = time.monotonic()
-    with _shared_url_cache_lock:
-        entry = _shared_url_cache.get(url)
-        if entry:
-            data, ts = entry
-            if now - ts < _SHARED_URL_TTL:
-                return data
 
-    resp = session.get(url, **kwargs)
-    resp.raise_for_status()
-    data = resp.json()
+    with _sf_lock:
+        # 1. Comprobar caché de ciclos anteriores
+        cached = _sf_results.get(url)
+        if cached:
+            result, ts = cached
+            if now - ts < _SF_TTL:
+                if isinstance(result, BaseException):
+                    raise type(result)(str(result))
+                return result
 
-    with _shared_url_cache_lock:
-        _shared_url_cache[url] = (data, time.monotonic())
+        # 2. ¿Hay ya un request en vuelo para esta URL?
+        if url in _sf_pending:
+            event = _sf_pending[url]
+            is_leader = False
+        else:
+            event = threading.Event()
+            _sf_pending[url] = event
+            is_leader = True
 
-    return data
+    if not is_leader:
+        # Seguidor: esperar a que el líder termine (máx. 15s)
+        event.wait(timeout=15)
+        with _sf_lock:
+            cached = _sf_results.get(url)
+        if cached:
+            result, ts = cached
+            if isinstance(result, BaseException):
+                raise type(result)(str(result))
+            return result
+        raise RuntimeError(f"shared_json_get: sin resultado tras espera ({url})")
+
+    # Líder: realizar el request y almacenar resultado o excepción
+    result: object
+    try:
+        resp = session.get(url, **kwargs)
+        resp.raise_for_status()
+        result = resp.json()
+    except Exception as exc:
+        result = exc
+    finally:
+        with _sf_lock:
+            _sf_results[url] = (result, time.monotonic())
+            _sf_pending.pop(url, None)
+        event.set()
+
+    if isinstance(result, BaseException):
+        raise result
+    return result
 
 
 USER_AGENTS = [

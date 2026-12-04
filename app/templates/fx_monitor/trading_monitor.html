@@ -477,8 +477,10 @@ body.has-trading-monitor {
 /* Sin cotización reciente: más atenuado que row-err (que no tiene precio) */
 .row-no-data { opacity: 0.28; }
 .row-no-data .row-price { color: var(--tm-muted) !important; }
-/* CED sin fecha verificable */
+/* CED sin fecha verificable (en filas) */
 .ced-unverified { color: var(--tm-amber); font-style: italic; opacity: 0.75; }
+/* Hero best_buy/best_sell con dato CED desactualizado o sin timestamp */
+.ced-stale-ref  { color: var(--tm-amber) !important; font-style: italic; font-size: .78em; opacity: 0.80; }
 
 /* ═══════════════════════════════════════════════════════════════
    5. CHARTS SECTION
@@ -1048,8 +1050,8 @@ function startClock() {
     // Update "ago" on hero + widget sync badge (cheap: fixed elements)
     if (state.data) {
       const bb = state.data.best_buy, bs = state.data.best_sell;
-      if (bb) setText('heroBuyMeta',  'Actualizado hace ' + secsAgo(bb.epoch));
-      if (bs) setText('heroSellMeta', 'Actualizado hace ' + secsAgo(bs.epoch));
+      if (bb && !bb.stale_ref && bb.epoch) setText('heroBuyMeta',  'Actualizado hace ' + secsAgo(bb.epoch));
+      if (bs && !bs.stale_ref && bs.epoch) setText('heroSellMeta', 'Actualizado hace ' + secsAgo(bs.epoch));
       const ep = state.data.own_updated_epoch;
       if (ep) {
         const el = $('widgetSync');
@@ -1098,6 +1100,18 @@ function updateHero(data) {
     setText(entityId, best.name);
     const d = (cur - ownRef).toFixed(4);
     setText(vsId, 'vs QoriCash: ' + (d > 0 ? '+' : '') + d);
+    // Meta: si la fuente es CED con timestamp antiguo o desconocido → aviso desactualizado
+    const metaEl = $(metaId);
+    if (metaEl) {
+      if (best.stale_ref) {
+        metaEl.textContent  = 'referencia desactualizada (CED)';
+        metaEl.className    = 'hero-meta ced-stale-ref';
+      } else if (best.epoch) {
+        metaEl.textContent  = 'Actualizado hace ' + secsAgo(best.epoch);
+        metaEl.className    = 'hero-meta';
+        metaEl.dataset.epoch = best.epoch;
+      }
+    }
   }
   applyHero(data.best_buy,  'heroBuyPrice',  'heroBuyEntity',  'heroBuyMeta',  'heroBuyVsOwn',  data.own_buy,  'buy');
   applyHero(data.best_sell, 'heroSellPrice', 'heroSellEntity', 'heroSellMeta', 'heroSellVsOwn', data.own_sell, 'sell');

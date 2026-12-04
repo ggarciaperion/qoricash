@@ -465,6 +465,25 @@ def api_live():
     # Server time Lima
     now_lima = datetime.now(_LIMA)
 
+    def _best_epoch(c):
+        """
+        Para fuentes CED: epoch = source_updated_epoch (hora del proveedor).
+        Si no hay timestamp del proveedor → None (el panel mostrará 'frescura no verificada').
+        Para scrapers directos: epoch = updated_epoch (hora de nuestra última lectura válida).
+        """
+        if c.get("source") in ("ced_direct", "ced_batch"):
+            return c.get("source_updated_epoch")  # puede ser None → stale sin fecha
+        return c.get("updated_epoch")
+
+    def _best_stale(c):
+        """True si best proviene de CED con timestamp desconocido o antiguo."""
+        if c.get("source") not in ("ced_direct", "ced_batch"):
+            return False
+        src_ep = c.get("source_updated_epoch")
+        if src_ep is None:
+            return True
+        return c.get("is_stale", False)
+
     return jsonify({
         "success":       True,
         "server_time":   now_lima.strftime("%H:%M:%S"),
@@ -475,8 +494,10 @@ def api_live():
         "competitors":   competitors,
         "buy_ranked":    buy_ranked,
         "sell_ranked":   sell_ranked,
-        "best_buy":      {"slug": best_buy["slug"],  "name": best_buy["name"],  "price": best_buy["buy"],  "epoch": best_buy["updated_epoch"]}  if best_buy  else None,
-        "best_sell":     {"slug": best_sell["slug"], "name": best_sell["name"], "price": best_sell["sell"], "epoch": best_sell["updated_epoch"]} if best_sell else None,
+        "best_buy":      {"slug": best_buy["slug"],  "name": best_buy["name"],  "price": best_buy["buy"],
+                          "epoch": _best_epoch(best_buy),  "stale_ref": _best_stale(best_buy)}  if best_buy  else None,
+        "best_sell":     {"slug": best_sell["slug"], "name": best_sell["name"], "price": best_sell["sell"],
+                          "epoch": _best_epoch(best_sell), "stale_ref": _best_stale(best_sell)} if best_sell else None,
         "market_avg_buy":  avg_buy,
         "market_avg_sell": avg_sell,
         "market_spread":   round(avg_sell - avg_buy, 4) if avg_buy and avg_sell else 0,
