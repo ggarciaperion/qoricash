@@ -473,6 +473,12 @@ body.has-trading-monitor {
 .src-ced       { background: rgba(255,152,0,0.15); color: var(--tm-amber); }
 .src-ced-batch { background: rgba(255,152,0,0.10); color: #c98a00; }
 .src-alias     { background: rgba(120,120,120,0.12); color: #888; }
+.src-no-data   { background: rgba(255,77,106,0.12); color: var(--tm-red); letter-spacing:.03em; }
+/* Sin cotización reciente: más atenuado que row-err (que no tiene precio) */
+.row-no-data { opacity: 0.28; }
+.row-no-data .row-price { color: var(--tm-muted) !important; }
+/* CED sin fecha verificable */
+.ced-unverified { color: var(--tm-amber); font-style: italic; opacity: 0.75; }
 
 /* ═══════════════════════════════════════════════════════════════
    5. CHARTS SECTION
@@ -1117,9 +1123,14 @@ function createRowEl(item, rank, mode, ownBuy, ownSell) {
   const delta  = prevDb != null ? price - prevDb : null;
   const vsOwn  = mode === 'buy' ? item.vs_own_buy : item.vs_own_sell;
 
-  const isValid = item.is_valid !== false && price > 0;
-  const isStale = !!item.is_stale;
-  const rowCls  = 'list-row' + (!isValid ? ' row-err' : isStale ? ' row-stale' : '');
+  const isValid    = item.is_valid !== false && price > 0;
+  const isStale    = !!item.is_stale;
+  const noRecent   = !!item.no_recent_rate;
+  const rowCls     = 'list-row'
+    + (!isValid  ? ' row-err'
+     : noRecent  ? ' row-no-data'
+     : isStale   ? ' row-stale'
+     : '');
   const row = document.createElement('div');
   row.className    = rowCls;
   row.dataset.slug = item.slug;
@@ -1137,11 +1148,14 @@ function createRowEl(item, rank, mode, ownBuy, ownSell) {
   badge.className   = 'rank-badge ' + rankCls;
   badge.textContent = isValid ? String(rank) : '—';
 
-  // Source badge — CED origin or alias indicator
+  // Source badge — CED origin, no_recent_rate, or alias indicator
   const src = item.data_source || 'direct';
   const srcHtml = src === 'ced_direct' ? ' <span class="src-badge src-ced">CED</span>'
                 : src === 'ced_batch'  ? ' <span class="src-badge src-ced-batch">CED↑</span>'
                 : '';
+  const noRecentHtml = noRecent
+    ? ' <span class="src-badge src-no-data" title="Sin actualización hace más de 72h — cotización no reciente">SIN COTI.</span>'
+    : '';
   const aliasHtml = item.is_alias
     ? ' <span class="src-badge src-alias" title="Comparte cotización con ' + (item.canonical_slug || '') + '">ALIAS</span>'
     : '';
@@ -1151,9 +1165,9 @@ function createRowEl(item, rank, mode, ownBuy, ownSell) {
   nameEl.className = 'row-entity' + (isOwn ? ' qc-own' : '');
   nameEl.title     = item.name;
   if (vsOwn != null && !isOwn) {
-    nameEl.innerHTML = item.name + ' <span class="vs-badge ' + vsQcClass(vsOwn) + '">' + vsQcLabel(vsOwn) + '</span>' + srcHtml + aliasHtml;
+    nameEl.innerHTML = item.name + ' <span class="vs-badge ' + vsQcClass(vsOwn) + '">' + vsQcLabel(vsOwn) + '</span>' + srcHtml + noRecentHtml + aliasHtml;
   } else {
-    nameEl.innerHTML = item.name + srcHtml + aliasHtml;
+    nameEl.innerHTML = item.name + srcHtml + noRecentHtml + aliasHtml;
   }
 
   // Price
@@ -1182,8 +1196,10 @@ function createRowEl(item, rank, mode, ownBuy, ownSell) {
                   'Fecha de la fuente: hace ' + secsAgo(srcEpoch) +
                   ' · Descargado hace ' + dlAgo;
     } else {
-      timeEl.textContent = '? (sin fecha)';
-      row.title = (row.title ? row.title + ' · ' : '') + 'Fecha del proveedor no disponible';
+      timeEl.textContent = 'frescura no verificada';
+      timeEl.className   = 'row-time ced-unverified';
+      row.title = (row.title ? row.title + ' · ' : '') +
+                  'Fecha del proveedor no disponible o no verificada — dato aceptado pero sin acreditación de vigencia';
     }
   } else if (item.updated_epoch) {
     timeEl.dataset.epoch = item.updated_epoch;

@@ -5,6 +5,7 @@ import os
 import time
 import random
 import logging
+import threading
 import requests
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,43 @@ logger = logging.getLogger(__name__)
 # Servicios compatibles: WebShare.io, BrightData, Oxylabs, ScraperAPI, etc.
 # Ejemplo ScraperAPI: http://scraperapi:TU_API_KEY@proxy-server.scraperapi.com:8001
 _PROXY_URL: str = os.environ.get('SCRAPER_PROXY_URL', '')
+
+# ── Shared per-URL JSON response cache ───────────────────────────────────────
+# Evita requests HTTP duplicadas cuando dos scrapers apuntan al mismo endpoint.
+# Caso conocido: TuCambio y CambiaFX usan exactamente https://cambiafx.pe/api/tc
+# con la misma estructura de respuesta y la misma semántica de valores.
+# TTL 60s (mismo valor que el caché CED) — suficiente para un ciclo de scraping.
+# Comportamiento ante falla: solo cachea éxitos. Si el primer intento falla,
+# el segundo scraper hace su propio request (comportamiento normal de fallo).
+_shared_url_cache_lock = threading.Lock()
+_shared_url_cache: dict = {}   # url → (json_data, monotonic_ts)
+_SHARED_URL_TTL = 60.0         # segundos
+
+
+def shared_json_get(session: requests.Session, url: str, **kwargs) -> dict:
+    """
+    GET con caché JSON compartida por URL (TTL 60s).
+    Si otro scraper ya consultó este endpoint en los últimos 60s,
+    devuelve el resultado cacheado sin hacer un nuevo request HTTP.
+    Solo cachea respuestas exitosas (raise_for_status implícito).
+    """
+    now = time.monotonic()
+    with _shared_url_cache_lock:
+        entry = _shared_url_cache.get(url)
+        if entry:
+            data, ts = entry
+            if now - ts < _SHARED_URL_TTL:
+                return data
+
+    resp = session.get(url, **kwargs)
+    resp.raise_for_status()
+    data = resp.json()
+
+    with _shared_url_cache_lock:
+        _shared_url_cache[url] = (data, time.monotonic())
+
+    return data
+
 
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",

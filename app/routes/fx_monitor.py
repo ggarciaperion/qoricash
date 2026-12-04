@@ -154,6 +154,72 @@ def api_debug():
     })
 
 
+@fx_monitor_bp.route("/api/perf")
+@login_required
+@role_required("Master")
+def api_perf():
+    """
+    Métricas de rendimiento del ciclo de scraping (solo Master).
+    Útil para validar duración real del ciclo, cobertura y consumo de recursos.
+    """
+    from app.services.fx_monitor.monitor_service import _cycle_stats, _cycle_stats_lock
+    from app.services.fx_monitor.scrapers.manager import get_scraper_health
+
+    with _cycle_stats_lock:
+        cycle = dict(_cycle_stats)
+
+    health = get_scraper_health()
+
+    # Resumen por categoría
+    ok_scrapers    = [s for s, h in health.items() if h.get("ok", 0) > 0 and h.get("fail", 0) == 0]
+    fail_scrapers  = [s for s, h in health.items() if h.get("fail", 0) > 0 and h.get("ok", 0) == 0]
+    mixed_scrapers = [s for s, h in health.items() if h.get("ok", 0) > 0 and h.get("fail", 0) > 0]
+
+    # Latencia media de scrapers con al menos un éxito
+    latencies = {s: h["last_ms"] for s, h in health.items() if h.get("last_ms", 0) > 0}
+    avg_ms = round(sum(latencies.values()) / len(latencies)) if latencies else 0
+
+    # Consumo de memoria del proceso (psutil opcional)
+    mem_mb = None
+    try:
+        import psutil, os as _os
+        mem_mb = round(psutil.Process(_os.getpid()).memory_info().rss / 1024 / 1024, 1)
+    except Exception:
+        pass
+
+    return jsonify({
+        "cycle":         cycle,
+        "scrapers":      health,
+        "latencies_ms":  latencies,
+        "avg_latency_ms": avg_ms,
+        "summary": {
+            "ok_only":    ok_scrapers,
+            "fail_only":  fail_scrapers,
+            "mixed":      mixed_scrapers,
+            "total":      len(health),
+        },
+        "memory_mb": mem_mb,
+    })
+
+
+@fx_monitor_bp.route("/api/check-alerts", methods=["POST"])
+@login_required
+@role_required("Master")
+def api_check_alerts():
+    """Fuerza una revision del watchdog y envia alertas pendientes (solo Master)."""
+    try:
+        from app.services.fx_monitor.watchdog_alerts import check_and_alert, _last_alert
+        # Limpiar dedup para que el test siempre dispare alertas
+        force = request.json.get("force", False) if request.is_json else False
+        if force:
+            _last_alert.clear()
+        check_and_alert()
+        return jsonify({"success": True, "message": "Revision completada. Ver logs para detalle."})
+    except Exception as e:
+        logger.error(f"[FXMonitor] api_check_alerts error: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @fx_monitor_bp.route("/api/seed", methods=["POST"])
 @login_required
 @role_required("Master")
@@ -246,6 +312,18 @@ def api_live():
     from datetime import time as _dtime
     _in_market  = _dtime(9, 0) <= now_lima.time() < _dtime(13, 30)
     STALE_SECS  = 3 * 60 if _in_market else None    # None = sin límite fuera de horario
+
+    # ── Marcar "sin cotización reciente" para scrapers sin datos hace >72h ─────
+    # Umbral: 72h = 4320 minutos. No aplica a CED con dato reciente.
+    # TKambio (336h+), CambiaFX (504h+), Okane (4176h+) quedan marcados.
+    _NO_RATE_THRESHOLD_MIN = 4320  # 72h
+    for c in competitors:
+        stale_min = c.get("stale_min")
+        c["no_recent_rate"] = (
+            not c.get("scrape_ok") and
+            stale_min is not None and
+            stale_min > _NO_RATE_THRESHOLD_MIN
+        )
 
     valid   = []
     invalid = []

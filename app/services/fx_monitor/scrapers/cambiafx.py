@@ -9,7 +9,7 @@ Nota: CambiaFX y TuCambio comparten el mismo backend.
 import time
 import requests
 from app.utils.formatters import now_peru
-from .base import BaseScraper, RateResult
+from .base import BaseScraper, RateResult, shared_json_get
 
 _API_URL = "https://cambiafx.pe/api/tc"
 
@@ -20,16 +20,17 @@ class CambiaFXScraper(BaseScraper):
 
     def fetch(self) -> RateResult:
         t0 = time.monotonic()
-        resp = self.get_session().get(
+        # shared_json_get cachea la respuesta 60s: si TuCambio ya consultó este
+        # endpoint en este ciclo, no se genera un segundo request HTTP.
+        data = shared_json_get(
+            self.get_session(),
             _API_URL,
             headers={**self.get_json_headers(), "Referer": self.url + "/"},
             timeout=10,
             verify=False,
         )
         ms = int((time.monotonic() - t0) * 1000)
-        resp.raise_for_status()
 
-        data  = resp.json()
         items = data.get("data") or []
         if not items:
             raise ValueError("CambiaFX API: data vacía")

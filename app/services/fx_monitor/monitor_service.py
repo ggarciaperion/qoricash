@@ -7,6 +7,18 @@ import time as _time_module
 from datetime import datetime, timezone, timedelta
 from app.utils.formatters import now_peru
 
+# ── Métricas del ciclo de scraping ────────────────────────────────────────────
+# Accesibles vía /monitor/api/perf para validación de rendimiento.
+_cycle_stats: dict = {
+    "last_cycle_ms":  0,       # duración del último ciclo en ms
+    "last_cycle_at":  None,    # ISO timestamp Lima del inicio del último ciclo
+    "cycle_count":    0,       # ciclos completados desde arranque del proceso
+    "last_ok":        0,       # scrapers OK en el último ciclo
+    "last_errors":    0,       # scrapers fallidos en el último ciclo
+    "last_changes":   0,       # cambios de precio detectados en el último ciclo
+}
+_cycle_stats_lock = threading.Lock()
+
 # Zona horaria de Lima/Perú (UTC-5, sin cambio de horario de verano)
 _LIMA_TZ = timezone(timedelta(hours=-5))
 
@@ -268,6 +280,9 @@ class FXMonitorService:
             return {"ok": 0, "errors": 0, "skipped": True}
 
         ok_count = error_count = changes_count = 0
+        t_cycle_start = _time_module.monotonic()
+        with _cycle_stats_lock:
+            _cycle_stats["last_cycle_at"] = now_peru().isoformat()
 
         try:
             # 1. Competidores activos
@@ -309,11 +324,19 @@ class FXMonitorService:
             finally:
                 gen.close()
 
+            cycle_ms = int((_time_module.monotonic() - t_cycle_start) * 1000)
+            with _cycle_stats_lock:
+                _cycle_stats["last_cycle_ms"] = cycle_ms
+                _cycle_stats["cycle_count"]  += 1
+                _cycle_stats["last_ok"]       = ok_count
+                _cycle_stats["last_errors"]   = error_count
+                _cycle_stats["last_changes"]  = changes_count
             logger.info(
-                f"[FX] Ciclo completado — ✅ {ok_count} OK | "
+                f"[FX] Ciclo completado en {cycle_ms}ms — ✅ {ok_count} OK | "
                 f"❌ {error_count} errores | 🔔 {changes_count} cambios"
             )
-            return {"ok": ok_count, "errors": error_count, "changes": changes_count}
+            return {"ok": ok_count, "errors": error_count, "changes": changes_count,
+                    "cycle_ms": cycle_ms}
 
         except Exception as e:
             db.session.rollback()

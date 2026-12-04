@@ -7,7 +7,7 @@ Respuesta: {"status":200,"data":[{"tc_compra":3.446,"tc_venta":3.47,...}]}
 import time
 import requests
 from app.utils.formatters import now_peru
-from .base import BaseScraper, RateResult
+from .base import BaseScraper, RateResult, shared_json_get
 
 
 class TuCambioScraper(BaseScraper):
@@ -18,16 +18,22 @@ class TuCambioScraper(BaseScraper):
     def fetch(self) -> RateResult:
         t0 = time.monotonic()
 
-        resp = self.get_session().get(
+        # TuCambio y CambiaFX comparten exactamente el mismo backend.
+        # Verificación de equivalencia confirmada:
+        #   endpoint   : https://cambiafx.pe/api/tc (mismo en ambos scrapers) ✓
+        #   parámetros : ninguno (GET sin params) ✓
+        #   semántica  : tc_compra = buy (cliente vende USD), tc_venta = sell ✓
+        # shared_json_get cachea la respuesta 60s: si CambiaFX ya consultó este
+        # endpoint en este ciclo, TuCambio reutiliza el dato sin un segundo request.
+        data = shared_json_get(
+            self.get_session(),
             self.api_url,
             headers={**self.get_json_headers(), "Referer": "https://www.tucambio.pe/"},
             timeout=10,
             verify=False,
         )
         ms = int((time.monotonic() - t0) * 1000)
-        resp.raise_for_status()
 
-        data = resp.json()
         # Estructura: {"status":200,"data":[{"tc_compra":3.446,"tc_venta":3.47,...}]}
         items = data.get("data") or []
         if not items:
