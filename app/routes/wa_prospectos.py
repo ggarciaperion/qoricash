@@ -935,3 +935,94 @@ def api_auto_marcar_enviado():
         return jsonify({'ok': False, 'error': str(e)}), 500
 
     return jsonify({'ok': True, 'num9': num9})
+
+
+@wa_prospectos_bp.route('/api/auto/backfill-primer-contacto', methods=['POST'])
+@csrf.exempt
+def api_backfill_primer_contacto():
+    """
+    POST /wa-prospectos/api/auto/backfill-primer-contacto
+    Autenticación: X-WA-Key
+
+    Backfill de Prospecto.fecha_primer_contacto para:
+      1. Prospectos que respondieron (WaMessage.direccion='entrante')
+      2. Prospectos que ya fueron contactados (WaCampanaProspecto.estado='enviado')
+    Solo actualiza registros con fecha_primer_contacto vacío.
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.models.prospecto import Prospecto
+    ahora = now_peru()
+    actualizados = 0
+    no_encontrados = 0
+
+    # Recopilar todos los números únicos con actividad WA
+    # Fuente 1: mensajes entrantes (clientes que respondieron)
+    entrantes = db.session.query(
+        WaMessage.numero, db.func.min(WaMessage.created_at).label('primera_vez')
+    ).filter(
+        WaMessage.direccion == 'entrante'
+    ).group_by(WaMessage.numero).all()
+
+    # Fuente 2: campañas enviadas
+    enviados = db.session.query(
+        WaCampanaProspecto.numero, db.func.min(WaCampanaProspecto.fecha_envio).label('primera_vez')
+    ).filter(
+        WaCampanaProspecto.estado == 'enviado',
+        WaCampanaProspecto.fecha_envio.isnot(None),
+    ).group_by(WaCampanaProspecto.numero).all()
+
+    # Merge: por número, usar la fecha más temprana entre ambas fuentes
+    fecha_por_num = {}
+    for num, fecha in entrantes:
+        n = re.sub(r'\D', '', str(num))
+        if n.startswith('51') and len(n) == 11:
+            n = n[2:]
+        if len(n) == 9 and fecha:
+            if n not in fecha_por_num or fecha < fecha_por_num[n]:
+                fecha_por_num[n] = fecha
+
+    for num, fecha in enviados:
+        n = re.sub(r'\D', '', str(num))
+        if n.startswith('51') and len(n) == 11:
+            n = n[2:]
+        if len(n) == 9 and fecha:
+            if n not in fecha_por_num or fecha < fecha_por_num[n]:
+                fecha_por_num[n] = fecha
+
+    log.info(f'[backfill] {len(fecha_por_num)} números únicos con actividad WA')
+
+    for num9, fecha_wa in fecha_por_num.items():
+        prospecto = Prospecto.query.filter(
+            or_(
+                Prospecto.telefono.contains(num9),
+                Prospecto.telefono_alt.contains(num9),
+                Prospecto.contacto_wa.contains(num9),
+            )
+        ).first()
+
+        if not prospecto:
+            no_encontrados += 1
+            continue
+
+        if not prospecto.fecha_primer_contacto:
+            ts = fecha_wa.strftime('%Y-%m-%d %H:%M:%S') if hasattr(fecha_wa, 'strftime') else str(fecha_wa)
+            prospecto.fecha_primer_contacto = ts
+            prospecto.tipo_ultimo_envio     = 'whatsapp'
+            actualizados += 1
+
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        log.error(f'[backfill] commit error: {e}')
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+    log.info(f'[backfill] actualizados={actualizados} no_encontrados={no_encontrados}')
+    return jsonify({
+        'ok': True,
+        'numeros_unicos': len(fecha_por_num),
+        'actualizados': actualizados,
+        'no_encontrados': no_encontrados,
+    })
