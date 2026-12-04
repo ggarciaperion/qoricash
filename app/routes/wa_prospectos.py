@@ -911,6 +911,22 @@ def api_auto_marcar_enviado():
     except Exception as e:
         log.warning(f'[auto/marcar-enviado] No se pudo crear sesión/mensaje para {num_full}: {e}')
 
+    # Actualizar Prospecto.fecha_primer_contacto si existe y aún no tiene valor
+    try:
+        from app.models.prospecto import Prospecto
+        prospecto = Prospecto.query.filter(
+            or_(
+                Prospecto.telefono.contains(num9),
+                Prospecto.telefono_alt.contains(num9),
+            )
+        ).first()
+        if prospecto and not prospecto.fecha_primer_contacto:
+            prospecto.fecha_primer_contacto = ahora
+            prospecto.tipo_ultimo_envio     = 'whatsapp'
+            log.info(f'[auto/marcar-enviado] Prospecto {prospecto.id} — fecha_primer_contacto actualizada')
+    except Exception as e:
+        log.warning(f'[auto/marcar-enviado] No se pudo actualizar Prospecto para {num9}: {e}')
+
     try:
         db.session.commit()
     except Exception as e:
