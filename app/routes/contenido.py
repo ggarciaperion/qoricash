@@ -689,10 +689,11 @@ def hoy():
     from datetime import date
     return render_template(
         'contenido/hoy.html',
-        proyectos    = proyectos,
+        proyectos_dict = [p.to_dict() for p in proyectos],
         ideas_hoy    = ideas_hoy,
         brand_config = brand_config,
         pilares      = PILARES,
+        plantillas   = _get_plantillas_meta(),
         hoy_str      = date.today().strftime('%d de %B de %Y'),
         active_tab   = 'estudio',
     )

@@ -576,9 +576,9 @@
 <script src="{{ url_for('static', filename='libs/drawflow/drawflow.min.js') }}"></script>
 <script>
 const CSRF  = "{{ csrf_token() }}";
-const _PROYECTOS = {{ (proyectos | map(attribute='to_dict') | list) | tojson }};
-const _IDEAS     = {{ ideas_hoy | tojson }};
-const _PLANTILLAS = {{ (plantillas | default([])) | tojson }};
+const _PROYECTOS  = {{ proyectos_dict | tojson }};
+const _IDEAS      = {{ ideas_hoy | tojson }};
+const _PLANTILLAS = {{ plantillas | tojson }};
 
 const NODOS = [
   {tipo:'idea',                label:'Idea',               emoji:'💡', exec:false},
