@@ -1243,6 +1243,33 @@ function estudio() {
       document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
     },
 
+    // ── CSP-safe computed helpers ─────────────────────────────────────────
+    mktTitle() {
+      if (!this.mercadoCtx) return '';
+      return this.mercadoCtx.vigente
+        ? 'Actualizado hace ' + this.mercadoCtx.age_min + ' min'
+        : 'Datos desactualizados';
+    },
+    mktTc() {
+      return this.mercadoCtx?.usdpen ? 'S/' + this.mercadoCtx.usdpen.toFixed(4) : '';
+    },
+    mktChg() {
+      const chg = (this.mercadoCtx?.usdpen_chg || 0);
+      return (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%';
+    },
+    pilarCls(idea) { return 'pilar-' + (idea.pilar || ''); },
+    ideaAngulo(idea) { return '📊 ' + idea.angulo_sugerido; },
+    dotCls(n) { return 'dot-' + n.tipo; },
+    nodoLbl(n) { return n.emoji + ' ' + n.label; },
+    proyDot(p) { return 'dot-' + (p.pilar || 'resultado_final'); },
+    proyDate(p) { return (p.updated_at || '').split(' ')[0]; },
+    plantNodosStr(pl) { return pl.nodos + ' nodos'; },
+    nbCls() { return this.nsel ? 'nb-' + this.nsel.name : ''; },
+    propNodosStr() {
+      const ns = (this.propuestaNodos?.nodos || []);
+      return ns.length + ' nodos — ' + ns.map(n => n.tipo).join(' → ');
+    },
+
     // ── toast ─────────────────────────────────────────────────────────────
     toast(msg, tipo='info') {
       const c = document.getElementById('toasts');
@@ -1257,3 +1284,6 @@ function estudio() {
     },
   };
 }
+
+// Register with Alpine CSP build (x-data="estudio" without invocation parens)
+document.addEventListener('alpine:init', () => Alpine.data('estudio', estudio));

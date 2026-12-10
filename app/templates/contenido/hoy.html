@@ -8,7 +8,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="estudio-wrapper" id="estudioApp" x-data="estudio()">
+<div class="estudio-wrapper" id="estudioApp" x-data="estudio">
 
   <!-- TOP BAR -->
   <div class="estudio-topbar">
@@ -32,10 +32,10 @@
     </template>
     <!-- Market context pill -->
     <template x-if="mercadoCtx && mercadoCtx.disponible && mercadoCtx.usdpen">
-      <div class="mkt-pill" :title="mercadoCtx.vigente ? 'Actualizado hace '+mercadoCtx.age_min+' min' : 'Datos desactualizados'">
-        <span class="mkt-tc" x-text="'S/'+mercadoCtx.usdpen?.toFixed(4)"></span>
+      <div class="mkt-pill" :title="mktTitle()">
+        <span class="mkt-tc" x-text="mktTc()"></span>
         <span class="mkt-chg" :class="(mercadoCtx.usdpen_chg||0)>=0?'up':'down'"
-              x-text="((mercadoCtx.usdpen_chg||0)>=0?'+':'')+((mercadoCtx.usdpen_chg||0).toFixed(2))+'%'"></span>
+              x-text="mktChg()"></span>
         <span class="mkt-ts" x-text="mercadoCtx.captured_at_str"></span>
         <template x-if="mercadoCtx.analisis">
           <span x-text="mercadoCtx.analisis.trend==='alza'?'↑':mercadoCtx.analisis.trend==='baja'?'↓':'→'"
@@ -96,11 +96,11 @@
           </template>
           <template x-for="idea in ideas" :key="idea.id">
             <div class="idea-card">
-              <div class="idea-pilar" :class="'pilar-'+(idea.pilar||'')" x-text="idea.pilar_label||idea.pilar"></div>
+              <div class="idea-pilar" :class="pilarCls(idea)" x-text="idea.pilar_label||idea.pilar"></div>
               <div class="idea-titulo" x-text="idea.titulo"></div>
               <div class="idea-desc"  x-text="idea.descripcion"></div>
               <template x-if="idea.angulo_sugerido">
-                <div style="font-size:9px;color:#38bdf8;margin-top:2px;" x-text="'📊 '+idea.angulo_sugerido"></div>
+                <div style="font-size:9px;color:#38bdf8;margin-top:2px;" x-text="ideaAngulo(idea)"></div>
               </template>
               <div class="idea-acciones">
                 <button @click="usarIdea(idea)">↗ Crear proyecto</button>
@@ -130,8 +130,8 @@
             <div class="nodo-pal-item" draggable="true"
                  @dragstart="dstart($event,n.tipo)"
                  @click="addNodo(n.tipo)">
-              <div class="nodo-dot" :class="'dot-'+n.tipo"></div>
-              <span x-text="n.emoji+' '+n.label"></span>
+              <div class="nodo-dot" :class="dotCls(n)"></div>
+              <span x-text="nodoLbl(n)"></span>
             </div>
           </template>
         </div>
@@ -147,9 +147,9 @@
           <template x-for="p in proyectos" :key="p.id">
             <div class="proy-item" :class="{activo: proy && proy.id===p.id}"
                  @click="abrirProy(p.id)">
-              <div class="nodo-dot" :class="'dot-'+(p.pilar||'resultado_final')"></div>
+              <div class="nodo-dot" :class="proyDot(p)"></div>
               <span class="proy-nombre" x-text="p.nombre"></span>
-              <span style="font-size:9px;color:#374151;" x-text="(p.updated_at||'').split(' ')[0]"></span>
+              <span style="font-size:9px;color:#374151;" x-text="proyDate(p)"></span>
             </div>
           </template>
           <template x-if="proyectos.length===0">
@@ -170,7 +170,7 @@
               <span style="font-size:15px;" x-text="pl.icono"></span>
               <div>
                 <div style="font-size:11px;color:#c8d0e7;" x-text="pl.titulo"></div>
-                <div style="font-size:10px;color:#374151;" x-text="pl.nodos+' nodos'"></div>
+                <div style="font-size:10px;color:#374151;" x-text="plantNodosStr(pl)"></div>
               </div>
             </div>
           </template>
@@ -269,7 +269,7 @@
         <template x-if="nsel">
           <div>
             <div class="nodo-ed-hdr">
-              <div class="nodo-ed-ico" :class="'nb-'+nsel.name">
+              <div class="nodo-ed-ico" :class="nbCls()">
                 <span x-text="emoji(nsel.name)"></span>
               </div>
               <div>
@@ -326,7 +326,7 @@
           <div class="canvas-prop-box">
             <div class="canvas-prop-title">📐 Estructura de nodos propuesta</div>
             <div class="canvas-prop-desc" x-text="propuestaNodos.descripcion||'El Director Creativo sugiere esta estructura para el canvas'"></div>
-            <div style="font-size:10px;color:#64748b;margin-bottom:7px;" x-text="(propuestaNodos.nodos||[]).length+' nodos — '+(propuestaNodos.nodos||[]).map(n=>n.tipo).join(' → ')"></div>
+            <div style="font-size:10px;color:#64748b;margin-bottom:7px;" x-text="propNodosStr()"></div>
             <div style="display:flex;gap:5px;">
               <button class="btn-sm2" style="border-color:#3b82f6;color:#3b82f6;"
                       @click="aplicarEstructuraCanvas(propuestaNodos)">
@@ -614,5 +614,5 @@ NODOS.forEach(n => NMAP[n.tipo] = n);
 
 </script>
 <script src="{{ url_for('static', filename='js/estudio_creativo.js') }}"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.14.8/dist/cdn.min.js"></script>
 {% endblock %}
