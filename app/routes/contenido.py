@@ -10,9 +10,11 @@ Roles con acceso: Master, Presidente de Negocios, Middle Office
 import json
 import logging
 from datetime import datetime
+from functools import wraps
 
 from flask import (Blueprint, render_template, request, jsonify,
                    redirect, url_for, abort, send_file)
+from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
 
@@ -20,9 +22,19 @@ log = logging.getLogger(__name__)
 
 contenido_bp = Blueprint('contenido', __name__, url_prefix='/contenido')
 
-# Acceso abierto (sin login) — modo desarrollo
+_ALLOWED_ROLES = {'Master', 'Presidente de Negocios', 'Middle Office'}
+
+
 def _require_access(f):
-    return f
+    @wraps(f)
+    def _wrap(*args, **kwargs):
+        if not current_user.is_authenticated or current_user.role not in _ALLOWED_ROLES:
+            abort(403)
+        # Bloquear usuarios inactivos (is_active de UserMixin siempre True; verificar status real)
+        if getattr(current_user, 'status', 'Activo') != 'Activo':
+            abort(403)
+        return f(*args, **kwargs)
+    return login_required(_wrap)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
