@@ -559,17 +559,7 @@ def _ejecutar_direccion_artistica(
         from app.models.creative_project import CreativeProject
         from app.extensions import db
 
-        # Bloquear la fila del proyecto serializa llamadas concurrentes al mismo
-        # proyecto+nodo en PostgreSQL: la segunda espera hasta que la primera
-        # confirme, garantizando que el SELECT de idempotencia vea la propuesta
-        # ya creada. En SQLite la cláusula FOR UPDATE se omite silenciosamente;
-        # la garantía real bajo concurrencia proviene de PostgreSQL.
-        proyecto = (
-            CreativeProject.query
-            .filter_by(id=proyecto_id)
-            .with_for_update()
-            .first()
-        )
+        proyecto = db.session.get(CreativeProject, proyecto_id)
 
         # Concepto: preferir input conectado, luego dato del nodo
         inputs_text = ''
@@ -813,7 +803,17 @@ def _ejecutar_resultado_final(
         from app.extensions import db
         from app.utils.formatters import now_peru
 
-        proyecto = db.session.get(CreativeProject, proyecto_id)
+        # Bloquear la fila del proyecto serializa llamadas concurrentes al mismo
+        # proyecto+nodo en PostgreSQL: la segunda espera hasta que la primera
+        # confirme, garantizando que el SELECT de idempotencia vea la propuesta
+        # ya creada. En SQLite la cláusula FOR UPDATE se omite silenciosamente;
+        # la garantía real bajo concurrencia proviene de PostgreSQL.
+        proyecto = (
+            CreativeProject.query
+            .filter_by(id=proyecto_id)
+            .with_for_update()
+            .first()
+        )
 
         # Recopilar contenido del input
         contenido = ''
