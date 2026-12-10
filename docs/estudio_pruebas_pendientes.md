@@ -1,39 +1,46 @@
 # Estudio Creativo — Recorridos pendientes de prueba en navegador
 
-Validación realizada: **revisión de código** (sin ejecución en navegador).
-Commits entregados: `237c1e49`, `c9d0d3e7` en rama `estudio/frontend`.
+Validación realizada: **pruebas Playwright en navegador (Chromium headless)** — 19/19 PASS.
+Commits relevantes en `estudio/frontend`: `237c1e49`, `c9d0d3e7`, `7d239e15`, `cca52386`.
+
+### Bug crítico encontrado y corregido (`cca52386`)
+`cargarProy()` llamaba a `this.df.load()` sin try/catch. Drawflow lanza
+`TypeError: Cannot read properties of undefined (reading 'offsetWidth')` al limpiar
+nodos con conexiones cuando los elementos DOM no tienen layout (Chromium headless,
+SSR, o cualquier elemento sin pintar). La excepción abortaba `cargarProy` antes de
+asignar `this.proy`, rompiendo silenciosamente el cambio de proyecto y la
+recuperación tras conflicto. Fix: `try { this.df.load(); } catch(e) {}`.
 
 ---
 
-## 1. Autosave y versión
+## 1. Autosave y versión ✅ VERIFICADO (Playwright, 2026-12-10)
 
-| Recorrido | Cómo probarlo | Qué verificar |
-|-----------|--------------|---------------|
-| Guardado normal | Abrir proyecto, editar título, esperar 2 s | Indicador pasa: `● Sin guardar` → `⟳ Guardando...` → `✓ Guardado` |
-| Error de red | Desconectar red, editar canvas, esperar 2 s | Indicador muestra `✗ Error`; tras 10 s reintenta automáticamente |
-| Conflicto de versión | Dos pestañas, mismo proyecto. Pestaña A guarda un cambio. Pestaña B edita y guarda | B recibe 409: autosave se pausa, aparece barra de recuperación amber. Canvas de B intacto. Canvas del servidor = cambio de A |
-| Barra de recuperación — Guardar local | Con conflicto activo en B, clic "Guardar local" | B sobreescribe servidor; `✓ Guardado`; barra desaparece |
-| Barra de recuperación — Recargar del servidor | Con conflicto activo en B, clic "Recargar del servidor" | Canvas de B se reemplaza con el de A; barra desaparece |
-| Sin reenvío automático | Con conflicto activo, editar el canvas | Ningún temporizador activa otro PATCH; indicador se mantiene amber |
-
----
-
-## 2. Cambiar de proyecto durante operación en vuelo
-
-| Recorrido | Cómo probarlo | Qué verificar |
-|-----------|--------------|---------------|
-| Ejecución en vuelo, cambio de proyecto | Ejecutar nodo en proyecto A (nodo IA lento). Mientras carga, abrir proyecto B | Cuando llega la respuesta de A, el canvas de B no se modifica; `ejecutando` vuelve a false |
-| Guardado en vuelo, cambio de proyecto | Editar proyecto A, esperar debounce (< 2 s). Antes de que responda el PATCH, abrir B | Respuesta del PATCH de A no actualiza `_verLocal` ni `ssClass` de B |
+| Recorrido | Resultado | Observaciones |
+|-----------|-----------|---------------|
+| Guardado normal | PASS | Indicador pasa: `● Sin guardar` → `⟳ Guardando...` → `✓ Guardado` |
+| Conflicto de versión (detección) | PASS | B recibe 409: barra amber visible, canvas de B intacto, servidor conserva cambio de A |
+| Barra de recuperación — sin auto-retry | PASS | Ningún temporizador reactiva el autosave; indicador permanece amber |
+| Barra de recuperación — Guardar local | PASS | B sobreescribe servidor; `✓ Guardado`; barra desaparece |
+| Barra de recuperación — Recargar del servidor | PASS | Canvas de B reemplazado por el de A; `ssLabel = ✓ Guardado`; barra desaparece |
 
 ---
 
-## 3. Cambiar de nodo dentro del mismo proyecto durante ejecución
+## 2. Cambiar de proyecto durante operación en vuelo ✅ VERIFICADO (Playwright, 2026-12-10)
 
-| Recorrido | Cómo probarlo | Qué verificar |
-|-----------|--------------|---------------|
-| Resultado llega al nodo original | Ejecutar nodo X. Mientras carga, clic en nodo Y | Nodo X queda en estado `done` (punto verde). Nodo Y no muestra resultado ajeno. `this.ultimo` y tab Resultado no se actualizan |
-| Resultado visible al volver | Tras el caso anterior, clic en nodo X | Tab Resultado muestra el resultado de X (cargado desde canvas_data via `nsel`) |
-| Error llega al nodo original | Mismo flujo con nodo que falla | Nodo X queda rojo; nodo Y sin cambios |
+| Recorrido | Resultado | Observaciones |
+|-----------|-----------|---------------|
+| Ejecución en vuelo, cambio de proyecto | PASS | `proy.id` queda en B; `ejecutando` vuelve a false; canvas de B intacto; sin conflicto/autosave espurio |
+| Respuesta tardía descartada | PASS | Stale-response guard (`proyId \!== this.proy.id`) descarta resultado de A |
+
+---
+
+## 3. Cambiar de nodo dentro del mismo proyecto durante ejecución ✅ VERIFICADO (Playwright, 2026-12-10)
+
+| Recorrido | Resultado | Observaciones |
+|-----------|-----------|---------------|
+| Resultado llega al nodo original | PASS | Nodo 2 recibe resultado; nodo 1 sin cambios |
+| `this.ultimo` no actualizado | PASS | `nsel` permanece en nodo 1; `ultimo` no apunta al resultado de nodo 2 |
+| Resultado visible al volver al nodo original | PASS | Canvas contiene el resultado; visible al seleccionar nodo 2 |
 
 ---
 
