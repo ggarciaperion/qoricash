@@ -250,19 +250,27 @@ PROMPT VISUAL (si existe):
 10. ¿Esta pieza se diferencia de las otras en escenario y composición?
 11. Si no hay imagen cargada, la revisión visual es MANUAL — no aprobar automáticamente.
 
+REGLA DE APROBACIÓN — aplicar antes de escribir el JSON:
+- Si el criterio 1 (precisión/cifras) falla → aprobada DEBE ser false y alerta_critica DEBE describir el problema.
+- Si el criterio 3 (beneficios verificados) falla en pieza comercial → aprobada DEBE ser false.
+- Si el criterio 5 (acción financiera visible) falla en prompt visual → aprobada DEBE ser false.
+- alerta_critica NUNCA puede ser null cuando aprobada es false por cifras incorrectas o afirmaciones indebidas.
+- Si todos los criterios críticos (1, 3, 5) pasan, aprobada puede ser true aunque haya sugerencias de mejora.
+
 Devuelve un JSON:
 {{
   "revisiones": [
     {{
       "proposal_id": <id>,
-      "aprobada": true|false,
+      "aprobada": false,
       "correcciones": ["corrección específica si no aprobada"],
-      "alerta_critica": "afirmación indebida o null",
+      "alerta_critica": null,
       "nota": "observación general"
     }}
   ],
   "resumen": "estado general de la entrega en 1-2 oraciones"
 }}
+Nota: el valor de "aprobada" en el ejemplo es solo un marcador de posición; determínalo aplicando la regla anterior.
 Solo JSON."""
 
     # Guardar IDs antes de cerrar la sesión: proposals se re-consultarán tras la llamada IA.
@@ -287,7 +295,10 @@ Solo JSON."""
 
         for p in proposals:
             rev = rev_map.get(p.id, {})
-            aprobada        = rev.get('aprobada', True)
+            # Default False: sin confirmación explícita del revisor, la pieza no se aprueba.
+            # Si el JSON del modelo omite el campo 'aprobada', es más seguro pedir corrección
+            # que publicar contenido sin verificación.
+            aprobada        = rev.get('aprobada', False)
             correcciones    = rev.get('correcciones', [])
             alerta_critica  = rev.get('alerta_critica')
             nota            = rev.get('nota', '')
