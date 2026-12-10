@@ -674,6 +674,11 @@ def _ejecutar_resultado_final(
     """
     Nodo terminal: crea un ContentProposal con el contenido del nodo.
     No aprueba automáticamente — deja en status='borrador' para revisión manual.
+
+    Idempotente por (proyecto_id, nodo_origen): si ya existe una propuesta
+    activa (no archivada) para este proyecto+nodo, actualiza su contenido y
+    la devuelve en lugar de crear un duplicado. Esto protege contra retries
+    causados por pérdida de respuesta en el cliente.
     """
     try:
         from app.models.content_proposal import ContentProposal
@@ -707,21 +712,39 @@ def _ejecutar_resultado_final(
         }
         network = network_map.get(red_social, 'instagram')
 
-        p = ContentProposal(
-            network     = network,
-            text_body   = contenido[:5000] if contenido else '',
-            topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200],
-            status      = 'borrador',
-            pipeline_id = None,
+        # Idempotencia: buscar propuesta existente no archivada para este nodo
+        existente = ContentProposal.query.filter_by(
             proyecto_id = proyecto_id,
-            pilar       = pilar,
-            red_social  = red_social,
-            formato     = formato,
             nodo_origen = node_key,
-        )
+        ).filter(ContentProposal.status != 'archivado').first()
 
-        db.session.add(p)
-        db.session.commit()
+        if existente:
+            # Actualizar contenido (el usuario puede haber modificado el nodo)
+            existente.text_body   = contenido[:5000] if contenido else ''
+            existente.topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200]
+            existente.network     = network
+            existente.red_social  = red_social
+            existente.formato     = formato
+            existente.pilar       = pilar
+            existente.updated_at  = now_peru()
+            db.session.commit()
+            p = existente
+            log.info(f'[Canvas] resultado_final: propuesta existente #{p.id} actualizada (proyecto={proyecto_id}, nodo={node_key})')
+        else:
+            p = ContentProposal(
+                network     = network,
+                text_body   = contenido[:5000] if contenido else '',
+                topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200],
+                status      = 'borrador',
+                pipeline_id = None,
+                proyecto_id = proyecto_id,
+                pilar       = pilar,
+                red_social  = red_social,
+                formato     = formato,
+                nodo_origen = node_key,
+            )
+            db.session.add(p)
+            db.session.commit()
 
         return {
             'ok': True,
