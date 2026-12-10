@@ -22,6 +22,14 @@
            :disabled="!proy"
            placeholder="Selecciona o crea un proyecto...">
     <span class="save-status" :class="ssClass" x-text="ssLabel"></span>
+    <!-- Barra de recuperación de conflicto de versión -->
+    <template x-if="_conflicto">
+      <div class="conflicto-bar">
+        <span>Hay cambios en el servidor.</span>
+        <button class="btn-conflicto-forzar"   @click="forzarGuardado()"       title="Sobreescribe la copia del servidor con tu canvas actual">Guardar local</button>
+        <button class="btn-conflicto-recargar" @click="recargarDesdeServidor()" title="Descarta tu canvas local y carga la versión del servidor">Recargar del servidor</button>
+      </div>
+    </template>
     <!-- Market context pill -->
     <template x-if="mercadoCtx && mercadoCtx.disponible && mercadoCtx.usdpen">
       <div class="mkt-pill" :title="mercadoCtx.vigente ? 'Actualizado hace '+mercadoCtx.age_min+' min' : 'Datos desactualizados'">

@@ -23,6 +23,8 @@ function estudio() {
     ssLabel: '✓ Guardado',
     _verLocal: 1,
     _saveT: null,
+    _conflicto: false,         // autosave pausado — hay versión más reciente en servidor
+    _conflictoVerServidor: null, // server_version recibido en 409
     // canvas
     df: null,
     dragTipo: null,
@@ -267,18 +269,25 @@ function estudio() {
           }),
         });
         const d = await r.json();
-        // Respuesta tardía — el usuario cambió de proyecto o de nodo seleccionado
-        if (this.proy?.id !== proyId || this.nsel?.id !== nodoId) return;
+        // Proyecto cambiado mientras estaba en vuelo → descartar todo
+        if (this.proy?.id !== proyId) return;
+        // ¿El usuario cambió de nodo dentro del mismo proyecto?
+        const sameNode = this.nsel?.id === nodoId;
         if (d.ok) {
           const res = d.resultado;
           const resStr = typeof res==='object' ? JSON.stringify(res) : String(res||'');
-          this.ultimo = {tipo:this.label(tipo), resultado:res, tokens:d.tokens_usados||0};
-          this.updDato('status','done');
-          this.updDato('status_text','Listo');
-          this.updDato('preview', resStr.substring(0,70).replace(/\n/g,' '));
-          this.updDato('resultado', res);
-          this.updDato('tokens', d.tokens_usados||0);
-          // Actualizar continuidad visual si es storyboard
+          // Escribir resultado en el nodo original por ID (no depende de nsel actual)
+          this._updNodoById(nodoId, 'status',      'done');
+          this._updNodoById(nodoId, 'status_text', 'Listo');
+          this._updNodoById(nodoId, 'preview',     resStr.substring(0,70).replace(/\n/g,' '));
+          this._updNodoById(nodoId, 'resultado',   res);
+          this._updNodoById(nodoId, 'tokens',      d.tokens_usados||0);
+          // Refrescar vista solo si el usuario sigue en el nodo original
+          if (sameNode) {
+            this.nsel  = this.df.getNodeFromId(nodoId);
+            this.ultimo = {tipo:this.label(tipo), resultado:res, tokens:d.tokens_usados||0};
+          }
+          this.dirty(); // marcar canvas para autosave
           if (tipo==='storyboard' && res?.escenas?.length) {
             this.sincronizarContinuidadVisual(res);
           }
@@ -287,24 +296,25 @@ function estudio() {
           else
             this.toast('Nodo ejecutado','success');
         } else {
-          this.updDato('status','error');
-          // Estado descriptivo según tipo de error
+          this._updNodoById(nodoId, 'status', 'error');
+          if (sameNode) this.nsel = this.df.getNodeFromId(nodoId);
           const errorTipo = d.error_tipo || '';
           if (errorTipo === 'sin_creditos') {
-            this.updDato('status_text', 'Sin créditos API');
+            this._updNodoById(nodoId, 'status_text', 'Sin créditos API');
             this.toast('Sin créditos de API — recarga tu cuenta en console.anthropic.com', 'error');
           } else if (errorTipo === 'sobrecargada') {
-            this.updDato('status_text', 'API sobrecargada');
+            this._updNodoById(nodoId, 'status_text', 'API sobrecargada');
             this.toast('El servicio de IA está sobrecargado — intenta en unos minutos', 'info');
           } else {
-            this.updDato('status_text','Error');
+            this._updNodoById(nodoId, 'status_text', 'Error');
             this.toast(d.error||'Error al ejecutar','error');
           }
         }
       } catch(e) {
-        if (this.proy?.id !== proyId || this.nsel?.id !== nodoId) return;
-        this.updDato('status','error');
-        this.updDato('status_text','Error de red');
+        if (this.proy?.id !== proyId) return;
+        this._updNodoById(nodoId, 'status',      'error');
+        this._updNodoById(nodoId, 'status_text', 'Error de red');
+        if (this.nsel?.id === nodoId) this.nsel = this.df.getNodeFromId(nodoId);
         this.toast('Error de conexión — verifica tu conexión a internet','error');
       } finally {
         this.ejecutando = false;
@@ -503,6 +513,7 @@ function estudio() {
       }
       this.nsel=null; this.ultimo=null; this.chatMsgs=[];
       this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
+      this._conflicto=false; this._conflictoVerServidor=null;
     },
 
     async duplicar() {
@@ -592,10 +603,12 @@ function estudio() {
 
     // ── autosave ──────────────────────────────────────────────────────────
     dirty() {
+      if (this._conflicto) return; // conflicto pendiente — no reactivar autosave
       this.modificado=true; this.ssClass='unsaved'; this.ssLabel='● Sin guardar';
       this.schedSave();
     },
     schedSave() {
+      if (this._conflicto) return; // conflicto pendiente — autosave pausado
       clearTimeout(this._saveT);
       this._saveT = setTimeout(()=>this.guardar(), 2000);
     },
@@ -622,17 +635,47 @@ function estudio() {
           this.proy.version = d.version;
           this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
         } else if (d.error==='version_conflict') {
-          // Aceptar version del servidor como nueva base y reintentar — no perder ediciones locales
-          this._verLocal = d.server_version;
-          this.proy.version = d.server_version;
-          this.ssClass='unsaved'; this.ssLabel='● Sin guardar';
-          this.schedSave();
+          // Pausar autosave — hay una versión más reciente en servidor
+          // No adoptar server_version automáticamente; el usuario decide explícitamente
+          clearTimeout(this._saveT);
+          this._conflicto = true;
+          this._conflictoVerServidor = d.server_version;
+          this.ssClass='conflict'; this.ssLabel='⚠ Versión más reciente en servidor';
         }
       } catch(e) {
         if (this.proy?.id !== proyId) return;
         this.ssClass='error'; this.ssLabel='✗ Error';
         setTimeout(()=>this.schedSave(), 10000);
       }
+    },
+
+    // ── recuperación de conflicto de versión ─────────────────────────────
+    // Fuerza guardado explícito del canvas local sobre la versión del servidor
+    async forzarGuardado() {
+      if (!this._conflicto || !this.proy) return;
+      this._verLocal = this._conflictoVerServidor;
+      this.proy.version = this._conflictoVerServidor;
+      this._conflicto = false;
+      this._conflictoVerServidor = null;
+      this.modificado = true;
+      await this.guardar();
+    },
+    // Recarga el proyecto desde el servidor — descarta todas las ediciones locales
+    async recargarDesdeServidor() {
+      if (!this.proy) return;
+      this._conflicto = false;
+      this._conflictoVerServidor = null;
+      await this.abrirProy(this.proy.id);
+    },
+
+    // ── helper para escribir en un nodo por ID sin tocar this.nsel ────────
+    _updNodoById(id, campo, val) {
+      if (!this.df) return;
+      const n = this.df.getNodeFromId(id);
+      if (!n) return;
+      n.data = n.data || {};
+      n.data[campo] = val;
+      this.df.updateNodeDataFromId(id, n.data);
     },
 
     // ── canvas structure from AI ──────────────────────────────────────────
