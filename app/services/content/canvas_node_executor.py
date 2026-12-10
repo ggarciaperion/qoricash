@@ -606,6 +606,58 @@ def _ejecutar_direccion_artistica(
         return {'ok': False, 'error': str(e), 'tipo': 'direccion_artistica', 'tokens_usados': 0}
 
 
+# Criterios del nodo `revision` que bloquean la aprobación si resultan en "NO".
+# Si el modelo devuelve aprobado:true pero alguno de estos criterios es "NO",
+# el servicio corrige la respuesta antes de devolverla al frontend.
+_CRITERIOS_BLOQUEANTES = frozenset({
+    'VERACIDAD',
+    'AFIRMACIONES FINANCIERAS',
+    'COHERENCIA DE MARCA',
+})
+
+
+def _enforce_revision_rules(resultado: Any) -> Any:
+    """
+    Validación en código de las reglas de aprobación del nodo `revision`.
+    Se aplica DESPUÉS de parsear la respuesta del modelo.
+
+    Si resultado no es un dict con la forma esperada, lo devuelve sin cambios.
+
+    Regla: si cualquier criterio bloqueante tiene resultado "NO",
+    - aprobado se fuerza a False
+    - bloqueo se rellena con los nombres de los criterios fallidos (si era null)
+
+    Contrato de salida sin cambios: {aprobado, criterios, resumen, sugerencias, bloqueo}
+    """
+    if not isinstance(resultado, dict):
+        return resultado
+
+    criterios = resultado.get('criterios')
+    if not isinstance(criterios, list):
+        return resultado
+
+    fallidos = [
+        c['nombre']
+        for c in criterios
+        if isinstance(c, dict)
+        and c.get('nombre', '').upper() in _CRITERIOS_BLOQUEANTES
+        and str(c.get('resultado', '')).upper() == 'NO'
+    ]
+
+    if not fallidos:
+        return resultado
+
+    # Hay al menos un criterio bloqueante en "NO" — forzar rechazo
+    resultado = dict(resultado)  # copia superficial para no mutar el original
+    resultado['aprobado'] = False
+    if not resultado.get('bloqueo'):
+        resultado['bloqueo'] = (
+            f'Criterio(s) bloqueante(s) no superado(s): {", ".join(fallidos)}. '
+            'Corregir antes de publicar.'
+        )
+    return resultado
+
+
 def _ejecutar_nodo_ia(
     proyecto_id: int,
     node_key: str,
@@ -657,6 +709,10 @@ def _ejecutar_nodo_ia(
                 resultado_parsed = json.loads(clean)
             except Exception:
                 pass  # Dejar como texto si no parsea
+
+        # Validación en código: corregir respuestas contradictorias del nodo revision
+        if node_type == 'revision' and isinstance(resultado_parsed, dict):
+            resultado_parsed = _enforce_revision_rules(resultado_parsed)
 
         # Guardar versión anterior en historial antes de sobrescribir
         try:

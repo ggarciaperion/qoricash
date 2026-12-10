@@ -303,6 +303,11 @@ Solo JSON."""
             alerta_critica  = rev.get('alerta_critica')
             nota            = rev.get('nota', '')
 
+            # Validación en código: si el modelo declaró alerta_critica pero también
+            # marcó aprobada=True, la alerta tiene prioridad — forzar rechazo.
+            if alerta_critica and aprobada:
+                aprobada = False
+
             p.revisor_notas = nota
             if correcciones:
                 p.correcciones = json.dumps(correcciones, ensure_ascii=False)

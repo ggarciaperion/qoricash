@@ -83,7 +83,8 @@ _spec   = importlib.util.spec_from_file_location('canvas_node_executor', _EXECUT
 _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
-_build_prompt_para_nodo = _module._build_prompt_para_nodo
+_build_prompt_para_nodo  = _module._build_prompt_para_nodo
+_enforce_revision_rules  = _module._enforce_revision_rules
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -362,6 +363,182 @@ class TestPromptContractStability(unittest.TestCase):
                          'REGLA DE APROBACIÓN no debe aparecer en texto_publicacion')
         self.assertNotIn('REGLAS DE PRESERVACIÓN', prompt,
                          'REGLAS DE PRESERVACIÓN no debe aparecer en texto_publicacion')
+
+
+class TestEnforceRevisionRules(unittest.TestCase):
+    """
+    TC-E1 a TC-E5: Validación en CÓDIGO de _enforce_revision_rules.
+    Simulan respuestas contradictorias e incompletas del modelo para
+    verificar que el servicio corrige el resultado sin depender del prompt.
+
+    TODAS las respuestas son simuladas (sin proveedor real).
+    """
+
+    # ── Respuestas contradictorias ─────────────────────────────────────────────
+
+    def test_tc_e1_veracidad_no_con_aprobado_true_se_corrige(self):
+        """
+        TC-E1 (contradictorio): Modelo devuelve VERACIDAD=NO pero aprobado=true.
+        _enforce_revision_rules debe forzar aprobado=False y rellenar bloqueo.
+        """
+        respuesta_modelo = {
+            'aprobado': True,            # contradictorio
+            'criterios': [
+                {'nombre': 'VERACIDAD', 'resultado': 'NO',
+                 'observacion': 'Cifra de 20% sin fuente citada'},
+                {'nombre': 'VIGENCIA',  'resultado': 'SI', 'observacion': 'OK'},
+            ],
+            'resumen': 'Texto en general correcto',
+            'sugerencias': [],
+            'bloqueo': None,             # contradictorio
+        }
+
+        resultado = _enforce_revision_rules(respuesta_modelo)
+
+        self.assertFalse(resultado['aprobado'],
+                         'aprobado debe ser False cuando VERACIDAD=NO')
+        self.assertIsNotNone(resultado['bloqueo'],
+                             'bloqueo no puede ser null cuando aprobado=False')
+        self.assertIn('VERACIDAD', resultado['bloqueo'],
+                      'bloqueo debe mencionar el criterio fallido')
+
+    def test_tc_e2_afirmaciones_financieras_no_con_aprobado_true_se_corrige(self):
+        """
+        TC-E2 (contradictorio): AFIRMACIONES FINANCIERAS=NO con aprobado=true.
+        """
+        respuesta_modelo = {
+            'aprobado': True,
+            'criterios': [
+                {'nombre': 'VERACIDAD',               'resultado': 'SI', 'observacion': 'OK'},
+                {'nombre': 'AFIRMACIONES FINANCIERAS', 'resultado': 'NO',
+                 'observacion': 'Garantiza tipo de cambio sin respaldo'},
+            ],
+            'resumen': 'Revisión completada',
+            'sugerencias': ['Eliminar la promesa de TC'],
+            'bloqueo': None,
+        }
+
+        resultado = _enforce_revision_rules(respuesta_modelo)
+
+        self.assertFalse(resultado['aprobado'])
+        self.assertIsNotNone(resultado['bloqueo'])
+        self.assertIn('AFIRMACIONES FINANCIERAS', resultado['bloqueo'])
+
+    def test_tc_e3_coherencia_de_marca_no_con_aprobado_true_se_corrige(self):
+        """
+        TC-E3 (contradictorio): COHERENCIA DE MARCA=NO con aprobado=true.
+        """
+        respuesta_modelo = {
+            'aprobado': True,
+            'criterios': [
+                {'nombre': 'COHERENCIA DE MARCA', 'resultado': 'NO',
+                 'observacion': 'Usa término prohibido "mejor tasa garantizada"'},
+            ],
+            'resumen': 'Texto aceptable con una observación',
+            'sugerencias': [],
+            'bloqueo': None,
+        }
+
+        resultado = _enforce_revision_rules(respuesta_modelo)
+
+        self.assertFalse(resultado['aprobado'])
+        self.assertIsNotNone(resultado['bloqueo'])
+
+    # ── Respuestas incompletas ─────────────────────────────────────────────────
+
+    def test_tc_e4_respuesta_incompleta_sin_criterios_no_modifica(self):
+        """
+        TC-E4 (incompleto): Respuesta sin lista de criterios.
+        _enforce_revision_rules no debe modificar ni lanzar excepción.
+        """
+        respuesta_incompleta = {
+            'aprobado': True,
+            'resumen': 'Texto OK',
+            # criterios ausente
+        }
+
+        resultado = _enforce_revision_rules(respuesta_incompleta)
+
+        # Sin criterios, la función no puede evaluar — devuelve sin cambios
+        self.assertEqual(resultado, respuesta_incompleta,
+                         'Sin criterios, el resultado debe devolverse sin cambios')
+
+    def test_tc_e4b_respuesta_incompleta_sin_dict_no_lanza_excepcion(self):
+        """
+        TC-E4b (incompleto): Respuesta que no es un dict (texto plano o None).
+        _enforce_revision_rules debe devolver el input sin modificar.
+        """
+        for entrada in ['Texto no parseado', None, 42, []]:
+            resultado = _enforce_revision_rules(entrada)
+            self.assertEqual(resultado, entrada,
+                             f'Entrada no-dict debe devolverse sin cambios: {entrada!r}')
+
+    # ── Casos no bloqueantes ───────────────────────────────────────────────────
+
+    def test_tc_e5_criterios_no_bloqueantes_en_no_no_cambian_aprobado(self):
+        """
+        TC-E5: Criterios NO bloqueantes (VIGENCIA, CLARIDAD, etc.) en "NO"
+        no deben forzar aprobado=False.
+        """
+        respuesta_modelo = {
+            'aprobado': True,
+            'criterios': [
+                {'nombre': 'VERACIDAD',               'resultado': 'SI', 'observacion': 'OK'},
+                {'nombre': 'AFIRMACIONES FINANCIERAS', 'resultado': 'SI', 'observacion': 'OK'},
+                {'nombre': 'COHERENCIA DE MARCA',      'resultado': 'SI', 'observacion': 'OK'},
+                {'nombre': 'VIGENCIA',   'resultado': 'NO', 'observacion': 'Podría ser más actual'},
+                {'nombre': 'ORIGINALIDAD', 'resultado': 'NO', 'observacion': 'Texto genérico'},
+            ],
+            'resumen': 'Aprobado con mejoras sugeridas',
+            'sugerencias': ['Actualizar datos', 'Personalizar más el texto'],
+            'bloqueo': None,
+        }
+
+        resultado = _enforce_revision_rules(respuesta_modelo)
+
+        self.assertTrue(resultado['aprobado'],
+                        'VIGENCIA/ORIGINALIDAD en NO no deben bloquear la aprobación')
+        self.assertIsNone(resultado['bloqueo'],
+                          'bloqueo debe seguir siendo null cuando solo criterios no-bloqueantes fallan')
+
+    def test_contrato_de_salida_preserva_todos_los_campos(self):
+        """
+        _enforce_revision_rules no debe eliminar ni renombrar ningún campo
+        del contrato de respuesta del nodo revision.
+        """
+        respuesta = {
+            'aprobado': True,
+            'criterios': [{'nombre': 'VERACIDAD', 'resultado': 'SI', 'observacion': 'OK'}],
+            'resumen': 'Resumen',
+            'sugerencias': ['Sugerencia 1'],
+            'bloqueo': None,
+        }
+        resultado = _enforce_revision_rules(respuesta)
+
+        for campo in ('aprobado', 'criterios', 'resumen', 'sugerencias', 'bloqueo'):
+            self.assertIn(campo, resultado,
+                          f'Campo {campo} no debe perderse tras enforce_revision_rules')
+
+    def test_bloqueo_preexistente_no_se_sobreescribe(self):
+        """
+        Si el modelo ya proporcionó un bloqueo descriptivo, no se debe sobreescribir
+        con el mensaje genérico del servicio.
+        """
+        bloqueo_original = 'Dato específico: "rentabilidad del 15%" sin fuente.'
+        respuesta = {
+            'aprobado': True,              # contradictorio
+            'criterios': [
+                {'nombre': 'VERACIDAD', 'resultado': 'NO', 'observacion': 'Sin fuente'},
+            ],
+            'resumen': 'Revisión',
+            'sugerencias': [],
+            'bloqueo': bloqueo_original,   # ya tiene bloqueo descriptivo
+        }
+        resultado = _enforce_revision_rules(respuesta)
+
+        self.assertFalse(resultado['aprobado'])
+        self.assertEqual(resultado['bloqueo'], bloqueo_original,
+                         'El bloqueo descriptivo del modelo no debe sobreescribirse')
 
 
 if __name__ == '__main__':
