@@ -407,7 +407,7 @@ Responde SOLO con el JSON."""
 
     elif node_type == 'variante':
         tipo_variante = node_data.get('tipo_variante', 'tono alternativo')
-        opciones = "tono más directo, tono más educativo, versión más corta, versión más emocional, enfoque diferente, audiencia diferente"
+        opciones = "tono más directo, tono más educativo, versión más corta, versión más emocional, enfoque diferente"
         return f"""{brand_context}
 
 Eres el Editor de QoriCash. Crea una variante alternativa del siguiente contenido.
@@ -417,6 +417,19 @@ CONTENIDO ORIGINAL:
 
 TIPO DE VARIANTE: {tipo_variante}
 (Opciones disponibles: {opciones})
+
+REGLAS DE PRESERVACIÓN — obligatorias, sin excepciones:
+- Conserva TODOS los hechos, cifras, porcentajes, fechas y tipos de cambio del original exactamente como aparecen.
+- Conserva la audiencia objetivo y la plataforma indicada en el original.
+- Conserva el alcance del mensaje: si el original habla de empresas importadoras, la variante también habla de empresas importadoras.
+- Conserva las fuentes citadas (si las hay).
+- NO añadas datos, afirmaciones o beneficios que no estén en el original.
+
+LO QUE SÍ PUEDES CAMBIAR:
+- Tono (más directo, más educativo, más cercano, más formal).
+- Estructura y orden de las ideas.
+- Longitud de los párrafos y oraciones.
+- Apertura y cierre del texto.
 
 Entrega la variante completa lista para usar. No expliques los cambios, solo entrega el contenido final.
 {extra}"""
@@ -489,18 +502,25 @@ CONTENIDO A REVISAR:
 Evalúa con SI/NO y una observación breve cada criterio:
 1. VERACIDAD: ¿Los datos son verificables o se indica que son estimados?
 2. VIGENCIA: ¿La información es actual y relevante para hoy?
-3. COHERENCIA DE MARCA: ¿Usa el tono correcto y evita términos prohibidos?
+3. COHERENCIA DE MARCA: ¿Usa el tono correcto y evita términos prohibidos de BrandConfig?
 4. CLARIDAD: ¿Un lector no especializado entiende el mensaje?
 5. ORIGINALIDAD: ¿No es una paráfrasis literal de otra fuente?
 6. CALIDAD EDITORIAL: ¿Ortografía, gramática y redacción son correctas?
 7. ADAPTACIÓN A RED: ¿El formato respeta las mejores prácticas de la plataforma?
-8. AFIRMACIONES FINANCIERAS: ¿Evita promesas de rendimiento sin datos?
+8. AFIRMACIONES FINANCIERAS: ¿Evita promesas de rendimiento, garantías de tipo de cambio o cifras sin fuente?
 9. UTILIDAD PRÁCTICA: ¿Aporta valor real al lector?
 10. ALINEACIÓN CON QORICASH: ¿Contribuye al objetivo de posicionamiento?
 
+REGLA DE APROBACIÓN — aplicar antes de escribir el JSON:
+- Si VERACIDAD es NO → aprobado DEBE ser false y bloqueo DEBE describir el dato no respaldado.
+- Si AFIRMACIONES FINANCIERAS es NO → aprobado DEBE ser false y bloqueo DEBE describir la afirmación problemática.
+- Si COHERENCIA DE MARCA es NO → aprobado DEBE ser false y bloqueo DEBE describir la infracción.
+- Si los tres criterios anteriores son SI pero otros criterios son NO → aprobado puede ser true con sugerencias de mejora.
+- Cuando aprobado es false, bloqueo NUNCA puede ser null; debe indicar exactamente qué corregir.
+
 Responde con este JSON:
 {{
-  "aprobado": true,
+  "aprobado": false,
   "criterios": [
     {{"nombre": "VERACIDAD", "resultado": "SI", "observacion": "..."}}
   ],
@@ -508,6 +528,8 @@ Responde con este JSON:
   "sugerencias": ["mejora 1", "mejora 2"],
   "bloqueo": null
 }}
+
+Nota: el valor de "aprobado" en el ejemplo es solo un marcador de posición; determínalo aplicando la regla anterior, no copiando el ejemplo.
 
 Responde SOLO con el JSON."""
 
