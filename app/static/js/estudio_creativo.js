@@ -61,7 +61,7 @@ function estudio() {
     paqueteExport: null,
 
     init() {
-      this.$nextTick(() => this.initDF());
+      this.$nextTick(() => { this.initDF(); this._bindUI(); });
       window._estudio = this;
       this.cargarMercadoCtx();
     },
@@ -153,10 +153,8 @@ function estudio() {
           resultado: this.nsel.data.resultado,
           tokens: this.nsel.data.tokens||0,
         };
-        this.tabD = 'result';
-      } else {
-        this.tabD = 'nodo';
       }
+      this.tabD = 'nodo';
       this.paqueteExport = null;
     },
 
@@ -1241,6 +1239,173 @@ function estudio() {
     toggleFS() {
       const el=document.getElementById('canvasArea');
       document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
+    },
+
+    // ── Alpine CSP workaround: vanilla event delegation + DOM updates ─────
+    // Alpine CSP v3.14.8 does not attach @click listeners or evaluate
+    // complex :class expressions. We bridge this with delegation and $watch.
+    _bindUI() {
+      const root = document.getElementById('estudioApp');
+      if (!root) return;
+
+      // Delegated click handler (capture phase so it runs before bubbling stops)
+      root.addEventListener('click', e => {
+        const tab  = e.target.closest('.p-tab[data-tab]');
+        if (tab && !e.target.closest('.p-tab-body')) {
+          this.tabD = tab.dataset.tab;
+          this._updateTabCSS();
+          return;
+        }
+        // pnl-header section toggle (x-show with simple identifier works reactively)
+        const hdr = e.target.closest('.pnl-header');
+        if (hdr && !e.target.closest('.p-tab')) {
+          const body = hdr.nextElementSibling;
+          if (body) {
+            const prop = body.getAttribute('x-show');
+            if (prop && prop in this) { this[prop] = !this[prop]; }
+          }
+          return;
+        }
+        const pi   = e.target.closest('.proy-item[data-pid]');
+        if (pi)  { this.abrirProy(parseInt(pi.dataset.pid)); return; }
+        const rec  = e.target.closest('.ob-rec[data-pid]');
+        if (rec) { this.cargarProyecto(parseInt(rec.dataset.pid)); return; }
+        const pl   = e.target.closest('.plant-item[data-idx]');
+        if (pl)  { this.crearDesdeTemplate(this.plantillas[parseInt(pl.dataset.idx)]); return; }
+        const obt  = e.target.closest('.ob-tpl[data-idx]');
+        if (obt) { this.crearDesdeOnboarding(this.plantillas[parseInt(obt.dataset.idx)].nombre); return; }
+        const chip = e.target.closest('.pilar-chip[data-filtro]');
+        if (chip) { this.filtrarIdeas(chip.dataset.filtro); return; }
+        const sg   = e.target.closest('[data-sg]');
+        if (sg)  { this.chatIn = sg.dataset.sg; return; }
+        // data-action buttons
+        const btn  = e.target.closest('[data-action]');
+        if (btn) {
+          const a = btn.dataset.action;
+          if (a === 'ejecutar')        { this.ejecutarNodo(); return; }
+          if (a === 'generar-paquete') { this.exportarPaquete(); return; }
+          if (a === 'zip')             { this.descargarZIP(); return; }
+          if (a === 'export-json')     { this.exportarJSON(); return; }
+          if (a === 'limpiar-paquete') { this.paqueteExport = null; this._updateExportCSS(); return; }
+          if (a === 'guardar-nodo')    { this.guardarNodo(); return; }
+          if (a === 'dup-nodo')        { this.dupNodo(); return; }
+          if (a === 'del-nodo')        { this.delNodo(); return; }
+        }
+      }, true);
+
+      // Watch state changes → update DOM (bypasses broken :class reactivity)
+      this.$watch('tabD',      () => this._updateTabCSS());
+      this.$watch('proy',      () => this._updateProjectCSS());
+      this.$watch('nsel',      () => this._updateNselCSS());
+      this.$watch('ejecutando',() => this._updateNselCSS());
+      this.$watch('exportando',() => this._updateExportCSS());
+      this.$watch('paqueteExport', () => this._updateExportCSS());
+
+      // Initial DOM state
+      this._updateTabCSS();
+      this._updateProjectCSS();
+    },
+
+    _updateTabCSS() {
+      const t = this.tabD;
+      document.querySelectorAll('.p-tab[data-tab]').forEach(el => {
+        el.classList.toggle('active', el.dataset.tab === t);
+      });
+      document.querySelectorAll('.p-tab-body[data-tab]').forEach(el => {
+        el.classList.toggle('active', el.dataset.tab === t);
+      });
+    },
+
+    _updateProjectCSS() {
+      const p = this.proy;
+      const ob = document.querySelector('.canvas-onboarding');
+      if (ob) ob.classList.toggle('hidden', !!p);
+      document.querySelectorAll('.proy-item[data-pid]').forEach(el => {
+        el.classList.toggle('activo', !!(p && p.id === parseInt(el.dataset.pid)));
+      });
+      // Enable/disable Generar paquete button
+      document.querySelectorAll('[data-action="generar-paquete"]').forEach(el => {
+        el.disabled = !p || this.exportando;
+      });
+    },
+
+    _updateNselCSS() {
+      const nsel = this.nsel;
+      const btn  = document.querySelector('[data-action="ejecutar"]');
+      if (btn) {
+        const show = !!(nsel && this.esEjecutable(nsel.name));
+        btn.style.display = show ? '' : 'none';
+        btn.disabled = this.ejecutando;
+      }
+    },
+
+    _updateExportCSS() {
+      const hasPaq = !!this.paqueteExport;
+      // Toggle generate vs results sections (x-if negation broken in Alpine CSP)
+      document.querySelectorAll('[data-export-state="none"]').forEach(el => {
+        el.style.display = hasPaq ? 'none' : '';
+      });
+      document.querySelectorAll('[data-export-state="has"]').forEach(el => {
+        el.style.display = hasPaq ? '' : 'none';
+      });
+      document.querySelectorAll('[data-action="generar-paquete"]').forEach(el => {
+        el.disabled = !this.proy || this.exportando;
+      });
+    },
+
+    // ── CSP-safe tab / filter / class helpers ────────────────────────────
+    setTab(t) { this.tabD = t; },
+    tabActivo(t) { return this.tabD === t ? 'active' : ''; },
+    proyOculto() { return this.proy ? 'hidden' : ''; },
+    proyActivo(id) { return (this.proy && this.proy.id === id) ? 'activo' : ''; },
+    filtroActivo(f) { return this.filtroIdeas === f ? 'active' : ''; },
+    setVista(r) { this.vistaRed = r; },
+    vistaActivo(r) { return this.vistaRed === r ? 'active' : ''; },
+
+    // ── CSP-safe x-for event wrappers ─────────────────────────────────────
+    abrirProyEl(e) {
+      const el = e.currentTarget.closest('[data-pid]') || e.currentTarget;
+      const id = parseInt(el.dataset.pid);
+      if (id) this.abrirProy(id);
+    },
+    cargarProyectoEl(e) {
+      const el = e.currentTarget.closest('[data-pid]') || e.currentTarget;
+      const id = parseInt(el.dataset.pid);
+      if (id) this.cargarProyecto(id);
+    },
+    usarIdeaEl(e) {
+      const idx = parseInt(e.currentTarget.dataset.idx);
+      if (!isNaN(idx)) this.usarIdea(this.ideas[idx]);
+    },
+    desarrollarIdeaEl(e) {
+      const idx = parseInt(e.currentTarget.dataset.idx);
+      if (!isNaN(idx)) this.desarrollarIdeaConAsistente(this.ideas[idx]);
+    },
+    dstartEl(e) {
+      const tipo = e.currentTarget.dataset.tipo;
+      if (tipo) this.dstart(e, tipo);
+    },
+    addNodoEl(e) {
+      const tipo = (e.currentTarget.closest('[data-tipo]') || e.currentTarget).dataset.tipo;
+      if (tipo) this.addNodo(tipo);
+    },
+    crearDesdeTemplateEl(e) {
+      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
+      if (!isNaN(idx)) this.crearDesdeTemplate(this.plantillas[idx]);
+    },
+    crearDesdeOnboardingEl(e) {
+      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
+      if (!isNaN(idx)) this.crearDesdeOnboarding(this.plantillas[idx].nombre);
+    },
+    setChatInEl(e) {
+      const sg = (e.currentTarget.closest('[data-sg]') || e.currentTarget).dataset.sg;
+      if (sg !== undefined) this.chatIn = sg;
+    },
+    filtrarIdeasEl(e) {
+      const pilar = e.currentTarget.dataset.filtro !== undefined
+        ? e.currentTarget.dataset.filtro
+        : '';
+      this.filtrarIdeas(pilar);
     },
 
     // ── CSP-safe computed helpers ─────────────────────────────────────────
