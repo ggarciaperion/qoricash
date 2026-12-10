@@ -490,7 +490,7 @@ function estudio() {
 
     async cargarProy(id, canvasData, pdata=null) {
       if (!this.df) return;
-      this.df.load();
+      try { this.df.load(); } catch(e) { /* Drawflow DOM layout error al limpiar canvas — se ignora */ }
       this.proy = pdata || this.proyectos.find(p=>p.id===id) || {id,nombre:'Proyecto'};
       this._verLocal = this.proy.version || 1;
       this.contextoVisual = this.proy.contexto_visual || null;
