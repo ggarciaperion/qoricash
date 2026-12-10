@@ -390,8 +390,11 @@ def chat_director_creativo(
                 if m not in messages_prev:
                     messages_prev.append(m)
 
-        # Construir el prompt completo (historial + pregunta nueva)
-        prompt_parts = [system, "\n\n---CONVERSACIÓN---\n"]
+        # Construir el prompt conversacional (solo historial + pregunta nueva).
+        # El system prompt se pasa en el parámetro `system=` de la API, no aquí,
+        # para que Anthropic lo procese en el rol de sistema y siga las instrucciones
+        # de marca y editorial con mayor consistencia.
+        prompt_parts = ["---CONVERSACIÓN---\n"]
         for msg in messages_prev[-12:]:
             role_es = "Usuario" if msg.get('role') == 'user' else "Director Creativo"
             prompt_parts.append(f"\n{role_es}: {msg.get('content', '')}")
@@ -401,7 +404,7 @@ def chat_director_creativo(
 
         text, in_tok, out_tok = ask_with_usage(
             prompt=full_prompt,
-            system='',
+            system=system,
             model=SONNET,
             max_tokens=2000,
         )
