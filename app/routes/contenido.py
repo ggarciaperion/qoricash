@@ -796,9 +796,16 @@ def api_proyecto_autosave(pid):
     p = CreativeProject.query.get_or_404(pid)
     data = request.json or {}
 
-    # Control de versión — evitar overwrites de versiones antiguas
+    # Control de versión OCC — cliente debe enviar la versión que tiene
     client_version = data.get('version')
-    if client_version is not None and client_version < p.version:
+    if client_version is None:
+        return jsonify({
+            'ok': False,
+            'error': 'version_required',
+            'server_version': p.version,
+            'msg': 'Se requiere el campo version para guardar',
+        }), 400
+    if client_version < p.version:
         return jsonify({
             'ok': False,
             'error': 'version_conflict',
@@ -1291,8 +1298,11 @@ def api_proyecto_exportar_zip(pid):
                     nombre_arch = _os.path.basename(abs_path)
                     zf.write(abs_path, f'Multimedia/{nombre_tipo}/{nombre_arch}')
 
-        # ── proyecto.json (snapshot completo) ────────────────────────────
+        # ── proyecto.json (snapshot completo — incluye canvas_data) ─────
         proyecto_dict = p.to_dict()
+        proyecto_dict['canvas_data']     = p.canvas_data or {}
+        proyecto_dict['contexto']        = p.contexto or ''
+        proyecto_dict['resultados_hist'] = p.resultados_hist or {}
         zf.writestr('proyecto.json', json.dumps(proyecto_dict, ensure_ascii=False, indent=2))
 
     buf.seek(0)
