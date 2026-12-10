@@ -827,10 +827,33 @@ def api_proyecto_autosave(pid):
     if 'contexto' in data:
         p.contexto = str(data['contexto'])[:5000]
 
-    p.version  = (p.version or 1) + 1
-    p.updated_at = now_peru()
+    # Escritura atómica: el UPDATE condicional garantiza que sólo una petición
+    # puede avanzar la versión desde el valor que el cliente leyó. En PostgreSQL
+    # el row-level lock del UPDATE serializa peticiones concurrentes; rowcount=0
+    # significa que otra petición ya avanzó la versión → 409. Los tests SQLite
+    # son secuenciales; la garantía bajo concurrencia real proviene de PG.
+    from sqlalchemy import text as _sql_text
+    _now = now_peru()
+    _result = db.session.execute(
+        _sql_text(
+            'UPDATE creative_projects '
+            'SET version = version + 1, updated_at = :now '
+            'WHERE id = :id AND version = :ev'
+        ),
+        {'id': pid, 'ev': client_version, 'now': _now},
+    )
+    if _result.rowcount == 0:
+        db.session.rollback()
+        p_fresh = CreativeProject.query.get(pid)
+        return jsonify({
+            'ok': False,
+            'error': 'version_conflict',
+            'server_version': p_fresh.version if p_fresh else 0,
+            'msg': 'Conflicto de versión — el servidor tiene cambios más recientes',
+        }), 409
 
     db.session.commit()
+    db.session.refresh(p)
     return jsonify({'ok': True, 'version': p.version, 'updated_at': p.updated_at.isoformat()})
 
 

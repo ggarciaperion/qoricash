@@ -234,6 +234,76 @@ class TestOCC(unittest.TestCase):
         print(f"        HTTP 409")
         print(f"        {json.dumps(body_b, ensure_ascii=False, indent=8)}")
 
+    # ── T1d: dos sesiones independientes, misma versión → [200, 409] ─────────
+    def test_T1d_race_sesiones_independientes(self):
+        """
+        Dos pestañas del mismo navegador hacen PATCH simultáneo con la misma
+        versión inicial (escenario real: usuario edita en dos pestañas).
+
+        El UPDATE condicional (WHERE version = :ev) garantiza que sólo una
+        petición puede avanzar la versión:
+          - En SQLite (tests secuenciales): la segunda petición llega después
+            de que la primera confirmó; rowcount=0 → 409.
+          - En PostgreSQL (producción concurrente): el row-level lock del UPDATE
+            serializa ambas peticiones aunque lleguen al mismo tiempo; la que
+            corre primero avanza la versión, la otra obtiene rowcount=0 → 409.
+
+        Distinción de evidencia:
+          SQLite prueba el camino lógico (rowcount=0 → 409).
+          PostgreSQL garantiza el orden bajo concurrencia real.
+        """
+        # Leer el token que setUp estableció; crear un segundo cliente con el
+        # mismo token (simula otra pestaña del mismo navegador, misma sesión).
+        fresh = User.query.filter_by(id=self.user.id).first()
+        current_token = fresh.session_token
+
+        client_b = self.app.test_client()
+        with client_b.session_transaction() as sess:
+            sess['_user_id']       = str(self.user.id)
+            sess['_fresh']         = True
+            sess['_session_token'] = current_token
+
+        payload_a = json.dumps({
+            'version':     self.initial_version,
+            'canvas_data': {'drawflow': {'Home': {'data': {'origen': 'pestaña_A'}}}},
+        })
+        payload_b = json.dumps({
+            'version':     self.initial_version,
+            'canvas_data': {'drawflow': {'Home': {'data': {'origen': 'pestaña_B'}}}},
+        })
+
+        # Pestaña A guarda primero
+        resp_a = self.client.patch(
+            f'/contenido/api/proyectos/{self.pid}',
+            data=payload_a, content_type='application/json',
+        )
+        # Pestaña B intenta con la misma versión (ahora desactualizada)
+        resp_b = client_b.patch(
+            f'/contenido/api/proyectos/{self.pid}',
+            data=payload_b, content_type='application/json',
+        )
+
+        self.assertEqual(resp_a.status_code, 200,
+                         f'Pestaña A debería ganar: {resp_a.data}')
+        self.assertEqual(resp_b.status_code, 409,
+                         f'Pestaña B debería perder: {resp_b.data}')
+
+        body_b = resp_b.get_json()
+        self.assertEqual(body_b['error'], 'version_conflict')
+        self.assertEqual(body_b['server_version'], self.initial_version + 1,
+                         'server_version debe reflejar la versión post-commit de A')
+
+        # Canvas de A debe persistir; B fue rechazado antes de confirmar
+        _db.session.expire_all()
+        p = _db.session.get(CreativeProject, self.pid)
+        saved = (p.canvas_data or {}).get('drawflow', {}).get(
+            'Home', {}).get('data', {}).get('origen')
+        self.assertEqual(saved, 'pestaña_A',
+                         'El canvas de B no debe haberse guardado')
+
+        print(f'\n[T1d] PASS — pestaña_A ganó (200), pestaña_B perdió (409)')
+        print(f'       body_b={json.dumps(body_b, ensure_ascii=False)}')
+
     # ── T1c: sin version → 400 ────────────────────────────────────────────────
     def test_T1c_sin_version_rechazado(self):
         """PATCH sin campo version debe devolver 400 (OCC obligatorio)."""
