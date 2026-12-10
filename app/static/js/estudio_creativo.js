@@ -243,10 +243,12 @@ function estudio() {
     // ── ejecutar nodo ─────────────────────────────────────────────────────
     async ejecutarNodo() {
       if (!this.nsel||!this.proy) return;
-      const nodo = this.nsel;
-      const tipo = nodo.name;
-      const nk   = String(nodo.id);
-      const ctx  = this.recopilarCtx(nodo.id);
+      const nodo   = this.nsel;
+      const tipo   = nodo.name;
+      const nk     = String(nodo.id);
+      const ctx    = this.recopilarCtx(nodo.id);
+      const proyId = this.proy.id; // capturar antes del await — guard de respuesta tardía
+      const nodoId = nodo.id;
 
       this.ejecutando = true;
       this.tabD = 'result';
@@ -254,7 +256,7 @@ function estudio() {
       this.updDato('status_text','Ejecutando...');
 
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/nodo/${nk}/ejecutar`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/nodo/${nk}/ejecutar`, {
           method:'POST',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({
@@ -265,6 +267,8 @@ function estudio() {
           }),
         });
         const d = await r.json();
+        // Respuesta tardía — el usuario cambió de proyecto o de nodo seleccionado
+        if (this.proy?.id !== proyId || this.nsel?.id !== nodoId) return;
         if (d.ok) {
           const res = d.resultado;
           const resStr = typeof res==='object' ? JSON.stringify(res) : String(res||'');
@@ -298,12 +302,13 @@ function estudio() {
           }
         }
       } catch(e) {
+        if (this.proy?.id !== proyId || this.nsel?.id !== nodoId) return;
         this.updDato('status','error');
         this.updDato('status_text','Error de red');
         this.toast('Error de conexión — verifica tu conexión a internet','error');
       } finally {
         this.ejecutando = false;
-        this.schedSave();
+        if (this.proy?.id === proyId) this.schedSave();
       }
     },
 
@@ -596,10 +601,11 @@ function estudio() {
     },
     async guardar() {
       if (!this.proy||!this.df) return;
+      const proyId = this.proy.id; // capturar antes del await — guard de respuesta tardía
       this.ssClass='saving'; this.ssLabel='⟳ Guardando...';
       const canvas = this.df.export();
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({
@@ -610,15 +616,20 @@ function estudio() {
           }),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return; // respuesta tardía — el usuario cambió de proyecto
         if (d.ok) {
           this._verLocal = d.version;
           this.proy.version = d.version;
           this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
         } else if (d.error==='version_conflict') {
-          this.ssClass='error'; this.ssLabel='⚠ Conflicto';
-          this.toast('Conflicto de versión — recarga la página','error');
+          // Aceptar version del servidor como nueva base y reintentar — no perder ediciones locales
+          this._verLocal = d.server_version;
+          this.proy.version = d.server_version;
+          this.ssClass='unsaved'; this.ssLabel='● Sin guardar';
+          this.schedSave();
         }
       } catch(e) {
+        if (this.proy?.id !== proyId) return;
         this.ssClass='error'; this.ssLabel='✗ Error';
         setTimeout(()=>this.schedSave(), 10000);
       }
@@ -983,26 +994,30 @@ function estudio() {
 
     async sincronizarContinuidadVisual(storyboardData) {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/contexto-visual`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/contexto-visual`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({storyboard_data: storyboardData}),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return;
         if (d.ok) { this.contextoVisual = d.contexto_visual; }
       } catch(e) {}
     },
 
     async guardarContextoVisual(ctx) {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/contexto-visual`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/contexto-visual`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({contexto_visual: ctx}),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return;
         if (d.ok) {
           this.contextoVisual = d.contexto_visual;
           this.toast('Continuidad visual guardada','success');
@@ -1058,13 +1073,15 @@ function estudio() {
     // ── exportar paquete final ────────────────────────────────────────────
     async exportarPaquete() {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       this.exportando = true;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/exportar`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/exportar`, {
           method:'POST',
           headers:{'X-CSRFToken':CSRF},
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) { this.exportando = false; return; }
         if (d.ok) {
           this.paqueteExport = d.paquete;
           this.tabD = 'export';
