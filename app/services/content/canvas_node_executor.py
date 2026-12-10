@@ -621,40 +621,79 @@ def _enforce_revision_rules(resultado: Any) -> Any:
     Validación en código de las reglas de aprobación del nodo `revision`.
     Se aplica DESPUÉS de parsear la respuesta del modelo.
 
-    Si resultado no es un dict con la forma esperada, lo devuelve sin cambios.
+    Solo actúa cuando el modelo declara aprobado:true. Si aprobado ya es False,
+    la respuesta se devuelve sin modificar.
 
-    Regla: si cualquier criterio bloqueante tiene resultado "NO",
-    - aprobado se fuerza a False
-    - bloqueo se rellena con los nombres de los criterios fallidos (si era null)
+    Reglas (en orden de evaluación):
+    1. Si resultado no es un dict → devolver sin cambios.
+    2. Si aprobado no es True → devolver sin cambios.
+    3. Si criterios no es una lista no vacía → forzar aprobado:False, bloqueo con motivo.
+    4. Si falta cualquier criterio crítico en la lista → forzar aprobado:False, bloqueo con motivo.
+    5. Si algún criterio crítico tiene resultado no interpretable (no "SI"/"NO")
+       → forzar aprobado:False, bloqueo con motivo.
+    6. Si algún criterio crítico tiene resultado "NO" → forzar aprobado:False, bloqueo con motivo.
+    7. Si los tres criterios críticos están presentes y en "SI" → aprobado:True sin cambios.
 
+    En todos los rechazos: si el modelo ya proporcionó un bloqueo descriptivo, se respeta.
     Contrato de salida sin cambios: {aprobado, criterios, resumen, sugerencias, bloqueo}
     """
     if not isinstance(resultado, dict):
         return resultado
 
+    # Solo intervenir cuando el modelo declara aprobación
+    if not resultado.get('aprobado', False):
+        return resultado
+
+    def _rechazar(motivo: str) -> dict:
+        copia = dict(resultado)
+        copia['aprobado'] = False
+        if not copia.get('bloqueo'):
+            copia['bloqueo'] = motivo
+        return copia
+
     criterios = resultado.get('criterios')
-    if not isinstance(criterios, list):
-        return resultado
 
-    fallidos = [
-        c['nombre']
-        for c in criterios
-        if isinstance(c, dict)
-        and c.get('nombre', '').upper() in _CRITERIOS_BLOQUEANTES
-        and str(c.get('resultado', '')).upper() == 'NO'
-    ]
+    # Regla 3: criterios ausentes o vacíos
+    if not isinstance(criterios, list) or len(criterios) == 0:
+        return _rechazar(
+            'Revisión incompleta: falta la evaluación de criterios. Repetir la revisión.'
+        )
 
-    if not fallidos:
-        return resultado
+    # Construir mapa nombre_crítico → resultado interpretado ('SI'|'NO'|None)
+    evaluados: dict = {}
+    for c in criterios:
+        if not isinstance(c, dict):
+            continue
+        nombre = str(c.get('nombre', '')).upper().strip()
+        if nombre in _CRITERIOS_BLOQUEANTES:
+            val = str(c.get('resultado', '')).upper().strip()
+            evaluados[nombre] = val if val in ('SI', 'NO') else None
 
-    # Hay al menos un criterio bloqueante en "NO" — forzar rechazo
-    resultado = dict(resultado)  # copia superficial para no mutar el original
-    resultado['aprobado'] = False
-    if not resultado.get('bloqueo'):
-        resultado['bloqueo'] = (
-            f'Criterio(s) bloqueante(s) no superado(s): {", ".join(fallidos)}. '
+    # Regla 4: algún criterio crítico ausente
+    faltantes = [n for n in _CRITERIOS_BLOQUEANTES if n not in evaluados]
+    if faltantes:
+        return _rechazar(
+            f'Revisión incompleta: criterio(s) crítico(s) sin evaluar: '
+            f'{", ".join(sorted(faltantes))}. Repetir la revisión.'
+        )
+
+    # Regla 5: algún criterio crítico con resultado no interpretable
+    no_interpretables = [n for n, v in evaluados.items() if v is None]
+    if no_interpretables:
+        return _rechazar(
+            f'Revisión incompleta: resultado no interpretable en criterio(s): '
+            f'{", ".join(sorted(no_interpretables))}. Repetir la revisión.'
+        )
+
+    # Regla 6: algún criterio crítico en "NO"
+    fallidos = [n for n, v in evaluados.items() if v == 'NO']
+    if fallidos:
+        return _rechazar(
+            f'Criterio(s) bloqueante(s) no superado(s): {", ".join(sorted(fallidos))}. '
             'Corregir antes de publicar.'
         )
+
+    # Regla 7: los tres criterios críticos están en "SI" → aprobación válida
     return resultado
 
 
