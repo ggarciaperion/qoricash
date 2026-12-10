@@ -45,9 +45,10 @@ def configure_security_headers(app):
 
         # ── Content Security Policy ──────────────────────────────────────────
         # Ajustado para permitir CDNs usados en templates (Bootstrap, FontAwesome, etc.)
+        # 'unsafe-eval' requerido por Alpine.js v3 (usa new Function() para evaluar x-data)
         csp = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
             "    https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
             "    https://code.jquery.com https://cdn.socket.io "
             "    https://cdn.datatables.net; "
