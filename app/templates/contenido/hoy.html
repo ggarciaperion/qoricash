@@ -278,7 +278,7 @@
                 <div class="nodo-ed-ty" x-text="label(nsel.name)"></div>
               </div>
             </div>
-            <div x-html="renderForm(nsel)"></div>
+            <div x-html="nodoFormHtml"></div>
             <div>
               <label class="lbl">Instrucción adicional</label>
               <textarea class="inp" x-model="instrExtra" rows="2"
@@ -378,7 +378,7 @@
                 <button class="btn-sm2" @click="copiar()"><i class="bi bi-clipboard"></i> Copiar</button>
               </div>
             </div>
-            <div x-html="renderResultadoHtml(ultimo.resultado, ultimo.tipo)"></div>
+            <div x-html="resultadoHtml"></div>
           </div>
         </template>
       </div>
@@ -391,7 +391,7 @@
           <button class="vista-btn" :class="vistaRed==='facebook'?'active':''"  @click="vistaRed='facebook'">📘 Facebook</button>
           <button class="vista-btn" :class="vistaRed==='linkedin'?'active':''"  @click="vistaRed='linkedin'">💼 LinkedIn</button>
         </div>
-        <div x-html="renderVistaPrevia()"></div>
+        <div x-html="vistaHtml"></div>
       </div>
 
       <!-- Tab Exportar — Fase 1C: paquete final -->
@@ -416,7 +416,7 @@
               <i class="bi bi-arrow-repeat"></i> Regenerar
             </button>
           </div>
-          <div x-html="renderPaquete()"></div>
+          <div x-html="paqueteHtml"></div>
         </div>
 
         <!-- Continuidad visual -->

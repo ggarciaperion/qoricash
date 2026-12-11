@@ -59,6 +59,11 @@ function estudio() {
     // Fase 1C: exportacion
     exportando: false,
     paqueteExport: null,
+    // x-html rendered strings — updated via $watch (Alpine CSP can't eval function calls with args)
+    nodoFormHtml: '',
+    resultadoHtml: '',
+    vistaHtml: '',
+    paqueteHtml: '',
 
     init() {
       this.$nextTick(() => { this.initDF(); this._bindUI(); });
@@ -510,6 +515,7 @@ function estudio() {
         this.df.import(vacio);
       }
       this.nsel=null; this.ultimo=null; this.chatMsgs=[];
+      this.ejecutando=false;             // descarta ejecución en vuelo al cambiar de proyecto
       this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
       this._conflicto=false; this._conflictoVerServidor=null;
     },
@@ -1300,6 +1306,14 @@ function estudio() {
       this.$watch('ejecutando',() => this._updateNselCSS());
       this.$watch('exportando',() => this._updateExportCSS());
       this.$watch('paqueteExport', () => this._updateExportCSS());
+      // x-html computed strings (Alpine CSP cannot eval function calls with args in directives)
+      this.$watch('nsel',  () => { this.nodoFormHtml = this.renderForm(this.nsel); });
+      this.$watch('ultimo', () => {
+        this.resultadoHtml = this.renderResultadoHtml(this.ultimo?.resultado, this.ultimo?.tipo);
+        this.vistaHtml = this.renderVistaPrevia();
+      });
+      this.$watch('vistaRed', () => { this.vistaHtml = this.renderVistaPrevia(); });
+      this.$watch('paqueteExport', () => { this.paqueteHtml = this.renderPaquete(); });
 
       // Initial DOM state
       this._updateTabCSS();
