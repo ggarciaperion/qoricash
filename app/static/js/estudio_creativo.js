@@ -78,16 +78,29 @@ function estudio() {
     noVisual: true,      // !contextoVisual || !Object.keys(contextoVisual).length
     hasVisual: false,    // contextoVisual && Object.keys(contextoVisual).length
     hasColores: false,   // contextoVisual.colores_recurrentes?.length
+    _dfError: '',        // set when Drawflow init fails; shown on canvas actions
+    nselLbl: '',         // precomputed nselLabel() — Alpine CSP warns on method calls with args
 
     init() {
-      this.$nextTick(() => { this.initDF(); this._bindUI(); });
       window._estudio = this;
       this.cargarMercadoCtx();
+      this.$nextTick(() => {
+        // initDF() MUST NOT block _bindUI() — wrap so any Drawflow failure is
+        // isolated to canvas-only features while all other controls keep working.
+        try { this.initDF(); } catch(e) {
+          this._dfError = 'Canvas no disponible (' + e.message + ')';
+          console.error('[estudio] initDF error:', e);
+        }
+        this._bindUI();  // always runs, independent of canvas
+      });
     },
 
     initDF() {
       const el = document.getElementById('drawflow');
       if (!el) return;
+      if (typeof Drawflow === 'undefined') {
+        throw new Error('Drawflow no cargado — verifica drawflow.min.js');
+      }
       this.df = new Drawflow(el);
       this.df.reroute = true;
       this.df.start();
@@ -1452,7 +1465,7 @@ function estudio() {
       // Watch state changes → update DOM (bypasses broken :class reactivity)
       this.$watch('tabD',      () => this._updateTabCSS());
       this.$watch('proy',      () => { this._updateProjectCSS(); this.noProy = !this.proy; });
-      this.$watch('nsel',      () => { this.nselEmpty = !this.nsel; this._updateNselCSS(); });
+      this.$watch('nsel',      () => { this.nselEmpty = !this.nsel; this.nselLbl = this.nselLabel(); this._updateNselCSS(); });
       this.$watch('ejecutando',() => this._updateNselCSS());
       this.$watch('modificado',() => this._updateModificadoCSS());
       this.$watch('exportando',() => this._updateExportCSS());

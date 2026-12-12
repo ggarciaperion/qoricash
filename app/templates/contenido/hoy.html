@@ -4,7 +4,7 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='libs/drawflow/drawflow.min.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/estudio_creativo.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/estudio_creativo.css') }}?v={{ estudio_v }}">
 {% endblock %}
 
 {% block content %}
@@ -194,7 +194,8 @@
           <div class="ob-section-title">Plantillas editoriales</div>
           <div class="ob-templates">
             <template x-for="pl in plantillas" :key="pl.nombre">
-              <button class="ob-tpl" @click="crearDesdeOnboardingEl($event)">
+              <!-- @click="crearDesdeOnboardingEl($event)" breaks Alpine CSP ($event as arg) — _bindUI handles .ob-tpl -->
+              <button class="ob-tpl">
                 <i class="bi bi-layout-text-sidebar-reverse"></i>
                 <span x-text="pl.titulo"></span>
               </button>
@@ -287,7 +288,8 @@
         <div style="font-size:11px;color:#818cf8;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
           <span>🎨 Director Creativo</span>
           <span x-show="nsel" style="color:#4a5568;">·</span>
-          <span x-show="nsel" style="color:#6366f1;" x-text="nselLabel()"></span>
+          <!-- nselLabel() warns in Alpine CSP — use precomputed nselLbl prop -->
+          <span x-show="nsel" style="color:#6366f1;" x-text="nselLbl"></span>
           <span x-show="noProy" style="color:#374151;font-size:9px;">— sin proyecto activo</span>
         </div>
         <div class="chat-msgs" id="chatMsgs">
@@ -600,6 +602,6 @@ const NMAP = {};
 NODOS.forEach(n => NMAP[n.tipo] = n);
 
 </script>
-<script src="{{ url_for('static', filename='js/estudio_creativo.js') }}"></script>
+<script src="{{ url_for('static', filename='js/estudio_creativo.js') }}?v={{ estudio_v }}"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.14.8/dist/cdn.min.js"></script>
 {% endblock %}

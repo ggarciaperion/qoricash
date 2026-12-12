@@ -698,6 +698,15 @@ def hoy():
 
     brand_config = BrandConfig.get_current()
 
+    # Asset versioning — derived from JS file mtime so browsers always fetch
+    # the latest estudio_creativo.js after a deploy (prevents template/JS mismatch).
+    import os as _os
+    try:
+        _js = _os.path.join(current_app.static_folder, 'js', 'estudio_creativo.js')
+        estudio_v = format(int(_os.stat(_js).st_mtime), 'x')
+    except Exception:
+        estudio_v = '1'
+
     from datetime import date
     return render_template(
         'contenido/hoy.html',
@@ -708,6 +717,7 @@ def hoy():
         plantillas   = _get_plantillas_meta(),
         hoy_str      = date.today().strftime('%d de %B de %Y'),
         active_tab   = 'estudio',
+        estudio_v    = estudio_v,
     )
 
 
