@@ -64,6 +64,20 @@ function estudio() {
     resultadoHtml: '',
     vistaHtml: '',
     paqueteHtml: '',
+    // Computed boolean props — Alpine CSP cannot evaluate negations/compounds in directives
+    nselEmpty: true,     // !nsel
+    noProy: true,        // !proy
+    noIdeas: false,      // !cargandoIdeas && ideas.length===0
+    noProyectos: false,  // proyectos.length===0
+    hasProyectos: _PROYECTOS.length > 0,
+    proyectosRecientes: _PROYECTOS.slice(0, 6),
+    ideasHtml: '',       // rendered by _renderIdeasHtml()
+    proyectosHtml: '',   // rendered by _renderProyectosHtml()
+    noMsgs: true,        // chatMsgs.length===0
+    noUltimo: true,      // !ultimo
+    noVisual: true,      // !contextoVisual || !Object.keys(contextoVisual).length
+    hasVisual: false,    // contextoVisual && Object.keys(contextoVisual).length
+    hasColores: false,   // contextoVisual.colores_recurrentes?.length
 
     init() {
       this.$nextTick(() => { this.initDF(); this._bindUI(); });
@@ -349,7 +363,7 @@ function estudio() {
       const msg = this.chatIn.trim();
       if (!msg || this.chatSending) return;
 
-      this.chatMsgs.push({role:'user', content:msg});
+      this.chatMsgs.push({role:'user', content:msg, html: this.esc(msg)});
       this.chatIn = '';
       this.chatSending = true;
       this.propuestaNodos = null;
@@ -378,15 +392,18 @@ function estudio() {
         });
         const d = await r.json();
         if (d.ok) {
-          this.chatMsgs.push({role:'assistant', content: d.respuesta});
+          const html = this.nl2br(this.esc(d.respuesta));
+          this.chatMsgs.push({role:'assistant', content: d.respuesta, html});
           if (d.tipo === 'canvas_estructura' && d.payload?.nodos?.length) {
             this.propuestaNodos = d.payload;
           }
         } else {
-          this.chatMsgs.push({role:'assistant', content:'⚠️ '+(d.error||'Error desconocido')});
+          const errMsg = '⚠️ '+(d.error||'Error desconocido');
+          this.chatMsgs.push({role:'assistant', content:errMsg, html:this.esc(errMsg)});
         }
       } catch(e) {
-        this.chatMsgs.push({role:'assistant', content:'⚠️ Error de conexión. Intenta nuevamente.'});
+        const connErr = '⚠️ Error de conexión. Intenta nuevamente.';
+        this.chatMsgs.push({role:'assistant', content:connErr, html:this.esc(connErr)});
       } finally {
         this.chatSending = false;
         this.$nextTick(()=>{
@@ -576,14 +593,70 @@ function estudio() {
         const qs = params.toString() ? '?'+params.toString() : '';
         const r = await fetch('/contenido/api/ideas-hoy'+qs);
         const d = await r.json();
-        if (d.ok) this.ideas = d.ideas;
+        if (d.ok) this.ideas = this._processIdeas(d.ideas);
       } catch(e) {}
       this.cargandoIdeas = false;
     },
 
     async filtrarIdeas(pilar) {
       this.filtroIdeas = pilar;
+      this._updateChipsCSS();
       await this.recargarIdeas();
+    },
+
+    _updateChipsCSS() {
+      const f = this.filtroIdeas;
+      document.querySelectorAll('.pilar-chip[data-filtro]').forEach(el => {
+        el.classList.toggle('active', el.dataset.filtro === f);
+      });
+    },
+
+    _processIdeas(ideas) {
+      return (ideas || []).map(idea => ({
+        ...idea,
+        pilar_cls:   'pilar-' + (idea.pilar || ''),
+        pilar_label: idea.pilar_label || idea.pilar || '',
+      }));
+    },
+
+    _escHtml(str) {
+      return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    },
+
+    _renderIdeasHtml() {
+      return (this.ideas || []).map((idea, idx) => {
+        const cls    = 'pilar-' + (idea.pilar || '');
+        const label  = this._escHtml(idea.pilar_label || idea.pilar || '');
+        const titulo = this._escHtml(idea.titulo || '');
+        const desc   = this._escHtml(idea.descripcion || '');
+        const angulo = idea.angulo_sugerido
+          ? `<div style="font-size:9px;color:#38bdf8;margin-top:2px;">${this._escHtml(idea.angulo_sugerido)}</div>`
+          : '';
+        return `<div class="idea-card">
+  <div class="idea-pilar ${cls}">${label}</div>
+  <div class="idea-titulo">${titulo}</div>
+  <div class="idea-desc">${desc}</div>
+  ${angulo}
+  <div class="idea-acciones">
+    <button data-action="usar-idea" data-idx="${idx}">↗ Crear proyecto</button>
+    <button data-action="desarrollar-idea" data-idx="${idx}">💬 Explorar</button>
+  </div>
+</div>`;
+      }).join('');
+    },
+
+    _renderProyectosHtml() {
+      return (this.proyectos || []).map(p => {
+        const activo = (this.proy && this.proy.id === p.id) ? ' activo' : '';
+        const dot    = 'dot-' + (p.pilar || 'resultado_final');
+        const fecha  = this._escHtml((p.updated_at || '').split(' ')[0]);
+        const nombre = this._escHtml(p.nombre || '');
+        return `<div class="proy-item${activo}" data-pid="${p.id}">
+  <div class="nodo-dot ${dot}"></div>
+  <span class="proy-nombre">${nombre}</span>
+  <span style="font-size:9px;color:#374151;">${fecha}</span>
+</div>`;
+      }).join('');
     },
 
     async buscarTema() {
@@ -1248,8 +1321,11 @@ function estudio() {
     },
 
     // ── Alpine CSP workaround: vanilla event delegation + DOM updates ─────
-    // Alpine CSP v3.14.8 does not attach @click listeners or evaluate
-    // complex :class expressions. We bridge this with delegation and $watch.
+    // Alpine CSP v3.14.8 cannot evaluate ternaries, negations, compound &&/||,
+    // assignments, or function calls with loop variables in directives.
+    // A pageerror from any broken directive aborts the entire component init,
+    // silencing even valid @click="simpleMethod()" bindings.
+    // Fix: replace all broken directives with data-action + vanilla delegation.
     _bindUI() {
       const root = document.getElementById('estudioApp');
       if (!root) return;
@@ -1263,12 +1339,25 @@ function estudio() {
           return;
         }
         // pnl-header section toggle (x-show with simple identifier works reactively)
+        // Skip if clicking a [data-action] child (e.g. recargar-ideas button inside header)
         const hdr = e.target.closest('.pnl-header');
-        if (hdr && !e.target.closest('.p-tab')) {
+        if (hdr && !e.target.closest('.p-tab') && !e.target.closest('[data-action]')) {
           const body = hdr.nextElementSibling;
           if (body) {
             const prop = body.getAttribute('x-show');
-            if (prop && prop in this) { this[prop] = !this[prop]; }
+            if (prop && prop in this) {
+              this[prop] = !this[prop];
+              // Update chevron icon (ternary :class broken in Alpine CSP)
+              const chevron = hdr.querySelector('.pnl-chevron');
+              if (chevron) {
+                if (chevron.dataset.open) {
+                  chevron.textContent = this[prop] ? chevron.dataset.open : chevron.dataset.closed;
+                } else {
+                  chevron.classList.toggle('bi-chevron-up', this[prop]);
+                  chevron.classList.toggle('bi-chevron-down', !this[prop]);
+                }
+              }
+            }
           }
           return;
         }
@@ -1276,10 +1365,21 @@ function estudio() {
         if (pi)  { this.abrirProy(parseInt(pi.dataset.pid)); return; }
         const rec  = e.target.closest('.ob-rec[data-pid]');
         if (rec) { this.cargarProyecto(parseInt(rec.dataset.pid)); return; }
-        const pl   = e.target.closest('.plant-item[data-idx]');
-        if (pl)  { this.crearDesdeTemplate(this.plantillas[parseInt(pl.dataset.idx)]); return; }
-        const obt  = e.target.closest('.ob-tpl[data-idx]');
-        if (obt) { this.crearDesdeOnboarding(this.plantillas[parseInt(obt.dataset.idx)].nombre); return; }
+        // :data-idx="$index" breaks Alpine CSP ($index is not CSP-safe) — use DOM position fallback
+        const pl   = e.target.closest('.plant-item');
+        if (pl) {
+          let idx = parseInt(pl.dataset.idx);
+          if (isNaN(idx)) idx = [...document.querySelectorAll('.plant-item')].indexOf(pl);
+          if (idx >= 0 && idx < this.plantillas.length) this.crearDesdeTemplate(this.plantillas[idx]);
+          return;
+        }
+        const obt  = e.target.closest('.ob-tpl');
+        if (obt) {
+          let idx = parseInt(obt.dataset.idx);
+          if (isNaN(idx)) idx = [...document.querySelectorAll('.ob-tpl')].indexOf(obt);
+          if (idx >= 0 && idx < this.plantillas.length) this.crearDesdeOnboarding(this.plantillas[idx].nombre);
+          return;
+        }
         const chip = e.target.closest('.pilar-chip[data-filtro]');
         if (chip) { this.filtrarIdeas(chip.dataset.filtro); return; }
         const sg   = e.target.closest('[data-sg]');
@@ -1288,24 +1388,92 @@ function estudio() {
         const btn  = e.target.closest('[data-action]');
         if (btn) {
           const a = btn.dataset.action;
+          // layout panel toggles
+          if (a === 'toggle-pizq')   { this.pizqV = !this.pizqV; this._updatePanelCSS(); return; }
+          if (a === 'toggle-pder')   { this.pderV = !this.pderV; this._updatePanelCSS(); return; }
+          // onboarding & project creation
+          if (a === 'nuevo')         { this.abrirModal(); return; }
+          if (a === 'rapido')        { this.abrirModoRapido(); return; }
+          if (a === 'director')      { this.abrirDirectorCreativo(); return; }
+          if (a === 'dup')           { this.duplicar(); return; }
+          if (a === 'guardar')       { this.guardar(); return; }
+          if (a === 'forzar-guardado')   { this.forzarGuardado(); return; }
+          if (a === 'recargar-servidor') { this.recargarDesdeServidor(); return; }
+          // canvas toolbar
+          if (a === 'zoom-in')  { this.df && this.df.zoom_in(); return; }
+          if (a === 'zoom-out') { this.df && this.df.zoom_out(); return; }
+          if (a === 'zoom-fit') { this.df && this.df.zoom_refresh(); return; }
+          if (a === 'fullscreen') { this.toggleFS(); return; }
+          // nodo panel
           if (a === 'ejecutar')        { this.ejecutarNodo(); return; }
+          if (a === 'guardar-nodo')    { this.guardarNodo(); return; }
+          if (a === 'dup-nodo')        { this.dupNodo(); return; }
+          if (a === 'del-nodo')        { this.delNodo(); return; }
+          // director creativo / chat
+          if (a === 'enviar-chat')    { this.enviarChat(); return; }
+          if (a === 'aplicar-canvas') { if (this.propuestaNodos) this.aplicarEstructuraCanvas(this.propuestaNodos); return; }
+          if (a === 'descartar-propuesta') { this.propuestaNodos = null; return; }
+          // resultado
+          if (a === 'usar-resultado') { this.usarResultadoEnChat(); return; }
+          if (a === 'copiar')         { this.copiar(); return; }
+          // vista
+          if (a === 'set-vista') { this.vistaRed = btn.dataset.vista || 'instagram'; this._updateVistaCSS(); return; }
+          // exportar
           if (a === 'generar-paquete') { this.exportarPaquete(); return; }
           if (a === 'zip')             { this.descargarZIP(); return; }
           if (a === 'export-json')     { this.exportarJSON(); return; }
           if (a === 'limpiar-paquete') { this.paqueteExport = null; this._updateExportCSS(); return; }
-          if (a === 'guardar-nodo')    { this.guardarNodo(); return; }
-          if (a === 'dup-nodo')        { this.dupNodo(); return; }
-          if (a === 'del-nodo')        { this.delNodo(); return; }
+          // continuidad visual
+          if (a === 'limpiar-visual')  { this.guardarContextoVisual({}); return; }
+          // ideas
+          if (a === 'buscar-tema')     { this.buscarTema(); return; }
+          if (a === 'recargar-ideas')  { this.recargarIdeas(); return; }
+          if (a === 'usar-idea') {
+            const idx = parseInt(btn.dataset.idx);
+            if (!isNaN(idx) && idx < this.ideas.length) this.usarIdea(this.ideas[idx]);
+            return;
+          }
+          if (a === 'desarrollar-idea') {
+            const idx = parseInt(btn.dataset.idx);
+            if (!isNaN(idx) && idx < this.ideas.length) this.desarrollarIdeaConAsistente(this.ideas[idx]);
+            return;
+          }
         }
       }, true);
 
+      // Keydown for chat textarea (complex handler breaks Alpine CSP)
+      const chatInput = document.getElementById('chatInput');
+      if (chatInput) {
+        chatInput.addEventListener('keydown', e => {
+          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.enviarChat(); }
+        });
+      }
+
       // Watch state changes → update DOM (bypasses broken :class reactivity)
       this.$watch('tabD',      () => this._updateTabCSS());
-      this.$watch('proy',      () => this._updateProjectCSS());
-      this.$watch('nsel',      () => this._updateNselCSS());
+      this.$watch('proy',      () => { this._updateProjectCSS(); this.noProy = !this.proy; });
+      this.$watch('nsel',      () => { this.nselEmpty = !this.nsel; this._updateNselCSS(); });
       this.$watch('ejecutando',() => this._updateNselCSS());
+      this.$watch('modificado',() => this._updateModificadoCSS());
       this.$watch('exportando',() => this._updateExportCSS());
       this.$watch('paqueteExport', () => this._updateExportCSS());
+      this.$watch('mercadoCtx',    () => this._updateMktCSS());
+      this.$watch('ideas',  () => {
+        this.noIdeas = !this.cargandoIdeas && this.ideas.length === 0;
+        this.ideasHtml = this._renderIdeasHtml();
+      });
+      this.$watch('cargandoIdeas', () => { this.noIdeas = !this.cargandoIdeas && this.ideas.length === 0; });
+      this.$watch('proyectos', () => {
+        this.noProyectos        = this.proyectos.length === 0;
+        this.hasProyectos       = this.proyectos.length > 0;
+        this.proyectosRecientes = this.proyectos.slice(0, 6);
+        this.proyectosHtml      = this._renderProyectosHtml();
+      });
+      this.$watch('chatMsgs',  () => { this.noMsgs = this.chatMsgs.length === 0; this._updateChatCSS(); });
+      this.$watch('chatIn',    () => this._updateChatCSS());
+      this.$watch('chatSending',() => this._updateChatCSS());
+      this.$watch('ultimo',    () => { this.noUltimo = !this.ultimo; });
+      this.$watch('contextoVisual', () => this._updateContextoVisualCSS());
       // x-html computed strings (Alpine CSP cannot eval function calls with args in directives)
       this.$watch('nsel',  () => { this.nodoFormHtml = this.renderForm(this.nsel); });
       this.$watch('ultimo', () => {
@@ -1318,6 +1486,18 @@ function estudio() {
       // Initial DOM state
       this._updateTabCSS();
       this._updateProjectCSS();
+      this._updatePanelCSS();
+      this._updateMktCSS();
+      this._updateVistaCSS();
+      this._updateChatCSS();
+      this.noProyectos        = this.proyectos.length === 0;
+      this.hasProyectos       = this.proyectos.length > 0;
+      this.proyectosRecientes = this.proyectos.slice(0, 6);
+      this.noIdeas            = !this.cargandoIdeas && this.ideas.length === 0;
+      // Preprocess initial ideas (pilar_cls, pilar_label) then render HTML
+      this.ideas = this._processIdeas(this.ideas);
+      this.ideasHtml     = this._renderIdeasHtml();
+      this.proyectosHtml = this._renderProyectosHtml();
     },
 
     _updateTabCSS() {
@@ -1337,10 +1517,23 @@ function estudio() {
       document.querySelectorAll('.proy-item[data-pid]').forEach(el => {
         el.classList.toggle('activo', !!(p && p.id === parseInt(el.dataset.pid)));
       });
+      // proyecto-nombre-input: value and disabled (ternary/negation break Alpine CSP)
+      const inp = document.getElementById('proyNombreInput');
+      if (inp) { inp.value = p ? (p.nombre || '') : ''; inp.disabled = !p; }
+      // btnDup: visible only when project active
+      const dup = document.getElementById('btnDup');
+      if (dup) dup.style.display = p ? '' : 'none';
+      // btnGuardar: visible only when project active AND modified
+      this._updateModificadoCSS();
       // Enable/disable Generar paquete button
       document.querySelectorAll('[data-action="generar-paquete"]').forEach(el => {
         el.disabled = !p || this.exportando;
       });
+    },
+
+    _updateModificadoCSS() {
+      const btn = document.getElementById('btnGuardar');
+      if (btn) btn.style.display = (this.proy && this.modificado) ? '' : 'none';
     },
 
     _updateNselCSS() {
@@ -1351,6 +1544,67 @@ function estudio() {
         btn.style.display = show ? '' : 'none';
         btn.disabled = this.ejecutando;
       }
+      // spnEjecutar / spnEjecutando (x-show negation broken in Alpine CSP)
+      const spnOk = document.getElementById('spnEjecutar');
+      const spnWk = document.getElementById('spnEjecutando');
+      if (spnOk) spnOk.style.display = this.ejecutando ? 'none' : '';
+      if (spnWk) spnWk.style.display = this.ejecutando ? '' : 'none';
+    },
+
+    _updatePanelCSS() {
+      const pi = document.getElementById('panelIzq');
+      if (pi) pi.classList.toggle('collapsed', !this.pizqV);
+      const pd = document.getElementById('panelDer');
+      if (pd) pd.classList.toggle('collapsed', !this.pderV);
+    },
+
+    _updateMktCSS() {
+      const ctx = this.mercadoCtx;
+      const pill = document.getElementById('mktPill');
+      const noData = document.getElementById('mktNoData');
+      const show = !!(ctx && ctx.disponible && ctx.usdpen);
+      if (pill) pill.style.display = show ? '' : 'none';
+      if (noData) noData.style.display = show ? 'none' : '';
+      if (show && ctx) {
+        const tc  = document.getElementById('mktTc');
+        const chg = document.getElementById('mktChg');
+        const ts  = document.getElementById('mktTs');
+        const tr  = document.getElementById('mktTrend');
+        if (tc)  tc.textContent  = 'S/' + ctx.usdpen.toFixed(4);
+        if (chg) {
+          const v = ctx.usdpen_chg || 0;
+          chg.textContent = (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+          chg.className = 'mkt-chg ' + (v >= 0 ? 'up' : 'down');
+        }
+        if (ts)  ts.textContent  = ctx.captured_at_str || '';
+        if (tr && ctx.analisis) {
+          const t = ctx.analisis.trend;
+          tr.textContent = t === 'alza' ? '↑' : t === 'baja' ? '↓' : '→';
+          tr.style.color = t === 'alza' ? '#22c55e' : t === 'baja' ? '#ef4444' : '#94a3b8';
+          tr.style.display = '';
+        }
+        if (pill) pill.title = this.mktTitle();
+      }
+    },
+
+    _updateVistaCSS() {
+      const r = this.vistaRed;
+      document.querySelectorAll('.vista-btn[data-vista]').forEach(el => {
+        el.classList.toggle('active', el.dataset.vista === r);
+      });
+    },
+
+    _updateChatCSS() {
+      const btn = document.getElementById('btnEnviarChat');
+      if (btn) btn.disabled = this.chatSending || !this.chatIn.trim();
+    },
+
+    _updateContextoVisualCSS() {
+      const cv = this.contextoVisual;
+      const hasCtx = !!(cv && Object.keys(cv).length);
+      this.noVisual  = !hasCtx;
+      this.hasVisual = hasCtx;
+      this.hasColores = !!(hasCtx && cv.colores_recurrentes && cv.colores_recurrentes.length);
     },
 
     _updateExportCSS() {
@@ -1387,13 +1641,22 @@ function estudio() {
       const id = parseInt(el.dataset.pid);
       if (id) this.cargarProyecto(id);
     },
+    _ideaIdxFromEl(el) {
+      // :data-idx="$index" breaks Alpine CSP — fall back to position among idea-card elements
+      let idx = parseInt(el.dataset.idx);
+      if (isNaN(idx)) {
+        const card = el.closest('.idea-card');
+        if (card) idx = [...document.querySelectorAll('.idea-card')].indexOf(card);
+      }
+      return isNaN(idx) ? -1 : idx;
+    },
     usarIdeaEl(e) {
-      const idx = parseInt(e.currentTarget.dataset.idx);
-      if (!isNaN(idx)) this.usarIdea(this.ideas[idx]);
+      const idx = this._ideaIdxFromEl(e.currentTarget);
+      if (idx >= 0 && idx < this.ideas.length) this.usarIdea(this.ideas[idx]);
     },
     desarrollarIdeaEl(e) {
-      const idx = parseInt(e.currentTarget.dataset.idx);
-      if (!isNaN(idx)) this.desarrollarIdeaConAsistente(this.ideas[idx]);
+      const idx = this._ideaIdxFromEl(e.currentTarget);
+      if (idx >= 0 && idx < this.ideas.length) this.desarrollarIdeaConAsistente(this.ideas[idx]);
     },
     dstartEl(e) {
       const tipo = e.currentTarget.dataset.tipo;
@@ -1404,12 +1667,17 @@ function estudio() {
       if (tipo) this.addNodo(tipo);
     },
     crearDesdeTemplateEl(e) {
-      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
-      if (!isNaN(idx)) this.crearDesdeTemplate(this.plantillas[idx]);
+      // :data-idx="$index" breaks Alpine CSP — use DOM position fallback
+      const el = e.currentTarget.closest('.plant-item') || e.currentTarget;
+      let idx = parseInt(el.dataset.idx);
+      if (isNaN(idx)) idx = [...document.querySelectorAll('.plant-item')].indexOf(el);
+      if (idx >= 0 && idx < this.plantillas.length) this.crearDesdeTemplate(this.plantillas[idx]);
     },
     crearDesdeOnboardingEl(e) {
-      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
-      if (!isNaN(idx)) this.crearDesdeOnboarding(this.plantillas[idx].nombre);
+      const el = e.currentTarget.closest('.ob-tpl') || e.currentTarget;
+      let idx = parseInt(el.dataset.idx);
+      if (isNaN(idx)) idx = [...document.querySelectorAll('.ob-tpl')].indexOf(el);
+      if (idx >= 0 && idx < this.plantillas.length) this.crearDesdeOnboarding(this.plantillas[idx].nombre);
     },
     setChatInEl(e) {
       const sg = (e.currentTarget.closest('[data-sg]') || e.currentTarget).dataset.sg;
@@ -1440,6 +1708,8 @@ function estudio() {
     ideaAngulo(idea) { return '📊 ' + idea.angulo_sugerido; },
     dotCls(n) { return 'dot-' + n.tipo; },
     nodoLbl(n) { return n.emoji + ' ' + n.label; },
+    // nselLabel() — CSP-safe no-arg replacement for nsel?label(nsel.name):'' ternary
+    nselLabel() { return this.nsel ? this.label(this.nsel.name) : ''; },
     proyDot(p) { return 'dot-' + (p.pilar || 'resultado_final'); },
     proyDate(p) { return (p.updated_at || '').split(' ')[0]; },
     plantNodosStr(pl) { return pl.nodos + ' nodos'; },

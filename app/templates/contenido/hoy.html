@@ -12,51 +12,43 @@
 
   <!-- TOP BAR -->
   <div class="estudio-topbar">
-    <button class="btn-sm2" @click="pizqV=!pizqV" title="Panel izquierdo">
+    <button class="btn-sm2" data-action="toggle-pizq" title="Panel izquierdo">
       <i class="bi bi-layout-sidebar"></i>
     </button>
     <span style="font-size:11px;color:#374151;">Estudio Creativo /</span>
-    <input class="proyecto-nombre-input" type="text"
-           :value="proy ? proy.nombre : ''"
+    <!-- Value and disabled managed by _updateProjectCSS() — ternary/negation break Alpine CSP -->
+    <input id="proyNombreInput" class="proyecto-nombre-input" type="text"
            @blur="renombrar($event.target.value)"
-           :disabled="!proy"
-           placeholder="Selecciona o crea un proyecto...">
+           placeholder="Selecciona o crea un proyecto..."
+           disabled>
     <span class="save-status" :class="ssClass" x-text="ssLabel"></span>
     <!-- Barra de recuperación de conflicto de versión -->
     <template x-if="_conflicto">
       <div class="conflicto-bar">
         <span>Hay cambios en el servidor.</span>
-        <button class="btn-conflicto-forzar"   @click="forzarGuardado()"       title="Sobreescribe la copia del servidor con tu canvas actual">Guardar local</button>
-        <button class="btn-conflicto-recargar" @click="recargarDesdeServidor()" title="Descarta tu canvas local y carga la versión del servidor">Recargar del servidor</button>
+        <button class="btn-conflicto-forzar"   data-action="forzar-guardado"   title="Sobreescribe la copia del servidor con tu canvas actual">Guardar local</button>
+        <button class="btn-conflicto-recargar" data-action="recargar-servidor" title="Descarta tu canvas local y carga la versión del servidor">Recargar del servidor</button>
       </div>
     </template>
-    <!-- Market context pill -->
-    <template x-if="mercadoCtx && mercadoCtx.disponible && mercadoCtx.usdpen">
-      <div class="mkt-pill" :title="mktTitle()">
-        <span class="mkt-tc" x-text="mktTc()"></span>
-        <span class="mkt-chg" :class="(mercadoCtx.usdpen_chg||0)>=0?'up':'down'"
-              x-text="mktChg()"></span>
-        <span class="mkt-ts" x-text="mercadoCtx.captured_at_str"></span>
-        <template x-if="mercadoCtx.analisis">
-          <span x-text="mercadoCtx.analisis.trend==='alza'?'↑':mercadoCtx.analisis.trend==='baja'?'↓':'→'"
-                :style="mercadoCtx.analisis.trend==='alza'?'color:#22c55e':mercadoCtx.analisis.trend==='baja'?'color:#ef4444':'color:#94a3b8'"></span>
-        </template>
-      </div>
-    </template>
-    <template x-if="!mercadoCtx || !mercadoCtx.disponible">
-      <span class="mkt-nodata">Sin datos de mercado</span>
-    </template>
+    <!-- Market context pill — compound x-if and ternary :class break Alpine CSP;
+         visibility and content managed by _updateMktCSS() -->
+    <div id="mktPill" class="mkt-pill" style="display:none">
+      <span id="mktTc" class="mkt-tc"></span>
+      <span id="mktChg" class="mkt-chg"></span>
+      <span id="mktTs" class="mkt-ts"></span>
+      <span id="mktTrend" style="display:none"></span>
+    </div>
+    <span id="mktNoData" class="mkt-nodata">Sin datos de mercado</span>
     <div style="flex:1;"></div>
-    <button class="btn-sm2" @click="abrirModal()"><i class="bi bi-plus-lg"></i> Nuevo</button>
-    <button class="btn-sm2" x-show="proy" @click="duplicar()" title="Duplicar proyecto">
+    <button class="btn-sm2" data-action="nuevo"><i class="bi bi-plus-lg"></i> Nuevo</button>
+    <button id="btnDup" class="btn-sm2" data-action="dup" title="Duplicar proyecto" style="display:none">
       <i class="bi bi-copy"></i>
     </button>
-    <button class="btn-sm2" x-show="proy && modificado"
-            @click="guardar()" title="Guardar cambios"
-            style="border-color:#22c55e;color:#22c55e;">
+    <button id="btnGuardar" class="btn-sm2" data-action="guardar" title="Guardar cambios"
+            style="display:none;border-color:#22c55e;color:#22c55e;">
       <i class="bi bi-save"></i> Guardar
     </button>
-    <button class="btn-sm2" @click="pderV=!pderV" title="Panel derecho">
+    <button class="btn-sm2" data-action="toggle-pder" title="Panel derecho">
       <i class="bi bi-layout-sidebar-reverse"></i>
     </button>
   </div>
@@ -65,28 +57,29 @@
   <div class="estudio-body">
 
     <!-- PANEL IZQ -->
-    <div class="panel-izq" :class="{collapsed: !pizqV}">
+    <div id="panelIzq" class="panel-izq">
 
       <!-- Ideas del día -->
       <div class="pnl-section">
-        <div class="pnl-header" @click="sIdeas=!sIdeas">
+        <div class="pnl-header">
           <span>💡 IDEAS HOY — {{ hoy_str }}</span>
           <div style="display:flex;gap:5px;align-items:center;">
             <button class="btn-sm2" style="padding:2px 7px;font-size:10px;"
-                    @click.stop="recargarIdeas()" title="Regenerar">
+                    data-action="recargar-ideas" title="Regenerar">
               <i class="bi bi-arrow-clockwise"></i>
             </button>
-            <i :class="sIdeas ? 'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+            <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
           </div>
         </div>
         <!-- Pillar filter chips -->
+        <!-- pilar-chip :class ternaries break Alpine CSP — active class managed by _updateChipsCSS() -->
         <div class="pilar-chips">
-          <button class="pilar-chip" :class="filtroIdeas===''?'active':''" data-filtro="" @click="filtrarIdeasEl($event)">Todas</button>
-          <button class="pilar-chip" :class="filtroIdeas==='mercados'?'active':''" data-filtro="mercados" @click="filtrarIdeasEl($event)" style="color:#3b82f6;">Mercados</button>
-          <button class="pilar-chip" :class="filtroIdeas==='educacion'?'active':''" data-filtro="educacion" @click="filtrarIdeasEl($event)" style="color:#8b5cf6;">Educación</button>
-          <button class="pilar-chip" :class="filtroIdeas==='marca'?'active':''" data-filtro="marca" @click="filtrarIdeasEl($event)" style="color:#f59e0b;">Marca</button>
-          <button class="pilar-chip" :class="filtroIdeas==='comercial'?'active':''" data-filtro="comercial" @click="filtrarIdeasEl($event)" style="color:#ef4444;">Comercial</button>
-          <button class="pilar-chip" :class="filtroIdeas==='interaccion'?'active':''" data-filtro="interaccion" @click="filtrarIdeasEl($event)" style="color:#10b981;">Comunidad</button>
+          <button class="pilar-chip active" data-filtro="">Todas</button>
+          <button class="pilar-chip" data-filtro="mercados" style="color:#3b82f6;">Mercados</button>
+          <button class="pilar-chip" data-filtro="educacion" style="color:#8b5cf6;">Educación</button>
+          <button class="pilar-chip" data-filtro="marca" style="color:#f59e0b;">Marca</button>
+          <button class="pilar-chip" data-filtro="comercial" style="color:#ef4444;">Comercial</button>
+          <button class="pilar-chip" data-filtro="interaccion" style="color:#10b981;">Comunidad</button>
         </div>
         <div class="pnl-body" x-show="sIdeas" style="max-height:270px;overflow-y:auto;">
           <template x-if="cargandoIdeas">
@@ -94,36 +87,25 @@
               <span class="spi"></span> Cargando ideas...
             </div>
           </template>
-          <template x-for="idea in ideas" :key="idea.id">
-            <div class="idea-card">
-              <div class="idea-pilar" :class="pilarCls(idea)" x-text="idea.pilar_label||idea.pilar"></div>
-              <div class="idea-titulo" x-text="idea.titulo"></div>
-              <div class="idea-desc"  x-text="idea.descripcion"></div>
-              <template x-if="idea.angulo_sugerido">
-                <div style="font-size:9px;color:#38bdf8;margin-top:2px;" x-text="ideaAngulo(idea)"></div>
-              </template>
-              <div class="idea-acciones">
-                <button :data-idx="$index" @click="usarIdeaEl($event)">↗ Crear proyecto</button>
-                <button :data-idx="$index" @click="desarrollarIdeaEl($event)">💬 Explorar</button>
-              </div>
-            </div>
-          </template>
-          <template x-if="!cargandoIdeas && ideas.length===0">
+          <!-- idea.pilar_cls / x-if="idea.angulo_sugerido" break Alpine CSP — render via ideasHtml -->
+          <div x-html="ideasHtml"></div>
+          <!-- compound x-if breaks Alpine CSP — use precomputed noIdeas prop -->
+          <template x-if="noIdeas">
             <p style="font-size:11px;color:#374151;text-align:center;padding:10px;">Sin ideas para este filtro</p>
           </template>
           <div style="display:flex;gap:5px;margin-top:6px;">
             <input class="inp" x-model="temaLibre" placeholder="Buscar tema específico..."
                    style="height:30px;font-size:11px;" @keydown.enter="buscarTema()">
-            <button class="btn-sm2" @click="buscarTema()"><i class="bi bi-search"></i></button>
+            <button class="btn-sm2" data-action="buscar-tema"><i class="bi bi-search"></i></button>
           </div>
         </div>
       </div>
 
       <!-- Paleta de nodos -->
       <div class="pnl-section">
-        <div class="pnl-header" @click="sPaleta=!sPaleta">
+        <div class="pnl-header">
           <span>⬡ NODOS</span>
-          <i :class="sPaleta?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+          <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
         </div>
         <div class="pnl-body" x-show="sPaleta" style="max-height:210px;overflow-y:auto;">
           <template x-for="n in NODOS" :key="n.tipo">
@@ -131,8 +113,9 @@
                  :data-tipo="n.tipo"
                  @dragstart="dstartEl($event)"
                  @click="addNodoEl($event)">
-              <div class="nodo-dot" :class="dotCls(n)"></div>
-              <span x-text="nodoLbl(n)"></span>
+              <!-- dotCls(n)/nodoLbl(n) with loop-var break Alpine CSP — use precomputed n.cls/n.lbl -->
+              <div class="nodo-dot" :class="n.cls"></div>
+              <span x-text="n.lbl"></span>
             </div>
           </template>
         </div>
@@ -140,20 +123,15 @@
 
       <!-- Proyectos -->
       <div class="pnl-section">
-        <div class="pnl-header" @click="sProyectos=!sProyectos">
+        <div class="pnl-header">
           <span>📁 PROYECTOS</span>
-          <i :class="sProyectos?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+          <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
         </div>
         <div class="pnl-body" x-show="sProyectos" style="max-height:170px;overflow-y:auto;">
-          <template x-for="p in proyectos" :key="p.id">
-            <div class="proy-item" :class="proyActivo(p.id)"
-                 :data-pid="p.id" @click="abrirProyEl($event)">
-              <div class="nodo-dot" :class="proyDot(p)"></div>
-              <span class="proy-nombre" x-text="p.nombre"></span>
-              <span style="font-size:9px;color:#374151;" x-text="proyDate(p)"></span>
-            </div>
-          </template>
-          <template x-if="proyectos.length===0">
+          <!-- proyActivo(p.id)/proyDot(p)/proyDate(p) break Alpine CSP — render via proyectosHtml -->
+          <div x-html="proyectosHtml"></div>
+          <!-- comparison breaks Alpine CSP — use precomputed noProyectos prop -->
+          <template x-if="noProyectos">
             <p style="font-size:11px;color:#374151;text-align:center;padding:8px;">Sin proyectos</p>
           </template>
         </div>
@@ -161,13 +139,13 @@
 
       <!-- Plantillas -->
       <div class="pnl-section" style="border-bottom:none;">
-        <div class="pnl-header" @click="sPlantillas=!sPlantillas">
+        <div class="pnl-header">
           <span>🗂 PLANTILLAS</span>
-          <i :class="sPlantillas?'bi-chevron-up':'bi-chevron-down'" class="bi" style="font-size:10px;"></i>
+          <i class="bi bi-chevron-down pnl-chevron" style="font-size:10px;"></i>
         </div>
         <div class="pnl-body" x-show="sPlantillas" style="max-height:190px;overflow-y:auto;">
           <template x-for="pl in plantillas" :key="pl.nombre">
-            <div class="plant-item" :data-idx="$index" @click="crearDesdeTemplateEl($event)">
+            <div class="plant-item" @click="crearDesdeTemplateEl($event)">
               <span style="font-size:15px;" x-text="pl.icono"></span>
               <div>
                 <div style="font-size:11px;color:#c8d0e7;" x-text="pl.titulo"></div>
@@ -194,17 +172,17 @@
 
         <!-- Acceso rápido -->
         <div class="ob-actions">
-          <button class="ob-card ob-card-primary" @click="abrirModal()">
+          <button class="ob-card ob-card-primary" data-action="nuevo">
             <i class="bi bi-plus-circle-fill"></i>
             <span class="ob-card-title">Nuevo proyecto</span>
             <span class="ob-card-desc">Canvas completo con todos los nodos creativos</span>
           </button>
-          <button class="ob-card" @click="abrirModoRapido()">
+          <button class="ob-card" data-action="rapido">
             <i class="bi bi-lightning-charge-fill"></i>
             <span class="ob-card-title">Creación rápida</span>
             <span class="ob-card-desc">5 campos · publicación lista en minutos</span>
           </button>
-          <button class="ob-card" @click="abrirDirectorCreativo()">
+          <button class="ob-card" data-action="director">
             <i class="bi bi-stars"></i>
             <span class="ob-card-title">Director Creativo</span>
             <span class="ob-card-desc">Deja que la IA proponga el enfoque editorial</span>
@@ -216,7 +194,7 @@
           <div class="ob-section-title">Plantillas editoriales</div>
           <div class="ob-templates">
             <template x-for="pl in plantillas" :key="pl.nombre">
-              <button class="ob-tpl" :data-idx="$index" @click="crearDesdeOnboardingEl($event)">
+              <button class="ob-tpl" @click="crearDesdeOnboardingEl($event)">
                 <i class="bi bi-layout-text-sidebar-reverse"></i>
                 <span x-text="pl.titulo"></span>
               </button>
@@ -224,11 +202,11 @@
           </div>
         </div>
 
-        <!-- Proyectos recientes -->
-        <div class="ob-section" x-show="proyectos.length > 0">
+        <!-- Proyectos recientes — length > 0 and .slice() break Alpine CSP — use precomputed props -->
+        <div class="ob-section" x-show="hasProyectos">
           <div class="ob-section-title">Proyectos recientes</div>
           <div class="ob-recientes">
-            <template x-for="pr in proyectos.slice(0,6)" :key="pr.id">
+            <template x-for="pr in proyectosRecientes" :key="pr.id">
               <button class="ob-rec" :data-pid="pr.id" @click="cargarProyectoEl($event)">
                 <i class="bi bi-folder2-open"></i>
                 <span class="ob-rec-nombre" x-text="pr.nombre"></span>
@@ -240,28 +218,31 @@
       </div>
 
       <div class="canvas-tb" x-show="proy">
-        <button @click="df&&df.zoom_in()"    title="Zoom +"><i class="bi bi-zoom-in"></i></button>
-        <button @click="df&&df.zoom_out()"   title="Zoom -"><i class="bi bi-zoom-out"></i></button>
-        <button @click="df&&df.zoom_refresh()" title="Ajustar">Fit</button>
+        <button data-action="zoom-in"  title="Zoom +"><i class="bi bi-zoom-in"></i></button>
+        <button data-action="zoom-out" title="Zoom -"><i class="bi bi-zoom-out"></i></button>
+        <button data-action="zoom-fit" title="Ajustar">Fit</button>
         <span style="color:#2d3148;padding:0 2px;">|</span>
-        <button @click="toggleFS()" title="Pantalla completa"><i class="bi bi-fullscreen"></i></button>
+        <button data-action="fullscreen" title="Pantalla completa"><i class="bi bi-fullscreen"></i></button>
       </div>
     </div>
 
     <!-- PANEL DER -->
-    <div class="panel-der" :class="{collapsed: !pderV}">
+    <div id="panelDer" class="panel-der">
 
+      <!-- tab :class ternaries and @click assignments break Alpine CSP;
+           active class set by _updateTabCSS(), clicks handled by _bindUI [data-tab] delegation -->
       <div class="p-tabs">
-        <div class="p-tab" data-tab="nodo"   :class="tabD==='nodo'?'active':''"   @click="tabD='nodo'">Nodo</div>
-        <div class="p-tab" data-tab="ia"     :class="tabD==='ia'?'active':''"     @click="tabD='ia'">IA</div>
-        <div class="p-tab" data-tab="result" :class="tabD==='result'?'active':''" @click="tabD='result'">Resultado</div>
-        <div class="p-tab" data-tab="vista"  :class="tabD==='vista'?'active':''"  @click="tabD='vista'">Vista</div>
-        <div class="p-tab" data-tab="export" :class="tabD==='export'?'active':''" @click="tabD='export'">Exportar</div>
+        <div class="p-tab" data-tab="nodo">Nodo</div>
+        <div class="p-tab" data-tab="ia">IA</div>
+        <div class="p-tab" data-tab="result">Resultado</div>
+        <div class="p-tab" data-tab="vista">Vista</div>
+        <div class="p-tab" data-tab="export">Exportar</div>
       </div>
 
-      <!-- Tab Nodo -->
-      <div class="p-tab-body" data-tab="nodo" :class="tabD==='nodo'?'active':''">
-        <template x-if="!nsel">
+      <!-- Tab Nodo — :class ternary removed; active class managed by _updateTabCSS() -->
+      <div class="p-tab-body" data-tab="nodo">
+        <!-- negation x-if breaks Alpine CSP — use precomputed nselEmpty prop -->
+        <template x-if="nselEmpty">
           <div class="nodo-empty">
             <i class="bi bi-cursor"></i>
             <p>Selecciona un nodo en el canvas para editar su contenido</p>
@@ -295,21 +276,23 @@
         <button class="btn-exec" data-action="ejecutar" :disabled="ejecutando"
                 @click="ejecutarNodo()"
                 style="display:none">
-          <span x-show="!ejecutando"><i class="bi bi-play-fill"></i> Ejecutar</span>
-          <span x-show="ejecutando"><span class="spi"></span> Ejecutando...</span>
+          <!-- negation x-show managed by _updateNselCSS() -->
+          <span id="spnEjecutar"><i class="bi bi-play-fill"></i> Ejecutar</span>
+          <span id="spnEjecutando" style="display:none"><span class="spi"></span> Ejecutando...</span>
         </button>
       </div>
 
       <!-- Tab IA — Director Creativo -->
-      <div class="p-tab-body" data-tab="ia" :class="tabD==='ia'?'active':''">
+      <div class="p-tab-body" data-tab="ia">
         <div style="font-size:11px;color:#818cf8;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
           <span>🎨 Director Creativo</span>
           <span x-show="nsel" style="color:#4a5568;">·</span>
-          <span x-show="nsel" style="color:#6366f1;" x-text="nsel?label(nsel.name):''"></span>
-          <span x-show="!proy" style="color:#374151;font-size:9px;">— sin proyecto activo</span>
+          <span x-show="nsel" style="color:#6366f1;" x-text="nselLabel()"></span>
+          <span x-show="noProy" style="color:#374151;font-size:9px;">— sin proyecto activo</span>
         </div>
         <div class="chat-msgs" id="chatMsgs">
-          <template x-if="chatMsgs.length===0">
+          <!-- comparison breaks Alpine CSP — use precomputed noMsgs prop -->
+          <template x-if="noMsgs">
             <div style="color:#374151;font-size:11px;text-align:center;padding:14px;">
               <i class="bi bi-lightbulb" style="font-size:22px;display:block;margin-bottom:8px;color:#818cf8;"></i>
               <strong style="color:#94a3b8;">Director Creativo de QoriCash</strong><br>
@@ -317,7 +300,8 @@
             </div>
           </template>
           <template x-for="(m,i) in chatMsgs" :key="i">
-            <div class="chat-b" :class="m.role" x-html="m.role==='assistant' ? nl2br(esc(m.content)) : esc(m.content)"></div>
+            <!-- ternary with loop-var function calls breaks Alpine CSP — use precomputed m.html -->
+            <div class="chat-b" :class="m.role" x-html="m.html"></div>
           </template>
           <template x-if="chatSending">
             <div class="chat-b assistant"><span class="spi"></span> Pensando...</div>
@@ -331,19 +315,19 @@
             <div style="font-size:10px;color:#64748b;margin-bottom:7px;" x-text="propNodosStr()"></div>
             <div style="display:flex;gap:5px;">
               <button class="btn-sm2" style="border-color:#3b82f6;color:#3b82f6;"
-                      @click="aplicarEstructuraCanvas(propuestaNodos)">
+                      data-action="aplicar-canvas">
                 <i class="bi bi-plus-circle"></i> Agregar al canvas
               </button>
-              <button class="btn-sm2" @click="propuestaNodos=null">Descartar</button>
+              <button class="btn-sm2" data-action="descartar-propuesta">Descartar</button>
             </div>
           </div>
         </template>
         <div style="display:flex;gap:5px;margin-top:6px;">
-          <textarea class="inp" x-model="chatIn" style="flex:1;height:56px;resize:none;"
-                    placeholder="Pregunta, pide ideas o solicita una estructura de nodos..."
-                    @keydown.enter.prevent="if(!$event.shiftKey)enviarChat()"></textarea>
-          <button class="btn-exec" style="width:auto;padding:7px 11px;align-self:flex-end;"
-                  @click="enviarChat()" :disabled="chatSending||!chatIn.trim()">
+          <!-- keydown.enter complex handler and :disabled compound break Alpine CSP — handled via JS -->
+          <textarea id="chatInput" class="inp" x-model="chatIn" style="flex:1;height:56px;resize:none;"
+                    placeholder="Pregunta, pide ideas o solicita una estructura de nodos..."></textarea>
+          <button id="btnEnviarChat" class="btn-exec" style="width:auto;padding:7px 11px;align-self:flex-end;"
+                  data-action="enviar-chat">
             <i class="bi bi-send"></i>
           </button>
         </div>
@@ -355,8 +339,9 @@
       </div>
 
       <!-- Tab Resultado -->
-      <div class="p-tab-body" data-tab="result" :class="tabD==='result'?'active':''">
-        <template x-if="!ultimo">
+      <div class="p-tab-body" data-tab="result">
+        <!-- negation x-if breaks Alpine CSP — use precomputed noUltimo prop -->
+        <template x-if="noUltimo">
           <div class="nodo-empty">
             <i class="bi bi-terminal"></i>
             <p>El resultado del último nodo ejecutado aparecerá aquí</p>
@@ -372,10 +357,10 @@
                 </span>
               </div>
               <div style="display:flex;gap:5px;">
-                <button class="btn-sm2" @click="usarResultadoEnChat()" title="Enviar al asistente">
+                <button class="btn-sm2" data-action="usar-resultado" title="Enviar al asistente">
                   <i class="bi bi-chat-dots"></i>
                 </button>
-                <button class="btn-sm2" @click="copiar()"><i class="bi bi-clipboard"></i> Copiar</button>
+                <button class="btn-sm2" data-action="copiar"><i class="bi bi-clipboard"></i> Copiar</button>
               </div>
             </div>
             <div x-html="resultadoHtml"></div>
@@ -384,18 +369,19 @@
       </div>
 
       <!-- Tab Vista — Fase 1C: vista previa referencial -->
-      <div class="p-tab-body" data-tab="vista" :class="tabD==='vista'?'active':''">
+      <!-- :class ternary and @click assignment break Alpine CSP; managed by _updateVistaCSS() -->
+      <div class="p-tab-body" data-tab="vista">
         <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Vista previa referencial</div>
         <div class="vista-selector">
-          <button class="vista-btn" :class="vistaRed==='instagram'?'active':''" @click="vistaRed='instagram'">📱 Instagram</button>
-          <button class="vista-btn" :class="vistaRed==='facebook'?'active':''"  @click="vistaRed='facebook'">📘 Facebook</button>
-          <button class="vista-btn" :class="vistaRed==='linkedin'?'active':''"  @click="vistaRed='linkedin'">💼 LinkedIn</button>
+          <button class="vista-btn active" data-vista="instagram" data-action="set-vista">📱 Instagram</button>
+          <button class="vista-btn" data-vista="facebook"  data-action="set-vista">📘 Facebook</button>
+          <button class="vista-btn" data-vista="linkedin"  data-action="set-vista">💼 LinkedIn</button>
         </div>
         <div x-html="vistaHtml"></div>
       </div>
 
       <!-- Tab Exportar — Fase 1C: paquete final -->
-      <div class="p-tab-body" data-tab="export" :class="tabD==='export'?'active':''">
+      <div class="p-tab-body" data-tab="export">
         <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Paquete de publicación</div>
         <!-- data-export-state toggled by _updateExportCSS() (x-if negation broken in Alpine CSP) -->
         <div data-export-state="none">
@@ -421,23 +407,25 @@
 
         <!-- Continuidad visual -->
         <div class="pnl-section" style="margin-top:14px;border-radius:6px;border:1px solid #1e2340;">
-          <div class="pnl-header" @click="sContVisual=!sContVisual">
+          <div class="pnl-header">
             <span>🔗 Continuidad visual</span>
-            <span x-text="sContVisual?'▲':'▼'" style="font-size:9px;"></span>
+            <span class="pnl-chevron" data-open="▲" data-closed="▼" style="font-size:9px;">▼</span>
           </div>
           <div class="pnl-body" x-show="sContVisual">
-            <template x-if="!contextoVisual || !Object.keys(contextoVisual).length">
+            <!-- compound/negation x-if break Alpine CSP — use precomputed noVisual/hasVisual props -->
+            <template x-if="noVisual">
               <div style="font-size:11px;color:#374151;text-align:center;padding:8px;">
                 Sin contexto visual. Se genera automáticamente desde el storyboard.
               </div>
             </template>
-            <template x-if="contextoVisual && Object.keys(contextoVisual).length">
+            <template x-if="hasVisual">
               <div>
                 <div x-show="contextoVisual.paleta_general" style="font-size:10px;color:#94a3b8;margin-bottom:5px;">
                   <span style="color:#818cf8;font-weight:700;">Paleta:</span>
                   <span x-text="contextoVisual.paleta_general"></span>
                 </div>
-                <template x-if="contextoVisual.colores_recurrentes?.length">
+                <!-- optional chaining breaks Alpine CSP — use precomputed hasColores prop -->
+                <template x-if="hasColores">
                   <div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:5px;">
                     <template x-for="c in contextoVisual.colores_recurrentes" :key="c">
                       <span class="artdir-tag" x-text="c"></span>
@@ -445,7 +433,7 @@
                   </div>
                 </template>
                 <button class="btn-sm2 danger" style="font-size:10px;margin-top:5px;"
-                        @click="guardarContextoVisual({})">
+                        data-action="limpiar-visual">
                   <i class="bi bi-trash"></i> Limpiar
                 </button>
               </div>
@@ -586,26 +574,27 @@ const _PROYECTOS  = {{ proyectos_dict | tojson }};
 const _IDEAS      = {{ ideas_hoy | tojson }};
 const _PLANTILLAS = {{ plantillas | tojson }};
 
+// cls/lbl precomputed — dotCls(n)/nodoLbl(n) with loop-var break Alpine CSP
 const NODOS = [
-  {tipo:'idea',                label:'Idea',               emoji:'💡', exec:false},
-  {tipo:'fuente_info',         label:'Fuente de info',     emoji:'🔗', exec:false},
-  {tipo:'investigacion',       label:'Investigación',      emoji:'🔍', exec:true},
-  {tipo:'concepto_creativo',   label:'Concepto creativo',  emoji:'🎨', exec:true},
-  {tipo:'direccion_artistica', label:'Dir. Artística',     emoji:'🎭', exec:true},
-  {tipo:'asistente_ia',        label:'Asistente IA',       emoji:'🤖', exec:true},
-  {tipo:'texto_publicacion',   label:'Texto publicación',  emoji:'📝', exec:true},
-  {tipo:'carrusel',            label:'Carrusel',           emoji:'🗂',  exec:true},
-  {tipo:'prompt_imagen',       label:'Prompt imagen',      emoji:'🖼',  exec:true},
-  {tipo:'guion_audiovisual',   label:'Guion audiovisual',  emoji:'🎞',  exec:true},
-  {tipo:'storyboard',          label:'Storyboard',         emoji:'📋', exec:true},
-  {tipo:'prompt_video',        label:'Prompt video',       emoji:'🎬', exec:true},
-  {tipo:'recurso_multimedia',  label:'Recurso',            emoji:'📸', exec:false},
-  {tipo:'variante',            label:'Variante',           emoji:'🔀', exec:true},
-  {tipo:'adapt_instagram',     label:'Instagram',          emoji:'📱', exec:true},
-  {tipo:'adapt_facebook',      label:'Facebook',           emoji:'📘', exec:true},
-  {tipo:'adapt_linkedin',      label:'LinkedIn',           emoji:'💼', exec:true},
-  {tipo:'revision',            label:'Revisión',           emoji:'✅', exec:true},
-  {tipo:'resultado_final',     label:'Resultado final',    emoji:'🏁', exec:true},
+  {tipo:'idea',                label:'Idea',               emoji:'💡', exec:false, cls:'dot-idea',                lbl:'💡 Idea'},
+  {tipo:'fuente_info',         label:'Fuente de info',     emoji:'🔗', exec:false, cls:'dot-fuente_info',         lbl:'🔗 Fuente de info'},
+  {tipo:'investigacion',       label:'Investigación',      emoji:'🔍', exec:true,  cls:'dot-investigacion',       lbl:'🔍 Investigación'},
+  {tipo:'concepto_creativo',   label:'Concepto creativo',  emoji:'🎨', exec:true,  cls:'dot-concepto_creativo',   lbl:'🎨 Concepto creativo'},
+  {tipo:'direccion_artistica', label:'Dir. Artística',     emoji:'🎭', exec:true,  cls:'dot-direccion_artistica', lbl:'🎭 Dir. Artística'},
+  {tipo:'asistente_ia',        label:'Asistente IA',       emoji:'🤖', exec:true,  cls:'dot-asistente_ia',        lbl:'🤖 Asistente IA'},
+  {tipo:'texto_publicacion',   label:'Texto publicación',  emoji:'📝', exec:true,  cls:'dot-texto_publicacion',   lbl:'📝 Texto publicación'},
+  {tipo:'carrusel',            label:'Carrusel',           emoji:'🗂',  exec:true,  cls:'dot-carrusel',            lbl:'🗂 Carrusel'},
+  {tipo:'prompt_imagen',       label:'Prompt imagen',      emoji:'🖼',  exec:true,  cls:'dot-prompt_imagen',       lbl:'🖼 Prompt imagen'},
+  {tipo:'guion_audiovisual',   label:'Guion audiovisual',  emoji:'🎞',  exec:true,  cls:'dot-guion_audiovisual',   lbl:'🎞 Guion audiovisual'},
+  {tipo:'storyboard',          label:'Storyboard',         emoji:'📋', exec:true,  cls:'dot-storyboard',          lbl:'📋 Storyboard'},
+  {tipo:'prompt_video',        label:'Prompt video',       emoji:'🎬', exec:true,  cls:'dot-prompt_video',        lbl:'🎬 Prompt video'},
+  {tipo:'recurso_multimedia',  label:'Recurso',            emoji:'📸', exec:false, cls:'dot-recurso_multimedia',  lbl:'📸 Recurso'},
+  {tipo:'variante',            label:'Variante',           emoji:'🔀', exec:true,  cls:'dot-variante',            lbl:'🔀 Variante'},
+  {tipo:'adapt_instagram',     label:'Instagram',          emoji:'📱', exec:true,  cls:'dot-adapt_instagram',     lbl:'📱 Instagram'},
+  {tipo:'adapt_facebook',      label:'Facebook',           emoji:'📘', exec:true,  cls:'dot-adapt_facebook',      lbl:'📘 Facebook'},
+  {tipo:'adapt_linkedin',      label:'LinkedIn',           emoji:'💼', exec:true,  cls:'dot-adapt_linkedin',      lbl:'💼 LinkedIn'},
+  {tipo:'revision',            label:'Revisión',           emoji:'✅', exec:true,  cls:'dot-revision',            lbl:'✅ Revisión'},
+  {tipo:'resultado_final',     label:'Resultado final',    emoji:'🏁', exec:true,  cls:'dot-resultado_final',     lbl:'🏁 Resultado final'},
 ];
 const NMAP = {};
 NODOS.forEach(n => NMAP[n.tipo] = n);
