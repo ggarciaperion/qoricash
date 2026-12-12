@@ -15,7 +15,7 @@
     <button class="btn-sm2" data-action="toggle-pizq" title="Panel izquierdo">
       <i class="bi bi-layout-sidebar"></i>
     </button>
-    <span style="font-size:11px;color:#374151;">Estudio Creativo /</span>
+    <span style="font-size:11px;color:#4b586d;">Estudio Creativo /</span>
     <!-- Value and disabled managed by _updateProjectCSS() — ternary/negation break Alpine CSP -->
     <input id="proyNombreInput" class="proyecto-nombre-input" type="text"
            @blur="renombrar($event.target.value)"
@@ -45,7 +45,7 @@
       <i class="bi bi-copy"></i>
     </button>
     <button id="btnGuardar" class="btn-sm2" data-action="guardar" title="Guardar cambios"
-            style="display:none;border-color:#22c55e;color:#22c55e;">
+            style="display:none;border-color:#14704a;color:#14704a;">
       <i class="bi bi-save"></i> Guardar
     </button>
     <button class="btn-sm2" data-action="toggle-pder" title="Panel derecho">
@@ -75,15 +75,15 @@
         <!-- pilar-chip :class ternaries break Alpine CSP — active class managed by _updateChipsCSS() -->
         <div class="pilar-chips">
           <button class="pilar-chip active" data-filtro="">Todas</button>
-          <button class="pilar-chip" data-filtro="mercados" style="color:#3b82f6;">Mercados</button>
-          <button class="pilar-chip" data-filtro="educacion" style="color:#8b5cf6;">Educación</button>
-          <button class="pilar-chip" data-filtro="marca" style="color:#f59e0b;">Marca</button>
-          <button class="pilar-chip" data-filtro="comercial" style="color:#ef4444;">Comercial</button>
-          <button class="pilar-chip" data-filtro="interaccion" style="color:#10b981;">Comunidad</button>
+          <button class="pilar-chip" data-filtro="mercados" style="color:#245ab5;">Mercados</button>
+          <button class="pilar-chip" data-filtro="educacion" style="color:#6240a0;">Educación</button>
+          <button class="pilar-chip" data-filtro="marca" style="color:#955400;">Marca</button>
+          <button class="pilar-chip" data-filtro="comercial" style="color:#b42335;">Comercial</button>
+          <button class="pilar-chip" data-filtro="interaccion" style="color:#14704a;">Comunidad</button>
         </div>
         <div class="pnl-body" x-show="sIdeas" style="max-height:270px;overflow-y:auto;">
           <template x-if="cargandoIdeas">
-            <div style="text-align:center;padding:14px;color:#4a5568;font-size:11px;">
+            <div style="text-align:center;padding:14px;color:#526177;font-size:11px;">
               <span class="spi"></span> Cargando ideas...
             </div>
           </template>
@@ -91,7 +91,7 @@
           <div x-html="ideasHtml"></div>
           <!-- compound x-if breaks Alpine CSP — use precomputed noIdeas prop -->
           <template x-if="noIdeas">
-            <p style="font-size:11px;color:#374151;text-align:center;padding:10px;">Sin ideas para este filtro</p>
+            <p style="font-size:11px;color:#4b586d;text-align:center;padding:10px;">Sin ideas para este filtro</p>
           </template>
           <div style="display:flex;gap:5px;margin-top:6px;">
             <input class="inp" x-model="temaLibre" placeholder="Buscar tema específico..."
@@ -132,7 +132,7 @@
           <div x-html="proyectosHtml"></div>
           <!-- comparison breaks Alpine CSP — use precomputed noProyectos prop -->
           <template x-if="noProyectos">
-            <p style="font-size:11px;color:#374151;text-align:center;padding:8px;">Sin proyectos</p>
+            <p style="font-size:11px;color:#4b586d;text-align:center;padding:8px;">Sin proyectos</p>
           </template>
         </div>
       </div>
@@ -148,8 +148,8 @@
             <div class="plant-item" @click="crearDesdeTemplateEl($event)">
               <span style="font-size:15px;" x-text="pl.icono"></span>
               <div>
-                <div style="font-size:11px;color:#c8d0e7;" x-text="pl.titulo"></div>
-                <div style="font-size:10px;color:#374151;" x-text="plantNodosStr(pl)"></div>
+                <div style="font-size:11px;color:#243249;" x-text="pl.titulo"></div>
+                <div style="font-size:10px;color:#4b586d;" x-text="plantNodosStr(pl)"></div>
               </div>
             </div>
           </template>
@@ -222,7 +222,7 @@
         <button data-action="zoom-in"  title="Zoom +"><i class="bi bi-zoom-in"></i></button>
         <button data-action="zoom-out" title="Zoom -"><i class="bi bi-zoom-out"></i></button>
         <button data-action="zoom-fit" title="Ajustar">Fit</button>
-        <span style="color:#2d3148;padding:0 2px;">|</span>
+        <span style="color:#8797ad;padding:0 2px;">|</span>
         <button data-action="fullscreen" title="Pantalla completa"><i class="bi bi-fullscreen"></i></button>
       </div>
     </div>
@@ -285,19 +285,19 @@
 
       <!-- Tab IA — Director Creativo -->
       <div class="p-tab-body" data-tab="ia">
-        <div style="font-size:11px;color:#818cf8;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
+        <div style="font-size:11px;color:#3d53a2;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
           <span>🎨 Director Creativo</span>
-          <span x-show="nsel" style="color:#4a5568;">·</span>
+          <span x-show="nsel" style="color:#526177;">·</span>
           <!-- nselLabel() warns in Alpine CSP — use precomputed nselLbl prop -->
-          <span x-show="nsel" style="color:#6366f1;" x-text="nselLbl"></span>
-          <span x-show="noProy" style="color:#374151;font-size:9px;">— sin proyecto activo</span>
+          <span x-show="nsel" style="color:#3856b1;" x-text="nselLbl"></span>
+          <span x-show="noProy" style="color:#4b586d;font-size:9px;">— sin proyecto activo</span>
         </div>
         <div class="chat-msgs" id="chatMsgs">
           <!-- comparison breaks Alpine CSP — use precomputed noMsgs prop -->
           <template x-if="noMsgs">
-            <div style="color:#374151;font-size:11px;text-align:center;padding:14px;">
-              <i class="bi bi-lightbulb" style="font-size:22px;display:block;margin-bottom:8px;color:#818cf8;"></i>
-              <strong style="color:#94a3b8;">Director Creativo de QoriCash</strong><br>
+            <div style="color:#4b586d;font-size:11px;text-align:center;padding:14px;">
+              <i class="bi bi-lightbulb" style="font-size:22px;display:block;margin-bottom:8px;color:#3d53a2;"></i>
+              <strong style="color:#48576c;">Director Creativo de QoriCash</strong><br>
               <span style="font-size:10px;">Puedo proponer ideas originales, desarrollar conceptos, sugerir estructuras de nodos y mejorar tu contenido.</span>
             </div>
           </template>
@@ -314,9 +314,9 @@
           <div class="canvas-prop-box">
             <div class="canvas-prop-title">📐 Estructura de nodos propuesta</div>
             <div class="canvas-prop-desc" x-text="propuestaNodos.descripcion||'El Director Creativo sugiere esta estructura para el canvas'"></div>
-            <div style="font-size:10px;color:#64748b;margin-bottom:7px;" x-text="propNodosStr()"></div>
+            <div style="font-size:10px;color:#526177;margin-bottom:7px;" x-text="propNodosStr()"></div>
             <div style="display:flex;gap:5px;">
-              <button class="btn-sm2" style="border-color:#3b82f6;color:#3b82f6;"
+              <button class="btn-sm2" style="border-color:#245ab5;color:#245ab5;"
                       data-action="aplicar-canvas">
                 <i class="bi bi-plus-circle"></i> Agregar al canvas
               </button>
@@ -352,9 +352,9 @@
         <template x-if="ultimo">
           <div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
-              <div style="font-size:10px;color:#64748b;">
+              <div style="font-size:10px;color:#526177;">
                 <span x-text="ultimo.tipo"></span>
-                <span x-show="ultimo.tokens" style="color:#374151;">
+                <span x-show="ultimo.tokens" style="color:#4b586d;">
                   · <span x-text="ultimo.tokens"></span> tokens
                 </span>
               </div>
@@ -373,7 +373,7 @@
       <!-- Tab Vista — Fase 1C: vista previa referencial -->
       <!-- :class ternary and @click assignment break Alpine CSP; managed by _updateVistaCSS() -->
       <div class="p-tab-body" data-tab="vista">
-        <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Vista previa referencial</div>
+        <div style="font-size:11px;color:#3d53a2;font-weight:600;margin-bottom:8px;">Vista previa referencial</div>
         <div class="vista-selector">
           <button class="vista-btn active" data-vista="instagram" data-action="set-vista">📱 Instagram</button>
           <button class="vista-btn" data-vista="facebook"  data-action="set-vista">📘 Facebook</button>
@@ -384,7 +384,7 @@
 
       <!-- Tab Exportar — Fase 1C: paquete final -->
       <div class="p-tab-body" data-tab="export">
-        <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:8px;">Paquete de publicación</div>
+        <div style="font-size:11px;color:#3d53a2;font-weight:600;margin-bottom:8px;">Paquete de publicación</div>
         <!-- data-export-state toggled by _updateExportCSS() (x-if negation broken in Alpine CSP) -->
         <div data-export-state="none">
           <div class="nodo-empty" style="padding:14px 0;">
@@ -408,7 +408,7 @@
         </div>
 
         <!-- Continuidad visual -->
-        <div class="pnl-section" style="margin-top:14px;border-radius:6px;border:1px solid #1e2340;">
+        <div class="pnl-section" style="margin-top:14px;border-radius:6px;border:1px solid #dce4ef;">
           <div class="pnl-header">
             <span>🔗 Continuidad visual</span>
             <span class="pnl-chevron" data-open="▲" data-closed="▼" style="font-size:9px;">▼</span>
@@ -416,14 +416,14 @@
           <div class="pnl-body" x-show="sContVisual">
             <!-- compound/negation x-if break Alpine CSP — use precomputed noVisual/hasVisual props -->
             <template x-if="noVisual">
-              <div style="font-size:11px;color:#374151;text-align:center;padding:8px;">
+              <div style="font-size:11px;color:#4b586d;text-align:center;padding:8px;">
                 Sin contexto visual. Se genera automáticamente desde el storyboard.
               </div>
             </template>
             <template x-if="hasVisual">
               <div>
-                <div x-show="contextoVisual.paleta_general" style="font-size:10px;color:#94a3b8;margin-bottom:5px;">
-                  <span style="color:#818cf8;font-weight:700;">Paleta:</span>
+                <div x-show="contextoVisual.paleta_general" style="font-size:10px;color:#48576c;margin-bottom:5px;">
+                  <span style="color:#3d53a2;font-weight:700;">Paleta:</span>
                   <span x-text="contextoVisual.paleta_general"></span>
                 </div>
                 <!-- optional chaining breaks Alpine CSP — use precomputed hasColores prop -->
@@ -452,17 +452,17 @@
 </div>
 
 <!-- MODAL CREACIÓN RÁPIDA -->
-<div class="modal fade modal-dark" id="mRapido" tabindex="-1">
+<div class="modal fade estudio-modal" id="mRapido" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">
         <h5 class="modal-title" style="font-size:14px;font-weight:700;">
-          <i class="bi bi-lightning-charge-fill" style="color:#818cf8;"></i> Creación rápida
+          <i class="bi bi-lightning-charge-fill" style="color:#3d53a2;"></i> Creación rápida
         </h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
       <div class="modal-body">
-        <p style="font-size:11px;color:#818cf8;margin-bottom:14px;">
+        <p style="font-size:11px;color:#3d53a2;margin-bottom:14px;">
           Completa los 5 campos y el estudio genera el canvas automáticamente.
         </p>
         <div class="mb-3">
@@ -513,7 +513,7 @@
 </div>
 
 <!-- MODAL NUEVO PROYECTO -->
-<div class="modal fade modal-dark" id="mNuevo" tabindex="-1">
+<div class="modal fade estudio-modal" id="mNuevo" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">

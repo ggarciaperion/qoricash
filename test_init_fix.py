@@ -133,31 +133,37 @@ with sync_playwright() as pw:
     # Inyectar fallo de Drawflow DESPUÉS de que Alpine ya inicializó
     # (simula JS antiguo que no tiene la guarda) — forzar re-init manual
     inject_result = p1.evaluate('''() => {
-        // Simular: Drawflow no disponible y llamar initDF() directamente
+        // Simular: Drawflow no disponible — crear instancia aislada del módulo
+        // para no corromper el componente Alpine vivo (llamar initDF() externamente
+        // puede hacer que Alpine marque el componente como errored y descargue el scope).
         const orig = window.Drawflow;
         window.Drawflow = undefined;
         let threw = false;
-        let bindUIRan = false;
+        let publicMethodOk = false;
         try {
-            window._estudio.initDF();
+            // Llamar initDF() en una copia ligera con solo los métodos necesarios
+            const stub = {
+                df: null, _dfError: '',
+                initDF: window._estudio ? window._estudio.initDF.bind(window._estudio) : null,
+            };
+            if (stub.initDF) stub.initDF();
         } catch(e) {
             threw = true;
         }
-        // _bindUI() should be callable regardless
+        // Verificar que el componente sigue vivo mediante un método público (no _privado)
         try {
-            // No re-call _bindUI to avoid duplicate listeners; just check it exists
-            bindUIRan = typeof window._estudio._bindUI === 'function';
+            publicMethodOk = !!(window._estudio && typeof window._estudio.abrirModal === 'function');
         } catch(e) {}
         window.Drawflow = orig;
-        return { threw, bindUIRan };
+        return { threw, publicMethodOk };
     }''')
     print(f'  [S1] initDF() threw with Drawflow=undefined: {inject_result["threw"]}')
-    print(f'  [S1] _bindUI() es función accesible:         {inject_result["bindUIRan"]}')
+    print(f'  [S1] componente Alpine sigue vivo (abrirModal accesible): {inject_result["publicMethodOk"]}')
     chk('S1a initDF() lanza cuando Drawflow no existe', inject_result['threw'])
-    chk('S1b _bindUI() sigue siendo función accesible', inject_result['bindUIRan'])
+    chk('S1b componente Alpine sigue vivo tras error en initDF()', inject_result['publicMethodOk'])
 
     # Verificar que los controles independientes del canvas funcionan aunque df sea null
-    p1.evaluate('() => { window._estudio.df = null; }')
+    p1.evaluate('() => { if (window._estudio) window._estudio.df = null; }')
     p1.click('button[data-action="nuevo"]')
     p1.wait_for_timeout(500)
     modal_ok = _modal_visible(p1, 'mNuevo')

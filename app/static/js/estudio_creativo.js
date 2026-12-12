@@ -212,8 +212,8 @@ function estudio() {
             onchange="window._estudio.subirRecurso(this)">`;
         if ((d.recursos||[]).length>0) {
           h += d.recursos.map(r =>
-            `<div style="font-size:11px;color:#64748b;margin-top:4px;">
-              📎 <a href="${r.path}" target="_blank" style="color:#818cf8;">${r.nombre}</a>
+            `<div style="font-size:11px;color:#526177;margin-top:4px;">
+              📎 <a href="${r.path}" target="_blank" style="color:#3d53a2;">${r.nombre}</a>
             </div>`).join('');
         }
       } else if (t==='direccion_artistica') {
@@ -643,7 +643,7 @@ function estudio() {
         const titulo = this._escHtml(idea.titulo || '');
         const desc   = this._escHtml(idea.descripcion || '');
         const angulo = idea.angulo_sugerido
-          ? `<div style="font-size:9px;color:#38bdf8;margin-top:2px;">${this._escHtml(idea.angulo_sugerido)}</div>`
+          ? `<div style="font-size:9px;color:#146785;margin-top:2px;">${this._escHtml(idea.angulo_sugerido)}</div>`
           : '';
         return `<div class="idea-card">
   <div class="idea-pilar ${cls}">${label}</div>
@@ -667,7 +667,7 @@ function estudio() {
         return `<div class="proy-item${activo}" data-pid="${p.id}">
   <div class="nodo-dot ${dot}"></div>
   <span class="proy-nombre">${nombre}</span>
-  <span style="font-size:9px;color:#374151;">${fecha}</span>
+  <span style="font-size:9px;color:#4b586d;">${fecha}</span>
 </div>`;
       }).join('');
     },
@@ -825,8 +825,8 @@ function estudio() {
       if (resultado.propuesta_id) {
         return `<div style="text-align:center;padding:16px;">
           <div style="font-size:30px;margin-bottom:8px;">🎉</div>
-          <div style="font-size:13px;font-weight:700;color:#22c55e;margin-bottom:4px;">Propuesta #${resultado.propuesta_id} creada</div>
-          <div style="font-size:11px;color:#94a3b8;margin-bottom:12px;">${this.esc(resultado.mensaje||'')}</div>
+          <div style="font-size:13px;font-weight:700;color:#14704a;margin-bottom:4px;">Propuesta #${resultado.propuesta_id} creada</div>
+          <div style="font-size:11px;color:#48576c;margin-bottom:12px;">${this.esc(resultado.mensaje||'')}</div>
           <a href="${this.esc(resultado.url||'#')}" target="_blank" class="btn-sm2" style="font-size:11px;text-decoration:none;">
             <i class="bi bi-arrow-up-right-square"></i> Revisar propuesta
           </a></div>`;
@@ -843,12 +843,12 @@ function estudio() {
           `<div class="res-slide">
             <div class="res-slide-num">${s.numero}. ${this.esc(s.tipo||'')}</div>
             <div class="res-slide-titulo">${this.esc(s.titulo||'')}</div>
-            ${s.subtitulo ? `<div style="font-size:10px;color:#818cf8;">${this.esc(s.subtitulo)}</div>` : ''}
+            ${s.subtitulo ? `<div style="font-size:10px;color:#3d53a2;">${this.esc(s.subtitulo)}</div>` : ''}
             ${s.texto ? `<div class="res-slide-texto">${this.esc(s.texto)}</div>` : ''}
           </div>`
         ).join('');
         return `<div>
-          <div style="font-size:11px;color:#818cf8;font-weight:600;margin-bottom:5px;">
+          <div style="font-size:11px;color:#3d53a2;font-weight:600;margin-bottom:5px;">
             🗂 ${this.esc(resultado.titulo_carrusel||'Carrusel')}
           </div>
           <div class="res-slides">${slides}</div>
@@ -858,22 +858,22 @@ function estudio() {
       // Revisión editorial
       if (resultado.criterios) {
         const badge = resultado.aprobado
-          ? '<span style="color:#22c55e;font-weight:700;font-size:12px;">✓ APROBADO</span>'
-          : '<span style="color:#ef4444;font-weight:700;font-size:12px;">⚠ CON OBSERVACIONES</span>';
+          ? '<span style="color:#14704a;font-weight:700;font-size:12px;">✓ APROBADO</span>'
+          : '<span style="color:#b42335;font-weight:700;font-size:12px;">⚠ CON OBSERVACIONES</span>';
         const criterios = (resultado.criterios||[]).map(c =>
           `<div class="res-criterio ${c.resultado==='SI'?'ok':'warn'}">
             <span style="min-width:14px;">${c.resultado==='SI'?'✓':'✗'}</span>
-            <span style="min-width:120px;color:#94a3b8;">${this.esc(c.nombre||'')}</span>
+            <span style="min-width:120px;color:#48576c;">${this.esc(c.nombre||'')}</span>
             <span class="res-crit-obs">${this.esc(c.observacion||'')}</span>
           </div>`
         ).join('');
         const sugs = (resultado.sugerencias||[]);
         const sugsHtml = sugs.length ? `<ul class="res-sugs">${sugs.map(s=>`<li>${this.esc(s)}</li>`).join('')}</ul>` : '';
         const bloqueo = resultado.bloqueo && resultado.bloqueo !== 'null'
-          ? `<div style="color:#ef4444;font-size:10px;margin-top:5px;">⛔ ${this.esc(resultado.bloqueo)}</div>` : '';
+          ? `<div style="color:#b42335;font-size:10px;margin-top:5px;">⛔ ${this.esc(resultado.bloqueo)}</div>` : '';
         return `<div>
           ${badge}
-          <div style="font-size:11px;color:#94a3b8;margin:5px 0;">${this.esc(resultado.resumen||'')}</div>
+          <div style="font-size:11px;color:#48576c;margin:5px 0;">${this.esc(resultado.resumen||'')}</div>
           <div class="res-criterios">${criterios}</div>
           ${sugsHtml}${bloqueo}
         </div>`;
@@ -895,12 +895,12 @@ function estudio() {
         `<div class="artdir-fmt-row">
           <span class="artdir-fmt-tipo">${this.esc(f.tipo||'')}</span>
           <span class="artdir-fmt-ratio">${this.esc(f.ratio||'')}</span>
-          <span style="font-size:9px;color:#64748b;flex:1;text-align:right;">${this.esc(f.observacion||'')}</span>
+          <span style="font-size:9px;color:#526177;flex:1;text-align:right;">${this.esc(f.observacion||'')}</span>
         </div>`
       ).join('');
 
       return `<div>
-        <div style="font-size:11px;color:#d946ef;font-weight:700;margin-bottom:7px;">🎭 Dirección Artística</div>
+        <div style="font-size:11px;color:#943a94;font-weight:700;margin-bottom:7px;">🎭 Dirección Artística</div>
         <div class="artdir-grid">
           <div class="artdir-item full">
             <div class="artdir-label">Concepto visual</div>
@@ -971,7 +971,7 @@ function estudio() {
       const titulo = resultado.titulo || resultado.concepto_general || '';
       const escenas = resultado.escenas || [];
       const estados = {
-        pendiente:     {label:'Pendiente',    color:'#374151'},
+        pendiente:     {label:'Pendiente',    color:'#4b586d'},
         en_referencia: {label:'En referencia', color:'#92400e'},
         generado:      {label:'Generado',      color:'#1e3a5f'},
         aprobado:      {label:'Aprobado',      color:'#064e3b'},
@@ -995,7 +995,7 @@ function estudio() {
                     onblur="window._estudio.editarEscena(${idx},this.value)"
                     rows="3">${this.esc(desc)}</textarea>
           ${s.dialogo_voz ? `<div class="res-esc-dialogo">"${this.esc(s.dialogo_voz.substring(0,120))}"</div>` : ''}
-          ${promptEn ? `<div style="color:#6366f1;font-size:10px;margin-top:3px;font-style:italic;">${this.esc(promptEn.substring(0,120))}…</div>` : ''}
+          ${promptEn ? `<div style="color:#3856b1;font-size:10px;margin-top:3px;font-style:italic;">${this.esc(promptEn.substring(0,120))}…</div>` : ''}
           <div class="res-esc-ctrl">
             ${idx > 0 ? `<button title="Subir" onclick="window._estudio.moverEscena(${idx},-1)">↑</button>` : ''}
             ${`<button title="Bajar" onclick="window._estudio.moverEscena(${idx},1)">↓</button>`}
@@ -1008,9 +1008,9 @@ function estudio() {
 
       const notas = resultado.notas_produccion || resultado.paleta_general || '';
       return `<div>
-        ${titulo ? `<div style="font-size:11px;color:#818cf8;margin-bottom:5px;font-weight:600;">${this.esc(titulo)}</div>` : ''}
+        ${titulo ? `<div style="font-size:11px;color:#3d53a2;margin-bottom:5px;font-weight:600;">${this.esc(titulo)}</div>` : ''}
         <div class="res-escenas">${escsHtml}</div>
-        ${notas ? `<div style="font-size:10px;color:#64748b;margin-top:5px;">📝 ${this.esc(notas)}</div>` : ''}
+        ${notas ? `<div style="font-size:10px;color:#526177;margin-top:5px;">📝 ${this.esc(notas)}</div>` : ''}
         <div style="display:flex;gap:5px;margin-top:8px;flex-wrap:wrap;">
           <button class="btn-sm2" onclick="window._estudio.addEscena()">+ Agregar escena</button>
           <button class="btn-sm2" onclick="window._estudio.copiarTodosPrompts()">Copiar todos los prompts</button>
@@ -1263,7 +1263,7 @@ function estudio() {
         return `<div class="export-item">
           <div>
             <div class="export-item-label">${label}</div>
-            <div style="font-size:9px;color:#64748b;margin-top:2px;">${this.esc(preview)}${txt.length>80?'…':''}</div>
+            <div style="font-size:9px;color:#526177;margin-top:2px;">${this.esc(preview)}${txt.length>80?'…':''}</div>
           </div>
           <span class="export-item-copy" onclick="window._estudio.copiarTexto('${this.esc(txt).replace(/'/g,"\\'")}')">Copiar</span>
         </div>`;
@@ -1299,7 +1299,7 @@ function estudio() {
         h += `<div class="export-section"><div class="export-section-title">Recomendaciones</div>${recs}</div>`;
       }
 
-      return h || '<div style="font-size:11px;color:#64748b;text-align:center;padding:16px;">Sin contenido generado aún — ejecuta los nodos primero.</div>';
+      return h || '<div style="font-size:11px;color:#526177;text-align:center;padding:16px;">Sin contenido generado aún — ejecuta los nodos primero.</div>';
     },
 
     // ── utilities ─────────────────────────────────────────────────────────
@@ -1593,7 +1593,7 @@ function estudio() {
         if (tr && ctx.analisis) {
           const t = ctx.analisis.trend;
           tr.textContent = t === 'alza' ? '↑' : t === 'baja' ? '↓' : '→';
-          tr.style.color = t === 'alza' ? '#22c55e' : t === 'baja' ? '#ef4444' : '#94a3b8';
+          tr.style.color = t === 'alza' ? '#14704a' : t === 'baja' ? '#b42335' : '#48576c';
           tr.style.display = '';
         }
         if (pill) pill.title = this.mktTitle();
