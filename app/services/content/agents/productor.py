@@ -131,9 +131,12 @@ def _noticia_fallback_prompt(cat: str, topic: str, text_preview: str) -> str:
 def run(stage, pipeline):
     """
     Ejecuta el Productor / Director Visual.
+    En modo 'diario_v2': 5 piezas con imágenes Pillow reales + prompts.
     En modo 'diario': genera prompts Gemini/Flow para 6 piezas (sin Pillow).
     En modo estándar: genera imágenes Pillow + ContentProposal records.
     """
+    if pipeline.type == 'diario_v2':
+        return _run_diario_v2(stage, pipeline)
     if pipeline.type == 'diario':
         return _run_diario(stage, pipeline)
 
@@ -493,6 +496,214 @@ Devuelve un array JSON de {len(piezas_para_prompt)} objetos. Solo JSON."""
             'genera la imagen/video y cárgalo en "Adjuntar resultado".'
         ),
         'mode':      'diario',
+    }
+
+
+def _run_diario_v2(stage, pipeline):
+    """
+    Productor en modo diario_v2.
+    Lee las 5 piezas del Editor, genera:
+      - post/comercial: imagen Pillow (linkedin_card o instagram_post)
+      - carrusel: ZIP con portada + láminas + cierre via render_carousel_zip
+      - reel: story_cover + flow_prompt enriquecido
+    Crea un ContentProposal por pieza con imagen guardada y prompt visual.
+    Idempotente: salta piezas cuyo pilar ya existe en el pipeline.
+    """
+    from app.models.content_pipeline import PipelineStage
+    from app.models.content_proposal import ContentProposal, ContentBatch
+    from app.services.content.brand_templates import (
+        render_linkedin_card, render_instagram_post,
+        render_story_cover, render_carousel_zip as _render_carousel_zip,
+    )
+    from app.services.ai.client import ask_json, SONNET
+    from app.extensions import db
+    from pathlib import Path
+    import zipfile as _zipfile
+
+    editor_stage = PipelineStage.query.filter_by(
+        pipeline_id=pipeline.id, agent_role='editor',
+    ).first()
+    if not editor_stage or not editor_stage.output_data:
+        return {'ok': False, 'reason': 'El Editor no completó su etapa.', 'proposals': []}
+
+    editor_out = editor_stage.output_dict
+    piezas = editor_out.get('piezas', [])[:5]
+    if not piezas:
+        return {'ok': False, 'reason': 'El Editor no produjo piezas.', 'proposals': []}
+
+    # Idempotencia: pilares ya generados
+    existing_pilares = {
+        p.pilar for p in ContentProposal.query.filter_by(pipeline_id=pipeline.id).all()
+        if p.pilar
+    }
+
+    # Directorio de salida
+    try:
+        from flask import current_app
+        img_dir = Path(current_app.root_path) / 'static' / 'content' / 'img'
+    except Exception:
+        img_dir = Path(__file__).parents[4] / 'app' / 'static' / 'content' / 'img'
+    img_dir.mkdir(parents=True, exist_ok=True)
+
+    _pip_created_by = pipeline.created_by
+    db.session.close()
+
+    # Generar prompts visuales enriquecidos (Claude) para las piezas no-carrusel
+    piezas_para_prompt = [
+        {'pilar': p.get('pilar'), 'topic': p.get('topic'), 'texto': (p.get('text_body') or '')[:200]}
+        for p in piezas if p.get('formato', 'post') != 'carrusel'
+    ]
+    prompts_map = {}
+    if piezas_para_prompt:
+        try:
+            pr = ask_json(
+                f'Para estas {len(piezas_para_prompt)} piezas de Qoricash genera un flow_prompt '
+                f'visual autónomo (≥100 palabras) para cada una.\n\n'
+                f'{json.dumps(piezas_para_prompt, ensure_ascii=False)}\n\n'
+                f'Devuelve array JSON de objetos {{pilar, flow_prompt}}. Solo JSON.',
+                system=SYSTEM_DV, model=SONNET, max_tokens=3000,
+            )
+            if isinstance(pr, list):
+                prompts_map = {item.get('pilar'): item.get('flow_prompt', '') for item in pr}
+        except Exception as e:
+            log.warning(f'[Productor-v2] Claude prompts falló: {e}')
+
+    batch = ContentBatch(
+        created_by=_pip_created_by, count=len(piezas),
+        model_used='pipeline-diario_v2',
+        notes=f'Pipeline diario_v2 #{pipeline.id}',
+    )
+    db.session.add(batch)
+    db.session.flush()
+
+    sources = _collect_pipeline_sources(pipeline)
+    proposals_created = []
+
+    for pieza in piezas:
+        pilar   = pieza.get('pilar', '')
+        formato = pieza.get('formato', 'post')
+        canal   = pieza.get('canal', 'linkedin')
+        topic   = pieza.get('topic', '')
+        slides  = pieza.get('slides_content', [])
+
+        if pilar in existing_pilares:
+            log.info(f'[Productor-v2] pilar "{pilar}" ya existe — omitiendo')
+            continue
+
+        image_path   = None
+        image_format = 'png'
+        carousel_zip_path = None
+        flow_prompt  = prompts_map.get(pilar, '')
+
+        body_lines = [l.strip() for l in (pieza.get('text_body') or '').split('\n') if l.strip()][:3]
+
+        try:
+            if formato == 'carrusel' and slides:
+                zip_bytes, slide_names = _render_carousel_zip(
+                    proposal_id=0,
+                    topic=topic,
+                    slides=slides,
+                    cta=pieza.get('cta', ''),
+                    tag=(pilar or 'Carrusel').upper()[:12],
+                )
+                zip_name = f'carousel_{pipeline.id}_{pilar}.zip'
+                zip_path = img_dir / zip_name
+                with open(zip_path, 'wb') as f:
+                    f.write(zip_bytes)
+                carousel_zip_path = f'content/img/{zip_name}'
+
+                # Cover image = portada (first slide)
+                from app.services.content.brand_templates import render_carousel_slide
+                cover_bytes = render_carousel_slide(
+                    titulo=topic, cuerpo='', numero=0, total=len(slides),
+                    tag=(pilar or 'Carrusel').upper()[:12], is_cover=True,
+                )
+                cover_name = f'carousel_cover_{pipeline.id}_{pilar}.png'
+                with open(img_dir / cover_name, 'wb') as f:
+                    f.write(cover_bytes)
+                image_path   = f'content/img/{cover_name}'
+                image_format = 'carousel_zip'
+
+            elif formato == 'reel':
+                img_bytes    = render_story_cover(topic=topic, subtitle=pieza.get('cta', ''), tag='REEL')
+                fname        = f'reel_{pipeline.id}_{pilar}.png'
+                with open(img_dir / fname, 'wb') as f:
+                    f.write(img_bytes)
+                image_path   = f'content/img/{fname}'
+                image_format = 'png'
+
+            elif canal == 'instagram' or pilar in ('comunidad',):
+                img_bytes    = render_instagram_post(topic=topic, body_lines=body_lines,
+                                                     cta=pieza.get('cta', ''),
+                                                     tag=(pilar or '').upper()[:12])
+                fname        = f'ig_{pipeline.id}_{pilar}.png'
+                with open(img_dir / fname, 'wb') as f:
+                    f.write(img_bytes)
+                image_path   = f'content/img/{fname}'
+
+            else:
+                img_bytes    = render_linkedin_card(topic=topic, body_lines=body_lines,
+                                                    cta=pieza.get('cta', ''),
+                                                    tag=(pilar or '').upper()[:12])
+                fname        = f'li_{pipeline.id}_{pilar}.png'
+                with open(img_dir / fname, 'wb') as f:
+                    f.write(img_bytes)
+                image_path   = f'content/img/{fname}'
+
+        except Exception as e:
+            log.warning(f'[Productor-v2] imagen pilar={pilar}: {e}')
+
+        p = ContentProposal(
+            batch_id         = batch.id,
+            pipeline_id      = pipeline.id,
+            pilar            = pilar,
+            network          = canal,
+            delivery_type    = 'comercial' if pilar in ('marca', 'comercial') else 'noticia',
+            noticia_category = pilar if pilar in ('mercados', 'educacion', 'comunidad') else None,
+            topic            = topic,
+            tag              = (pilar or '').capitalize(),
+            objective        = pieza.get('objetivo', ''),
+            audience         = pieza.get('audiencia', ''),
+            text_body        = pieza.get('text_body', ''),
+            cta              = pieza.get('cta', ''),
+            hashtags         = pieza.get('hashtags', '#qoricash'),
+            visual_idea      = f'Imagen para pieza de {pilar}',
+            flow_prompt      = flow_prompt or _noticia_fallback_prompt(
+                pilar, topic, (pieza.get('text_body') or '')[:200]),
+            image_path       = image_path,
+            image_format     = image_format,
+            resource_status  = 'recurso_cargado' if image_path else 'prompt_listo',
+            status           = 'borrador',
+            objetivo_metrica = pieza.get('objetivo_metrica', 'guardado'),
+            hipotesis_editorial = pieza.get('hipotesis', ''),
+        )
+        if slides:
+            p.script_scenes = json.dumps(slides, ensure_ascii=False)
+        if carousel_zip_path:
+            # Guardamos la ruta del ZIP en visual_idea para descarga
+            p.visual_idea = carousel_zip_path
+        if sources:
+            p.sources = json.dumps(sources, ensure_ascii=False)
+        db.session.add(p)
+        db.session.flush()
+        existing_pilares.add(pilar)
+        proposals_created.append({
+            'proposal_id':   p.id,
+            'pilar':         pilar,
+            'formato':       formato,
+            'image_path':    image_path,
+            'carousel_zip':  carousel_zip_path,
+            'resource_status': p.resource_status,
+        })
+
+    db.session.commit()
+
+    return {
+        'ok':        True,
+        'proposals': proposals_created,
+        'batch_id':  batch.id,
+        'mode':      'diario_v2',
+        'note':      f'{len(proposals_created)} piezas generadas con imágenes Pillow y prompts visuales.',
     }
 
 

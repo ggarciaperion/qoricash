@@ -1749,3 +1749,312 @@ function estudio() {
 
 // Register with Alpine CSP build (x-data="estudio" without invocation parens)
 document.addEventListener('alpine:init', () => Alpine.data('estudio', estudio));
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BANDEJA DE PROPUESTAS — Oficina de Marketing Automatizada
+// Vanilla JS (no Alpine) para evitar limitaciones CSP en el módulo principal.
+// ══════════════════════════════════════════════════════════════════════════════
+
+(function () {
+  'use strict';
+
+  const PILAR_ICONS = {
+    mercados:  'bi-graph-up-arrow',
+    educacion: 'bi-mortarboard',
+    marca:     'bi-gem',
+    comercial: 'bi-megaphone',
+    comunidad: 'bi-people',
+  };
+  const METRICA_ICONS = {
+    guardado:   'bi-bookmark',
+    compartido: 'bi-share',
+    comentario: 'bi-chat',
+    clic:       'bi-cursor',
+  };
+  const STATUS_LABEL = {
+    borrador:   'Borrador',
+    aprobado:   'Aprobado',
+    rechazado:  'Descartado',
+    programado: 'Programado',
+  };
+
+  const _esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+  function _post(url, data) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': (typeof CSRF !== 'undefined' ? CSRF : '') },
+      body: JSON.stringify(data || {}),
+    }).then(r => r.json());
+  }
+
+  function _cardHtml(p) {
+    const pilarCls  = `bd-pilar-${p.pilar || 'comercial'}`;
+    const icon      = PILAR_ICONS[p.pilar] || 'bi-file-text';
+    const canalIcon = {linkedin:'bi-linkedin', instagram:'bi-instagram', facebook:'bi-facebook',
+                       reel:'bi-camera-video'}[p.canal] || 'bi-megaphone';
+    const statusCls = { aprobado: 'aprobado', rechazado: 'rechazado', borrador: '' }[p.status] || '';
+    const metricaIcon = METRICA_ICONS[p.objetivo_metrica] || 'bi-bookmark';
+
+    const imgHtml = p.image_url
+      ? `<img src="${_esc(p.image_url)}" alt="Vista previa" loading="lazy">`
+      : `<div class="bd-preview-placeholder"><i class="bi ${icon}"></i><span>Sin imagen aún</span></div>`;
+
+    const revNota = p.revisor_notas
+      ? `<div class="bd-revisor-nota">${_esc(p.revisor_notas.substring(0,120))}</div>` : '';
+
+    const corrBadge = p.correcciones && p.correcciones.length
+      ? `<div class="bd-correccion-badge"><i class="bi bi-wrench"></i> ${p.correcciones.length} corrección(es) aplicada(s)</div>` : '';
+
+    const metHtml = p.objetivo_metrica
+      ? `<div class="bd-metrica"><i class="bi ${metricaIcon}"></i> Meta: ${_esc(p.objetivo_metrica)}</div>` : '';
+
+    const statusBadgeColor = { aprobado:'#14704a', rechazado:'#b42335', borrador:'#526177' }[p.status] || '#526177';
+
+    return `
+<div class="bd-card ${statusCls}" data-proposal-id="${p.id}">
+  <div class="bd-card-header">
+    <span class="bd-pilar-badge ${pilarCls}"><i class="bi ${icon}"></i> ${_esc(p.pilar || '—')}</span>
+    <span class="bd-card-topic" title="${_esc(p.topic)}">${_esc(p.topic)}</span>
+    <i class="bi ${canalIcon} bd-canal-icon" title="${_esc(p.canal)}"></i>
+  </div>
+  <div class="bd-card-preview" onclick="window._bandeja.verPreview(${p.id})" title="Ver copia completa">
+    ${imgHtml}
+    ${p.carousel_zip_url ? '<span style="position:absolute;top:4px;right:4px;background:#3856b1;color:#fff;font-size:9px;padding:2px 6px;border-radius:4px;">CARRUSEL</span>' : ''}
+  </div>
+  <div class="bd-card-body">
+    <div class="bd-copy-text">${_esc(p.text_body)}</div>
+    ${metHtml}
+    ${revNota}
+    ${corrBadge}
+    <div style="font-size:9px;color:${statusBadgeColor};margin-top:4px;font-weight:600;">${_esc(STATUS_LABEL[p.status] || p.status)}</div>
+  </div>
+  <div class="bd-card-actions">
+    ${p.status !== 'aprobado' && p.status !== 'rechazado'
+      ? `<button class="bd-btn aprobar" onclick="window._bandeja.aprobar(${p.id})"><i class="bi bi-check-lg"></i> Aprobar</button>
+         <button class="bd-btn ajuste"   onclick="window._bandeja.pedirAjuste(${p.id},'${_esc(p.text_body).replace(/'/g,"\\'")}')"><i class="bi bi-pencil"></i> Ajustar</button>
+         <button class="bd-btn descartar" onclick="window._bandeja.descartar(${p.id})"><i class="bi bi-x-lg"></i> Descartar</button>`
+      : ''}
+    <button class="bd-btn canvas" onclick="window._bandeja.abrirCanvas(${p.id})"><i class="bi bi-diagram-3"></i> Canvas</button>
+    <button class="bd-btn" onclick="window._bandeja.descargar(${p.id})" title="Descargar ZIP"><i class="bi bi-download"></i></button>
+    ${p.carousel_zip_url ? `<a class="bd-btn" href="${_esc(p.carousel_zip_url)}" download title="Descargar carrusel ZIP"><i class="bi bi-files"></i></a>` : ''}
+  </div>
+</div>`;
+  }
+
+  const _bandeja = {
+    _proposals: [],
+    _collapsed: false,
+    _diagVisible: false,
+
+    async init() {
+      await this.cargar();
+    },
+
+    async cargar() {
+      const loading = document.getElementById('bdLoading');
+      const cards   = document.getElementById('bdCards');
+      const empty   = document.getElementById('bdEmpty');
+      if (loading) loading.style.display = '';
+      if (cards)   cards.style.display   = 'none';
+      if (empty)   empty.style.display   = 'none';
+
+      try {
+        const r = await fetch('/contenido/api/bandeja-hoy');
+        const d = await r.json();
+        this._lastData = d;
+        this._renderStatus(d);
+
+        if (!d.proposals || d.proposals.length === 0) {
+          if (loading) loading.style.display = 'none';
+          if (empty)   empty.style.display   = '';
+          return;
+        }
+
+        this._proposals = d.proposals;
+        const html = d.proposals.map(p => _cardHtml(p)).join('');
+        if (cards) { cards.innerHTML = html; cards.style.display = ''; }
+        if (loading) loading.style.display = 'none';
+
+      } catch (e) {
+        if (loading) { loading.innerHTML = `<span style="color:#b42335;">Error al cargar: ${_esc(String(e))}</span>`; }
+      }
+    },
+
+    _renderStatus(d) {
+      const badge = document.getElementById('bdStatusBadge');
+      const fecha = document.getElementById('bdFecha');
+      const btnForzar = document.getElementById('bdBtnForzar');
+      if (fecha) fecha.textContent = d.fecha || '';
+
+      const labels = { listo:'Listo', generando:'Generando…', parcial:'Parcial', error:'Error', sin_entrega:'Sin entrega' };
+      if (badge) {
+        badge.textContent = labels[d.status] || d.status;
+        badge.className   = `bandeja-badge ${d.status || ''}`;
+      }
+      if (btnForzar) btnForzar.style.display = (d.status === 'sin_entrega' || d.status === 'error') ? '' : 'none';
+    },
+
+    async aprobar(id) {
+      const r = await _post(`/contenido/api/propuesta/${id}/bandeja-aprobar`);
+      if (r.ok) this._refreshCard(id, 'aprobado');
+    },
+
+    async descartar(id) {
+      if (!confirm('¿Descartar esta propuesta?')) return;
+      const r = await _post(`/contenido/api/propuesta/${id}/bandeja-descartar`);
+      if (r.ok) this._refreshCard(id, 'rechazado');
+    },
+
+    async pedirAjuste(id, textoActual) {
+      this._showAjusteModal(id, textoActual);
+    },
+
+    _showAjusteModal(id, textoActual) {
+      const existing = document.getElementById('bdAjusteModal');
+      if (existing) existing.remove();
+
+      const div = document.createElement('div');
+      div.id = 'bdAjusteModal';
+      div.className = 'bd-ajuste-modal';
+      div.innerHTML = `
+<div class="bd-ajuste-box">
+  <h4><i class="bi bi-pencil-square"></i> Solicitar ajuste</h4>
+  <p style="font-size:11px;color:#526177;margin:0 0 10px;">
+    Indica qué quieres cambiar. El agente revisará y entregará una nueva versión.
+  </p>
+  <textarea id="bdAjusteText" placeholder="Ej: El gancho es muy genérico. Hazlo más concreto con el dato del TC de hoy."></textarea>
+  <div class="bd-ajuste-actions">
+    <button class="bd-btn" onclick="document.getElementById('bdAjusteModal').remove()">Cancelar</button>
+    <button class="bd-btn aprobar" id="bdAjusteEnviar"><i class="bi bi-send"></i> Enviar ajuste</button>
+  </div>
+</div>`;
+      document.body.appendChild(div);
+
+      document.getElementById('bdAjusteEnviar').addEventListener('click', async () => {
+        const instruccion = document.getElementById('bdAjusteText').value.trim();
+        if (!instruccion) return;
+        const btn = document.getElementById('bdAjusteEnviar');
+        btn.disabled = true; btn.textContent = 'Ajustando…';
+        try {
+          const r = await _post(`/contenido/api/propuesta/${id}/bandeja-ajuste`, { instruccion });
+          if (r.ok) {
+            div.remove();
+            await this.cargar();
+          } else {
+            btn.disabled = false; btn.textContent = 'Error — reintentar';
+          }
+        } catch(e) { btn.disabled = false; btn.textContent = 'Error'; }
+      });
+    },
+
+    async abrirCanvas(id) {
+      const r = await _post(`/contenido/api/propuesta/${id}/abrir-canvas`);
+      if (r.ok) {
+        // Si el Estudio está abierto, cargar el proyecto en el canvas
+        if (window._estudio && r.proyecto_id) {
+          window._estudio.cargarProy(r.proyecto_id);
+        }
+        this.toggle(false);  // colapsar bandeja para mostrar canvas
+      }
+    },
+
+    descargar(id) {
+      window.location.href = `/contenido/api/propuesta/${id}/bandeja-descargar`;
+    },
+
+    verPreview(id) {
+      const p = this._proposals.find(x => x.id === id);
+      if (!p) return;
+      const win = window.open('', '_blank');
+      if (!win) return;
+      const slides = p.slides && p.slides.length
+        ? p.slides.map((s, i) => `<div style="margin-top:16px;padding:12px;background:#f7f9fc;border-radius:8px;">
+            <b style="font-size:12px;">Lámina ${i+1}: ${_esc(s.titulo||'')}</b><br>
+            <span style="font-size:11px;color:#526177;">${_esc(s.cuerpo||'')}</span>
+          </div>`).join('')
+        : '';
+      win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${_esc(p.topic)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:680px;margin:40px auto;padding:20px;color:#243249;}
+img{max-width:100%;border-radius:8px;}h2{font-size:18px;}
+.meta{font-size:11px;color:#526177;margin-bottom:16px;}
+.copy{font-size:13px;line-height:1.6;white-space:pre-wrap;background:#f7f9fc;padding:16px;border-radius:8px;}</style>
+</head><body>
+<h2>${_esc(p.topic)}</h2>
+<div class="meta">Pilar: ${_esc(p.pilar)} · Canal: ${_esc(p.canal)} · Meta: ${_esc(p.objetivo_metrica)}</div>
+${p.image_url ? `<img src="${_esc(p.image_url)}" alt="Imagen">` : ''}
+<div class="copy">${_esc(p.text_body)}</div>
+${p.cta ? `<p style="font-size:12px;color:#3856b1;margin-top:12px;">CTA: ${_esc(p.cta)}</p>` : ''}
+${p.hashtags ? `<p style="font-size:11px;color:#526177;">${_esc(p.hashtags)}</p>` : ''}
+${slides ? `<h3 style="font-size:14px;margin-top:20px;">Láminas del carrusel</h3>${slides}` : ''}
+${p.flow_prompt ? `<details style="margin-top:16px;"><summary style="font-size:11px;cursor:pointer;">Prompt visual</summary>
+<pre style="font-size:10px;color:#526177;white-space:pre-wrap;background:#f2f5fa;padding:12px;border-radius:6px;">${_esc(p.flow_prompt)}</pre></details>` : ''}
+${p.sources && p.sources.length ? `<div style="margin-top:12px;font-size:10px;color:#4b586d;">Fuentes: ${p.sources.map(s=>`<a href="${_esc(s.url||'#')}">${_esc(s.title||s.url)}</a>`).join(', ')}</div>` : ''}
+</body></html>`);
+    },
+
+    async forzarGeneracion() {
+      const btn = document.getElementById('bdBtnForzar');
+      if (btn) { btn.disabled = true; btn.textContent = 'Generando…'; }
+      try {
+        const r = await _post('/contenido/api/bandeja/forzar', { force: false });
+        if (!r.ok && r.msg) alert(r.msg);
+        await this.cargar();
+      } catch (e) {
+        alert('Error al generar: ' + e);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Generar ahora'; }
+      }
+    },
+
+    toggle(forcedOpen) {
+      const wrap = document.getElementById('bandejaWrap');
+      const icon = document.getElementById('bdToggleIcon');
+      if (!wrap) return;
+      if (forcedOpen === false) {
+        wrap.classList.add('collapsed');
+        this._collapsed = true;
+      } else {
+        this._collapsed = !this._collapsed;
+        wrap.classList.toggle('collapsed', this._collapsed);
+      }
+      if (icon) {
+        icon.className = this._collapsed ? 'bi bi-chevron-down' : 'bi bi-chevron-up';
+      }
+    },
+
+    async toggleDiag() {
+      this._diagVisible = !this._diagVisible;
+      const panel = document.getElementById('bdDiagPanel');
+      if (!panel) return;
+      if (this._diagVisible) {
+        const r = await fetch('/contenido/api/bandeja-hoy?diagnostico=1');
+        const d = await r.json();
+        const pre = document.getElementById('bdDiagText');
+        if (pre) pre.textContent = JSON.stringify(d.diagnostico || d, null, 2);
+        panel.style.display = '';
+      } else {
+        panel.style.display = 'none';
+      }
+    },
+
+    _refreshCard(id, newStatus) {
+      const p = this._proposals.find(x => x.id === id);
+      if (p) p.status = newStatus;
+      const wrap = document.querySelector(`.bd-card[data-proposal-id="${id}"]`);
+      if (!wrap) return;
+      // Update status and action buttons by re-rendering the card
+      this.cargar();  // simplest: full reload
+    },
+  };
+
+  // Auto-inicializar cuando el DOM esté listo
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => _bandeja.init());
+  } else {
+    _bandeja.init();
+  }
+
+  window._bandeja = _bandeja;
+})();

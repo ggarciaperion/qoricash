@@ -53,6 +53,53 @@
     </button>
   </div>
 
+  <!-- BANDEJA DE PROPUESTAS HOY -->
+  <div id="bandejaWrap" class="bandeja-wrap">
+    <div class="bandeja-header">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="bandeja-titulo">Propuestas de hoy</span>
+        <span id="bdFecha" class="bandeja-fecha"></span>
+        <span id="bdStatusBadge" class="bandeja-badge"></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:7px;">
+        <button id="bdBtnForzar" class="btn-sm2" onclick="window._bandeja.forzarGeneracion()"
+                style="font-size:10px;display:none;">
+          <i class="bi bi-arrow-clockwise"></i> Generar ahora
+        </button>
+        <button class="btn-sm2" onclick="window._bandeja.toggleDiag()"
+                style="font-size:10px;" id="bdBtnDiag">
+          <i class="bi bi-terminal"></i> Diagnóstico
+        </button>
+        <button class="btn-sm2" onclick="window._bandeja.toggle()"
+                style="font-size:10px;padding:3px 9px;" id="bdBtnToggle" title="Ocultar bandeja">
+          <i class="bi bi-chevron-up" id="bdToggleIcon"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Panel de diagnóstico -->
+    <div id="bdDiagPanel" style="display:none;padding:8px 14px;background:#f2f5fa;border-bottom:1px solid #dce4ef;">
+      <pre id="bdDiagText" style="font-size:10px;color:#526177;margin:0;white-space:pre-wrap;max-height:160px;overflow-y:auto;"></pre>
+    </div>
+
+    <!-- Lista de propuestas -->
+    <div id="bdContent" class="bandeja-content">
+      <div id="bdLoading" style="text-align:center;padding:24px;color:#526177;font-size:11px;">
+        <div class="spi" style="border-top-color:#3856b1;"></div> Cargando propuestas…
+      </div>
+      <div id="bdCards" class="bandeja-cards" style="display:none;"></div>
+      <div id="bdEmpty" style="display:none;text-align:center;padding:28px;color:#4b586d;font-size:11px;">
+        <i class="bi bi-inbox" style="font-size:28px;display:block;margin-bottom:8px;"></i>
+        <span id="bdEmptyMsg">No hay propuestas para hoy.</span><br>
+        <button class="btn-sm2" onclick="window._bandeja.forzarGeneracion()"
+                style="margin-top:12px;font-size:11px;">
+          <i class="bi bi-stars"></i> Generar propuestas de hoy
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CUERPO PRINCIPAL: canvas + paneles -->
   <!-- BODY -->
   <div class="estudio-body">
 

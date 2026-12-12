@@ -87,10 +87,14 @@ class ContentProposal(db.Model):
     correcciones     = db.Column(db.Text)   # JSON list of correction strings
     retry_count      = db.Column(db.Integer, default=0)
 
+    # Métrica y hipótesis editorial (diario_v2)
+    objetivo_metrica    = db.Column(db.String(30))  # guardado|compartido|comentario|clic
+    hipotesis_editorial = db.Column(db.Text)
+
     # ── Estudio Creativo — proyecto canvas ────────────────────────────────────
     proyecto_id  = db.Column(db.Integer, db.ForeignKey('creative_projects.id'), nullable=True)
     pilar        = db.Column(db.String(50), nullable=True)
-    # mercados | educacion | marca | comercial | interaccion
+    # mercados | educacion | marca | comercial | comunidad | interaccion
     red_social   = db.Column(db.String(30), nullable=True)
     # instagram | facebook | linkedin | whatsapp | youtube
     formato      = db.Column(db.String(30), nullable=True)

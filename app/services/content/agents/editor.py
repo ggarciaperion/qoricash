@@ -35,10 +35,13 @@ def run(stage, pipeline, input_type='analista'):
     """
     Ejecuta el Editor.
 
-    input_type: 'analista'     — lee output del Analista
-                'creativo'     — lee output del Creativo
-                'investigador' — modo diario: 3 posts LinkedIn 80-140 palabras
+    input_type: 'analista'          — lee output del Analista
+                'creativo'          — lee output del Creativo
+                'investigador'      — modo diario: 3 posts LinkedIn
+                'director_editorial'— modo diario_v2: 5 piezas por pilar
     """
+    if input_type == 'director_editorial':
+        return _run_diario_v2(stage, pipeline)
     if input_type == 'investigador':
         return _run_diario(stage, pipeline)
 
@@ -303,3 +306,106 @@ def _build_creativo_context(data: dict) -> str:
                 f'   CTA: {idea.get("cta","")}'
             )
     return '\n'.join(parts)
+
+
+# ── Modo diario_v2 ────────────────────────────────────────────────────────────
+
+SYSTEM_V2 = """Eres el Editor de Qoricash, casa de cambio digital peruana.
+
+Recibes el brief del Director Editorial y escribes el copy final de cada pieza.
+
+REGLAS:
+- Español peruano natural. Máximo 2 emojis estratégicos por pieza.
+- No inventas datos que no están en el brief. Si el brief tiene un dato de mercado,
+  úsalo. Si no lo tiene, no lo fabricas.
+- El gancho debe prometer algo que la pieza realmente cumpla.
+- Siempre distingue la tasa BCRP (referencial) de la tasa comercial Qoricash.
+- Para carruseles: una lámina por punto clave, máximo 5 láminas + portada + cierre.
+- Para posts: 150-300 palabras en LinkedIn, 80-150 en Instagram/Facebook.
+- El CTA debe ser coherente con el objetivo de la pieza.
+"""
+
+
+def _run_diario_v2(stage, pipeline):
+    """
+    Editor en modo diario_v2.
+    Lee los 5 briefs del Director Editorial y produce el copy final por pieza.
+    Carruseles incluyen slides_content lista de dicts {titulo, cuerpo}.
+    """
+    from app.models.content_pipeline import PipelineStage
+    from app.services.ai.client import ask_json, SONNET
+
+    de_stage = PipelineStage.query.filter_by(
+        pipeline_id=pipeline.id,
+        agent_role='director_editorial',
+    ).first()
+
+    if not de_stage or not de_stage.output_data:
+        return {'ok': False, 'reason': 'No hay output del Director Editorial.', 'piezas': []}
+
+    de_out = de_stage.output_dict
+    briefs = de_out.get('briefs', [])
+
+    if not briefs:
+        return {'ok': False, 'reason': 'Director Editorial no entregó briefs.', 'piezas': []}
+
+    briefs_json = json.dumps(briefs, ensure_ascii=False, indent=2)
+
+    prompt = f"""Tienes estos {len(briefs)} briefs del Director Editorial:
+
+{briefs_json}
+
+Para cada brief escribe el copy final completo.
+
+Devuelve un array JSON de {len(briefs)} objetos con esta estructura:
+{{
+  "pilar": "mercados|educacion|marca|comercial|comunidad",
+  "topic": "título de la pieza",
+  "canal": "linkedin|instagram|facebook",
+  "formato": "post|carrusel|reel",
+  "audiencia": "audiencia descrita en el brief",
+  "text_body": "copy completo listo para publicar (\\n para saltos de línea reales)",
+  "cta": "llamada a la acción (máx 40 chars)",
+  "hashtags": "#qoricash #tipodecambio ...",
+  "objetivo": "objetivo de la pieza",
+  "objetivo_metrica": "guardado|compartido|comentario|clic",
+  "hipotesis": "hipótesis editorial del brief",
+  "slides_content": [
+    {{"titulo": "Lámina 1", "cuerpo": "texto de la lámina"}}
+  ]
+}}
+
+Notas:
+- Para posts: slides_content puede ser [] vacío.
+- Para carruseles: incluye portada (lámina 0) + 3-4 láminas de contenido + cierre con CTA.
+  El text_body del carrusel es el caption para la publicación (80-120 palabras).
+- Para reels: slides_content contiene las escenas del guion.
+- Asegúrate de que text_body esté completo y listo para publicar sin edición adicional.
+
+Solo JSON."""
+
+    try:
+        from app.extensions import db
+        db.session.close()
+    except Exception:
+        pass
+
+    try:
+        result = ask_json(prompt, system=SYSTEM_V2, model=SONNET, max_tokens=5000)
+        if isinstance(result, dict):
+            piezas = result.get('piezas') or list(result.values())[0] if result else []
+        else:
+            piezas = result if isinstance(result, list) else []
+
+        if not piezas:
+            raise ValueError('El Editor no devolvió piezas.')
+
+        return {
+            'ok':     True,
+            'piezas': piezas[:5],
+            'mode':   'diario_v2',
+        }
+
+    except Exception as e:
+        log.error(f'[Editor-v2] Claude error: {e}', exc_info=True)
+        return {'ok': False, 'reason': f'Error del Editor v2: {str(e)}', 'piezas': []}

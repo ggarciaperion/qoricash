@@ -78,6 +78,145 @@ def _load_logo(size_px: int = 80):
     return None
 
 
+def render_carousel_slide(titulo: str, cuerpo: str, numero: int, total: int,
+                          tag: str = '', is_cover: bool = False,
+                          is_cta: bool = False, cta: str = '') -> bytes:
+    """
+    Genera una lámina cuadrada (1080×1080) para carrusel de Instagram/LinkedIn.
+    is_cover=True → portada con diseño especial.
+    is_cta=True   → lámina de cierre con CTA.
+    """
+    from PIL import Image, ImageDraw
+
+    W = H = 1080
+    img  = Image.new('RGB', (W, H), C_NAVY)
+    draw = ImageDraw.Draw(img)
+
+    if is_cover:
+        # Portada: acento teal prominente en la parte superior
+        draw.rectangle([0, 0, W, 340], fill=C_NAVY2)
+        draw.rectangle([0, 338, W, 346], fill=C_TEAL)
+        draw.rectangle([0, 0, 10, H], fill=C_TEAL)
+
+        # Tag
+        if tag:
+            tag_font = _load_font(22)
+            bbox = draw.textbbox((0, 0), tag.upper(), font=tag_font)
+            tw = bbox[2] - bbox[0]
+            _draw_rounded_rect(draw, [48, 52, 48 + tw + 28, 52 + 36], C_TEAL, radius=8)
+            draw.text((62, 56), tag.upper(), font=tag_font, fill=C_NAVY)
+
+        title_font = _load_font(60, bold=True)
+        title_lines = _wrap_text(titulo, title_font, W - 120, draw)
+        title_y = 390
+        for i, line in enumerate(title_lines[:3]):
+            draw.text((54, title_y + i * 76), line, font=title_font, fill=C_WHITE)
+
+        # Indicador de carrusel
+        ind_font = _load_font(24)
+        draw.text((54, H - 100), f'Desliza para ver  ›', font=ind_font, fill=C_TEAL)
+
+    elif is_cta:
+        # Cierre: fondo teal, CTA grande
+        draw.rectangle([0, 0, W, H], fill=C_TEAL)
+        draw.rectangle([0, 0, 10, H], fill=C_NAVY)
+
+        cta_font = _load_font(54, bold=True)
+        cta_text = cta or 'Escríbenos por WhatsApp'
+        cta_lines = _wrap_text(cta_text, cta_font, W - 120, draw)
+        cta_y = H // 2 - len(cta_lines) * 40
+        for i, line in enumerate(cta_lines[:3]):
+            draw.text((54, cta_y + i * 72), line, font=cta_font, fill=C_NAVY)
+
+        web_font = _load_font(30)
+        draw.text((54, cta_y + len(cta_lines[:3]) * 72 + 24),
+                  'qoricash.pe', font=web_font, fill=C_NAVY2)
+
+    else:
+        # Lámina de contenido
+        draw.rectangle([0, 0, W, 10], fill=C_TEAL)
+        draw.rectangle([0, 0, 10, H], fill=C_TEAL)
+
+        # Número de lámina
+        num_font = _load_font(22)
+        draw.text((54, 32), f'{numero}/{total}', font=num_font, fill=(100, 180, 160))
+
+        # Título de lámina
+        tit_font = _load_font(42, bold=True)
+        tit_lines = _wrap_text(titulo, tit_font, W - 120, draw)
+        tit_y = 90
+        for i, line in enumerate(tit_lines[:2]):
+            draw.text((54, tit_y + i * 54), line, font=tit_font, fill=C_TEAL)
+
+        # Separador
+        sep_y = tit_y + len(tit_lines[:2]) * 54 + 20
+        draw.rectangle([54, sep_y, W - 54, sep_y + 2], fill=(40, 80, 70))
+
+        # Cuerpo
+        body_font = _load_font(32)
+        body_y = sep_y + 30
+        for line in (cuerpo or '').split('\n'):
+            wrapped = _wrap_text(line.strip(), body_font, W - 108, draw)
+            for wl in wrapped[:3]:
+                if body_y > H - 120:
+                    break
+                draw.text((54, body_y), wl, font=body_font, fill=C_LGRAY)
+                body_y += 46
+
+    # Logo en todas las láminas
+    logo = _load_logo(56)
+    if logo:
+        lx = W - logo.width - 40
+        ly = H - logo.height - 32
+        img.paste(logo, (lx, ly), logo)
+
+    buf = io.BytesIO()
+    img.save(buf, format='PNG', optimize=True)
+    return buf.getvalue()
+
+
+def render_carousel_zip(proposal_id: int, topic: str, slides: list,
+                        cta: str = '', tag: str = '') -> tuple:
+    """
+    Genera todas las láminas de un carrusel y devuelve (zip_bytes, [slide_paths]).
+    slides: list of {titulo: str, cuerpo: str}
+    """
+    import zipfile
+
+    total_content = len(slides)
+    total_slides  = 1 + total_content + 1   # portada + contenido + cierre
+    slide_images  = []
+
+    # Portada
+    slide_images.append(('portada.png', render_carousel_slide(
+        titulo=topic, cuerpo='', numero=0, total=total_content,
+        tag=tag, is_cover=True,
+    )))
+
+    # Láminas de contenido
+    for i, slide in enumerate(slides[:5], 1):
+        slide_images.append((f'lamina_{i:02d}.png', render_carousel_slide(
+            titulo=slide.get('titulo', f'Punto {i}'),
+            cuerpo=slide.get('cuerpo', ''),
+            numero=i, total=total_content,
+        )))
+
+    # Cierre CTA
+    slide_images.append((f'cierre.png', render_carousel_slide(
+        titulo='', cuerpo='', numero=0, total=0,
+        is_cta=True, cta=cta,
+    )))
+
+    # Empaquetar ZIP
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for fname, img_bytes in slide_images:
+            zf.writestr(fname, img_bytes)
+    zip_bytes = buf.getvalue()
+
+    return zip_bytes, [fname for fname, _ in slide_images]
+
+
 def _draw_rounded_rect(draw, xy, fill, radius=16):
     """Dibuja un rectángulo con bordes redondeados."""
     from PIL import ImageDraw

@@ -32,15 +32,25 @@ PIPELINE_SEQUENCES = {
         'productor',      # 4 — director visual: prompts Gemini/Flow (sin Pillow)
         'revisor',        # 5 — revisión con correcciones y límite de reintentos
     ],
+    # diario_v2: 5 pilares, Director Editorial, imágenes Pillow reales.
+    # Reemplaza diario en el scheduler automático.
+    'diario_v2': [
+        'investigador',       # 1 — research: noticias + TC + datos de mercado
+        'director_editorial', # 2 — selecciona 5 ángulos (1 por pilar)
+        'editor',             # 3 — copy final para cada pieza (texto + CTA)
+        'productor',          # 4 — imágenes Pillow + prompts visuales
+        'revisor',            # 5 — revisión factual + editorial + corrección
+    ],
 }
 
 AGENT_LABELS = {
-    'investigador': 'Investigador de actualidad',
-    'analista':     'Analista económico',
-    'creativo':     'Creativo comercial',
-    'editor':       'Editor de redes',
-    'productor':    'Productor visual',
-    'revisor':      'Revisor y coordinador',
+    'investigador':       'Investigador de actualidad',
+    'director_editorial': 'Director Editorial',
+    'analista':           'Analista económico',
+    'creativo':           'Creativo comercial',
+    'editor':             'Editor de redes',
+    'productor':          'Productor visual',
+    'revisor':            'Revisor y coordinador',
 }
 
 
@@ -365,6 +375,10 @@ def _dispatch_agent(stage, pipeline, user_instruction='', user_urls=None):
         from app.services.content.agents.investigador import run
         return run(stage, pipeline, user_urls=user_urls)
 
+    elif role == 'director_editorial':
+        from app.services.content.agents.director_editorial import run
+        return run(stage, pipeline)
+
     elif role == 'analista':
         from app.services.content.agents.analista import run
         return run(stage, pipeline)
@@ -374,7 +388,9 @@ def _dispatch_agent(stage, pipeline, user_instruction='', user_urls=None):
         return run(stage, pipeline)
 
     elif role == 'editor':
-        if pipeline.type == 'diario':
+        if pipeline.type == 'diario_v2':
+            input_type = 'director_editorial'
+        elif pipeline.type == 'diario':
             input_type = 'investigador'
         elif pipeline.type == 'actualidad':
             input_type = 'analista'
