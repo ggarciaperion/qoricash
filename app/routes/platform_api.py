@@ -519,72 +519,99 @@ def get_public_exchange_rates():
     """
     API: Obtener tipos de cambio actuales (público, sin autenticación)
 
-    Endpoint público para que la página web y app móvil obtengan
-    los tipos de cambio actuales sin necesidad de autenticación
+    Endpoint público para que la página web, app móvil y workers externos obtengan
+    los tipos de cambio actuales sin necesidad de autenticación.
+
+    Fuente primaria: DatatecRate — única fila, actualizada in-place cada vez que el
+    operador guarda el TC desde el widget. No sufre del problema de ordenamiento por
+    timestamps mixtos (UTC vs Lima local) que afecta a ExchangeRate (tabla histórica
+    multi-fila). Se aplican ±20 pips para obtener el precio final al cliente.
+
+    fecha_actualizacion se retorna con sufijo -05:00 (Lima) para eliminar ambigüedad
+    de timezone en los consumidores (workers, apps).
 
     Returns:
         JSON: {
             "success": true,
             "data": {
-                "tipo_compra": 3.75,
-                "tipo_venta": 3.77,
-                "fecha_actualizacion": "2025-01-11T12:00:00"
+                "tipo_compra": 3.45,
+                "tipo_venta":  3.48,
+                "fecha_actualizacion": "2026-12-12T08:30:00-05:00"
             }
         }
     """
+    from datetime import timedelta, timezone as _tz
+    from app.models.datatec_rate import DatatecRate
+    from app.models.exchange_rate import ExchangeRate
+    import math as _math_pub
+
+    PIPS_PUB    = 0.0020
+    LIMA_OFFSET = timedelta(hours=-5)
+
+    def _lima_iso(dt):
+        """
+        Convierte un naive Lima-local datetime a ISO 8601 con sufijo -05:00 explícito.
+        DatatecRate.updated_at usa now_peru() que devuelve Lima naive.
+        """
+        if dt is None:
+            return now_peru().strftime('%Y-%m-%dT%H:%M:%S') + '-05:00'
+        if getattr(dt, 'tzinfo', None) is not None:
+            # Si por alguna razón llega timezone-aware, normalizar a Lima
+            dt = dt.astimezone(_tz(LIMA_OFFSET)).replace(tzinfo=None)
+        return dt.strftime('%Y-%m-%dT%H:%M:%S') + '-05:00'
+
+    compra = venta = fecha = None
+
+    # ── Fuente primaria: DatatecRate ─────────────────────────────────────────
+    # Tabla de una sola fila actualizada in-place → sin problemas de ordenamiento
+    # por timestamps mixtos. Almacena el TC base que el operador ingresa.
+    # Se aplican ±PIPS para obtener el precio final al cliente, igual que ExchangeRate.
     try:
-        from app.models.exchange_rate import ExchangeRate
-        from app.models.datatec_rate import DatatecRate
-        import math as _math_pub
+        dt = DatatecRate.get()
+        if dt and float(dt.compra) > 0 and float(dt.venta) > 0:
+            compra = _math_pub.floor((float(dt.compra) - PIPS_PUB) * 1000) / 1000
+            venta  = _math_pub.ceil( (float(dt.venta)  + PIPS_PUB) * 1000) / 1000
+            fecha  = _lima_iso(dt.updated_at)
+            logger.debug(
+                f"[public/exchange-rates] DatatecRate → "
+                f"compra={compra} venta={venta} fecha={fecha}"
+            )
+    except Exception as e:
+        logger.warning(f"[public/exchange-rates] DatatecRate error: {e}")
 
-        # Fuente primaria: ExchangeRate — precio ajustado (base ± 20 pips) que Qoricash
-        # ofrece al cliente y al que se ejecutan las operaciones.
-        # Fallback: DatatecRate con ajuste ±20 pips aplicado en el momento, por si
-        # ExchangeRate aún no fue populado desde el widget.
-        PIPS_PUB = 0.0020
-        compra = venta = None
-        fecha  = None
-
+    # ── Fallback: ExchangeRate más reciente ──────────────────────────────────
+    # Usado solo si DatatecRate no tiene datos válidos (instalación nueva o error).
+    if compra is None or venta is None:
         try:
             rate = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
             if rate and float(rate.buy_rate) > 0:
                 compra = float(rate.buy_rate)
                 venta  = float(rate.sell_rate)
-                fecha  = rate.updated_at.isoformat() if rate.updated_at else now_peru().isoformat()
+                fecha  = _lima_iso(rate.updated_at) if rate.updated_at else _lima_iso(None)
+                logger.warning(
+                    f"[public/exchange-rates] Usando ExchangeRate como fallback → "
+                    f"compra={compra} venta={venta}"
+                )
         except Exception as e:
-            logger.warning(f"[public/exchange-rates] ExchangeRate error: {e}")
+            logger.warning(f"[public/exchange-rates] ExchangeRate fallback error: {e}")
 
-        if compra is None or venta is None:
-            try:
-                dt = DatatecRate.get()
-                if dt and float(dt.compra) > 0 and float(dt.venta) > 0:
-                    compra = _math_pub.floor((float(dt.compra) - PIPS_PUB) * 1000) / 1000
-                    venta  = _math_pub.ceil( (float(dt.venta)  + PIPS_PUB) * 1000) / 1000
-                    fecha  = dt.updated_at.isoformat() if dt.updated_at else now_peru().isoformat()
-            except Exception as e:
-                logger.warning(f"[public/exchange-rates] DatatecRate fallback error: {e}")
+    if compra is not None and venta is not None:
+        resp = jsonify({
+            'success': True,
+            'data': {
+                'tipo_compra': compra,
+                'tipo_venta':  venta,
+                'fecha_actualizacion': fecha,
+            }
+        })
+        # No cachear: el TC cambia múltiples veces al día.
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
+        resp.headers['Pragma'] = 'no-cache'
+        return resp, 200
 
-        if compra is not None and venta is not None:
-            return jsonify({
-                'success': True,
-                'data': {
-                    'tipo_compra': compra,
-                    'tipo_venta':  venta,
-                    'fecha_actualizacion': fecha,
-                }
-            }), 200
-
-        # Sin datos en BD — no retornar valores hardcodeados para evitar TC incorrecto
-        return jsonify({
-            'success': False,
-            'error': 'TC no disponible',
-            'data': {'tipo_compra': None, 'tipo_venta': None, 'fecha_actualizacion': None}
-        }), 503
-
-    except Exception as e:
-        logger.error(f"Error al obtener tipos de cambio públicos: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e),
-            'data': {'tipo_compra': None, 'tipo_venta': None, 'fecha_actualizacion': None}
-        }), 500
+    # Sin datos en BD — no retornar valores hardcodeados para evitar TC incorrecto
+    return jsonify({
+        'success': False,
+        'error': 'TC no disponible',
+        'data': {'tipo_compra': None, 'tipo_venta': None, 'fecha_actualizacion': None}
+    }), 503
