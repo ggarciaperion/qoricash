@@ -1323,4 +1323,53 @@ try:
 except Exception as e:
     print(f"   ⚠️  Error en patch Estudio Creativo: {e}")
 PYEOF
+
+# ── Bandeja marketing: objetivo_metrica + hipotesis_editorial ─────────────────
+# Añade dos columnas a content_proposals para la oficina de marketing.
+# Idempotente: omite la columna si ya existe.
+# FALLA con sys.exit(1) si el ALTER TABLE no puede ejecutarse, para que
+# el pre-deploy de Render se detenga con un mensaje claro.
+echo "⚡ Migrando columnas de bandeja marketing (objetivo_metrica, hipotesis_editorial)..."
+python3 - <<'PYEOF'
+import os, sys
+try:
+    import psycopg2
+except ImportError:
+    print("   psycopg2 no disponible — saltando")
+    sys.exit(0)
+url = os.environ.get('DATABASE_URL', '')
+if not url:
+    print("   SKIP: DATABASE_URL no definida")
+    sys.exit(0)
+try:
+    conn = psycopg2.connect(url)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_name = 'content_proposals'"
+    )
+    existing = {row[0] for row in cur.fetchall()}
+    COLUMNS = [
+        ('objetivo_metrica',    'VARCHAR(30)'),
+        ('hipotesis_editorial', 'TEXT'),
+    ]
+    added = []
+    for col_name, col_type in COLUMNS:
+        if col_name in existing:
+            print(f"   SKIP (ya existe): {col_name}")
+            continue
+        cur.execute(f"ALTER TABLE content_proposals ADD COLUMN {col_name} {col_type}")
+        added.append(col_name)
+        print(f"   OK: añadida columna {col_name} {col_type}")
+    if added:
+        print(f"   ✅ {len(added)} columna(s) añadida(s): {', '.join(added)}")
+    else:
+        print("   ✅ Columnas de bandeja ya presentes — sin cambios")
+    conn.close()
+except Exception as e:
+    print(f"   ❌ ERROR en migración bandeja_fields: {e}")
+    sys.exit(1)
+PYEOF
+
 echo ""
