@@ -8,7 +8,8 @@ Nuevos campos:
 Ejecutar en Render una vez tras desplegar feature/oficina-marketing:
     python3 add_bandeja_fields.py
 
-Idempotente: usa ALTER TABLE IF NOT EXISTS o captura DuplicateColumn.
+Idempotente: comprueba si la columna existe antes de añadirla.
+Funciona en PostgreSQL (producción Render) y SQLite (desarrollo).
 """
 import os, sys
 
@@ -19,22 +20,32 @@ if not DATABASE_URL:
 if DATABASE_URL.startswith('postgres://'):
     DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, inspect
 
 engine = create_engine(DATABASE_URL)
 
-STMTS = [
-    "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS objetivo_metrica VARCHAR(30)",
-    "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS hipotesis_editorial TEXT",
+# Columnas a añadir: (nombre, definición DDL)
+COLUMNS = [
+    ('objetivo_metrica',    'VARCHAR(30)'),
+    ('hipotesis_editorial', 'TEXT'),
 ]
 
 with engine.connect() as conn:
-    for sql in STMTS:
+    # Inspect existing columns (works for both PostgreSQL and SQLite)
+    insp     = inspect(engine)
+    existing = {c['name'] for c in insp.get_columns('content_proposals')}
+
+    for col_name, col_type in COLUMNS:
+        if col_name in existing:
+            print(f'SKIP (ya existe): {col_name}')
+            continue
         try:
-            conn.execute(text(sql))
+            conn.execute(text(
+                f'ALTER TABLE content_proposals ADD COLUMN {col_name} {col_type}'
+            ))
             conn.commit()
-            print(f'OK: {sql}')
+            print(f'OK: añadida columna {col_name} {col_type}')
         except Exception as e:
-            print(f'SKIP ({e}): {sql}')
+            print(f'ERROR en {col_name}: {e}')
 
 print('Migración completada.')
