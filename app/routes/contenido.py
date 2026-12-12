@@ -11,11 +11,9 @@ import json
 import logging
 from datetime import datetime
 from functools import wraps
-from hashlib import sha256
-from pathlib import Path
 
 from flask import (Blueprint, render_template, request, jsonify,
-                   redirect, url_for, abort, send_file, current_app)
+                   redirect, url_for, abort, send_file)
 from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
@@ -31,9 +29,6 @@ def _require_access(f):
     @wraps(f)
     def _wrap(*args, **kwargs):
         if not current_user.is_authenticated or current_user.role not in _ALLOWED_ROLES:
-            abort(403)
-        # Bloquear usuarios inactivos (is_active de UserMixin siempre True; verificar status real)
-        if getattr(current_user, 'status', 'Activo') != 'Activo':
             abort(403)
         return f(*args, **kwargs)
     return login_required(_wrap)
@@ -679,46 +674,80 @@ def api_configuracion_guardar():
 @contenido_bp.route('/hoy')
 @_require_access
 def hoy():
-    """
-    Estudio Creativo — vista principal con canvas de nodos.
-    Mantiene la URL /contenido/hoy para compatibilidad.
-    """
-    from app.models.creative_project import CreativeProject
-    from app.models.content_pipeline import BrandConfig
-
-    proyectos = (
-        CreativeProject.query
-        .filter(CreativeProject.estado != 'archivado')
-        .order_by(CreativeProject.updated_at.desc())
-        .limit(20)
-        .all()
-    )
-
-    # Ideas del día (sin IA — las curadas del servicio)
-    from app.services.content.ideas_diarias import generar_ideas_del_dia, PILARES
-    ideas_hoy = generar_ideas_del_dia()
-
-    brand_config = BrandConfig.get_current()
-
-    try:
-        static_dir = Path(current_app.static_folder)
-        assets = ('js/estudio_creativo.js', 'css/estudio_creativo.css')
-        estudio_v = sha256(b''.join((static_dir / name).read_bytes() for name in assets)).hexdigest()[:16]
-    except Exception:
-        estudio_v = '1'
-
+    """Bandeja diaria — muestra las propuestas del día para aprobar o rechazar."""
+    from app.models.content_pipeline import EntregaDiaria
+    from app.models.content_proposal import ContentProposal
     from datetime import date
+
+    entrega = EntregaDiaria.get_today()
+    proposals = []
+    pipeline_status = 'sin_entrega'
+
+    if entrega:
+        pipeline_status = entrega.status
+        if entrega.pipeline_id:
+            proposals = (ContentProposal.query
+                         .filter_by(pipeline_id=entrega.pipeline_id)
+                         .order_by(ContentProposal.id)
+                         .all())
+
+    def _p_dict(p):
+        return {
+            'id':            p.id,
+            'tag':           p.tag or p.delivery_type or '',
+            'delivery_type': p.delivery_type or '',
+            'network':       p.network or 'linkedin',
+            'topic':         p.topic or '',
+            'text_body':     p.text_body or '',
+            'visual_idea':   p.visual_idea or '',
+            'flow_prompt':   p.flow_prompt or '',
+            'cta':           p.cta or '',
+            'image_url':     ('/static/' + p.image_path) if p.image_path else None,
+            'status':        p.status or 'borrador',
+        }
+
     return render_template(
         'contenido/hoy.html',
-        proyectos_dict = [p.to_dict() for p in proyectos],
-        ideas_hoy    = ideas_hoy,
-        brand_config = brand_config,
-        pilares      = PILARES,
-        plantillas   = _get_plantillas_meta(),
-        hoy_str      = date.today().strftime('%d de %B de %Y'),
-        active_tab   = 'estudio',
-        estudio_v    = estudio_v,
+        proposals_json  = [_p_dict(p) for p in proposals],
+        pipeline_status = pipeline_status,
+        hoy_str         = date.today().strftime('%d de %B de %Y'),
     )
+
+
+@contenido_bp.route('/api/bandeja-hoy')
+@_require_access
+@csrf.exempt
+def api_bandeja_hoy():
+    """Devuelve estado del pipeline y propuestas del día para polling."""
+    from app.models.content_pipeline import EntregaDiaria
+    from app.models.content_proposal import ContentProposal
+
+    entrega = EntregaDiaria.get_today()
+    if not entrega:
+        return jsonify({'status': 'sin_entrega', 'proposals': []})
+
+    proposals = []
+    if entrega.pipeline_id:
+        rows = (ContentProposal.query
+                .filter_by(pipeline_id=entrega.pipeline_id)
+                .order_by(ContentProposal.id)
+                .all())
+        for p in rows:
+            proposals.append({
+                'id':            p.id,
+                'tag':           p.tag or p.delivery_type or '',
+                'delivery_type': p.delivery_type or '',
+                'network':       p.network or 'linkedin',
+                'topic':         p.topic or '',
+                'text_body':     p.text_body or '',
+                'visual_idea':   p.visual_idea or '',
+                'flow_prompt':   p.flow_prompt or '',
+                'cta':           p.cta or '',
+                'image_url':     ('/static/' + p.image_path) if p.image_path else None,
+                'status':        p.status or 'borrador',
+            })
+
+    return jsonify({'status': entrega.status, 'proposals': proposals})
 
 
 # ── API Estudio Creativo — Proyectos ──────────────────────────────────────────
@@ -806,16 +835,9 @@ def api_proyecto_autosave(pid):
     p = CreativeProject.query.get_or_404(pid)
     data = request.json or {}
 
-    # Control de versión OCC — cliente debe enviar la versión que tiene
+    # Control de versión — evitar overwrites de versiones antiguas
     client_version = data.get('version')
-    if client_version is None:
-        return jsonify({
-            'ok': False,
-            'error': 'version_required',
-            'server_version': p.version,
-            'msg': 'Se requiere el campo version para guardar',
-        }), 400
-    if client_version < p.version:
+    if client_version is not None and client_version < p.version:
         return jsonify({
             'ok': False,
             'error': 'version_conflict',
@@ -837,33 +859,10 @@ def api_proyecto_autosave(pid):
     if 'contexto' in data:
         p.contexto = str(data['contexto'])[:5000]
 
-    # Escritura atómica: el UPDATE condicional garantiza que sólo una petición
-    # puede avanzar la versión desde el valor que el cliente leyó. En PostgreSQL
-    # el row-level lock del UPDATE serializa peticiones concurrentes; rowcount=0
-    # significa que otra petición ya avanzó la versión → 409. Los tests SQLite
-    # son secuenciales; la garantía bajo concurrencia real proviene de PG.
-    from sqlalchemy import text as _sql_text
-    _now = now_peru()
-    _result = db.session.execute(
-        _sql_text(
-            'UPDATE creative_projects '
-            'SET version = version + 1, updated_at = :now '
-            'WHERE id = :id AND version = :ev'
-        ),
-        {'id': pid, 'ev': client_version, 'now': _now},
-    )
-    if _result.rowcount == 0:
-        db.session.rollback()
-        p_fresh = CreativeProject.query.get(pid)
-        return jsonify({
-            'ok': False,
-            'error': 'version_conflict',
-            'server_version': p_fresh.version if p_fresh else 0,
-            'msg': 'Conflicto de versión — el servidor tiene cambios más recientes',
-        }), 409
+    p.version  = (p.version or 1) + 1
+    p.updated_at = now_peru()
 
     db.session.commit()
-    db.session.refresh(p)
     return jsonify({'ok': True, 'version': p.version, 'updated_at': p.updated_at.isoformat()})
 
 
@@ -1331,11 +1330,8 @@ def api_proyecto_exportar_zip(pid):
                     nombre_arch = _os.path.basename(abs_path)
                     zf.write(abs_path, f'Multimedia/{nombre_tipo}/{nombre_arch}')
 
-        # ── proyecto.json (snapshot completo — incluye canvas_data) ─────
+        # ── proyecto.json (snapshot completo) ────────────────────────────
         proyecto_dict = p.to_dict()
-        proyecto_dict['canvas_data']     = p.canvas_data or {}
-        proyecto_dict['contexto']        = p.contexto or ''
-        proyecto_dict['resultados_hist'] = p.resultados_hist or {}
         zf.writestr('proyecto.json', json.dumps(proyecto_dict, ensure_ascii=False, indent=2))
 
     buf.seek(0)
@@ -1755,10 +1751,9 @@ def api_generar_diario_sync():
                 return _rpa(_pip_id)
 
         try:
-            import concurrent.futures as _cf
-            with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
-                result = _ex.submit(_run_sync).result(timeout=300)
-        except Exception:
+            import eventlet.tpool as _tpool
+            result = _tpool.execute(_run_sync)
+        except ImportError:
             result = _run_sync()
 
         from app.models.content_proposal import ContentProposal
@@ -1849,322 +1844,3 @@ def api_cargar_recurso_diario(pid):
     db.session.commit()
     return jsonify({'ok': True, 'path': f'/static/{p.image_path}',
                     'resource_status': 'recurso_cargado'})
-
-
-# ── BANDEJA DE PROPUESTAS (diario_v2) ─────────────────────────────────────────
-
-def _proposal_to_bandeja_dict(p):
-    """Serializa una ContentProposal para la bandeja."""
-    import os as _os
-    slides = []
-    if p.script_scenes:
-        try:
-            slides = json.loads(p.script_scenes)
-        except Exception:
-            pass
-    carousel_zip = None
-    if p.image_format == 'carousel_zip' and p.visual_idea:
-        carousel_zip = p.visual_idea   # ruta relativa a static/
-
-    return {
-        'id':                 p.id,
-        'pilar':              p.pilar or p.delivery_type or '—',
-        'topic':              p.topic or '',
-        'audiencia':          p.audience or '',
-        'canal':              p.network or '',
-        'formato':            p.image_format or 'post',
-        'text_body':          p.text_body or '',
-        'cta':                p.cta or '',
-        'hashtags':           p.hashtags or '',
-        'status':             p.status,
-        'resource_status':    p.resource_status or 'prompt_listo',
-        'revisor_notas':      p.revisor_notas or '',
-        'correcciones':       p.correcciones_list,
-        'objetivo_metrica':   p.objetivo_metrica or '',
-        'hipotesis':          p.hipotesis_editorial or '',
-        'image_url':          f'/static/{p.image_path}' if p.image_path else None,
-        'carousel_zip_url':   f'/static/{carousel_zip}' if carousel_zip else None,
-        'flow_prompt':        p.flow_prompt or '',
-        'slides':             slides,
-        'sources':            p.sources_list[:5],
-        'adjustment_request': p.adjustment_request or '',
-        'adjustment_result':  p.adjustment_result or '',
-        'created_at':         p.created_at.strftime('%H:%M') if p.created_at else '',
-        'proyecto_id':        p.proyecto_id,
-    }
-
-
-@contenido_bp.route('/api/bandeja-hoy', methods=['GET'])
-@_require_access
-@csrf.exempt
-def api_bandeja_hoy():
-    """
-    Estado de la entrega de hoy: status del pipeline + lista de propuestas.
-    Incluye diagnóstico del pipeline si se solicita ?diagnostico=1.
-    """
-    from datetime import date
-    from app.models.content_pipeline import EntregaDiaria, ContentPipeline, PipelineStage
-    from app.models.content_proposal import ContentProposal
-
-    today   = date.today()
-    entrega = EntregaDiaria.query.filter_by(fecha=today).first()
-    with_diag = request.args.get('diagnostico') == '1'
-
-    if not entrega:
-        return jsonify({
-            'ok':      True,
-            'status':  'sin_entrega',
-            'fecha':   today.isoformat(),
-            'proposals': [],
-            'msg':     'No hay entrega programada para hoy. Puedes generarla manualmente.',
-        })
-
-    proposals = ContentProposal.query.filter_by(
-        pipeline_id=entrega.pipeline_id
-    ).order_by(ContentProposal.id).all() if entrega.pipeline_id else []
-
-    result = {
-        'ok':          True,
-        'status':      entrega.status,
-        'fecha':       today.isoformat(),
-        'generado_at': entrega.generado_at.strftime('%H:%M') if entrega.generado_at else None,
-        'notas':       entrega.notas or '',
-        'proposals':   [_proposal_to_bandeja_dict(p) for p in proposals],
-        'pipeline_id': entrega.pipeline_id,
-    }
-
-    if with_diag and entrega.pipeline_id:
-        pipeline = ContentPipeline.query.get(entrega.pipeline_id)
-        stages   = PipelineStage.query.filter_by(pipeline_id=entrega.pipeline_id).order_by(PipelineStage.seq).all()
-        result['diagnostico'] = {
-            'pipeline_status': pipeline.status if pipeline else '?',
-            'pipeline_type':   pipeline.type if pipeline else '?',
-            'stages': [
-                {
-                    'seq':       s.seq,
-                    'agent':     s.agent_role,
-                    'status':    s.status,
-                    'started':   s.started_at.strftime('%H:%M:%S') if s.started_at else None,
-                    'completed': s.completed_at.strftime('%H:%M:%S') if s.completed_at else None,
-                    'error':     s.error_msg,
-                }
-                for s in stages
-            ],
-        }
-
-    return jsonify(result)
-
-
-@contenido_bp.route('/api/bandeja/forzar', methods=['POST'])
-@_require_access
-@csrf.exempt
-def api_bandeja_forzar():
-    """Fuerza la generación del ciclo diario (para pruebas o recuperación manual)."""
-    from app.services.content.daily_scheduler import try_generate_today
-    from flask import current_app as _flask_app
-    import concurrent.futures as _cf
-
-    force = request.json.get('force', False) if request.is_json else False
-
-    _app = _flask_app._get_current_object()
-
-    def _gen():
-        with _app.app_context():
-            return try_generate_today(force=bool(force))
-
-    try:
-        with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
-            ok, msg = _ex.submit(_gen).result(timeout=120)
-        return jsonify({'ok': ok, 'msg': msg})
-    except Exception as e:
-        return jsonify({'ok': False, 'msg': str(e)}), 500
-
-
-@contenido_bp.route('/api/propuesta/<int:pid>/bandeja-aprobar', methods=['POST'])
-@_require_access
-@csrf.exempt
-def api_bandeja_aprobar(pid):
-    """Aprueba una propuesta desde la bandeja."""
-    from app.models.content_proposal import ContentProposal
-    p = ContentProposal.query.get_or_404(pid)
-    p.status         = 'aprobado'
-    p.resource_status = 'aprobado'
-    p.updated_at      = now_peru()
-    db.session.commit()
-    return jsonify({'ok': True, 'status': p.status})
-
-
-@contenido_bp.route('/api/propuesta/<int:pid>/bandeja-descartar', methods=['POST'])
-@_require_access
-@csrf.exempt
-def api_bandeja_descartar(pid):
-    """Descarta (rechaza) una propuesta desde la bandeja."""
-    from app.models.content_proposal import ContentProposal
-    data   = request.get_json(silent=True) or {}
-    motivo = data.get('motivo', '')
-    p = ContentProposal.query.get_or_404(pid)
-    p.status           = 'rechazado'
-    p.rejection_reason = motivo
-    p.updated_at       = now_peru()
-    db.session.commit()
-    return jsonify({'ok': True, 'status': p.status})
-
-
-@contenido_bp.route('/api/propuesta/<int:pid>/bandeja-ajuste', methods=['POST'])
-@_require_access
-@csrf.exempt
-def api_bandeja_ajuste(pid):
-    """
-    Aplica un ajuste editorial a una propuesta.
-    Llama a Claude directamente con el texto actual + instrucción del usuario.
-    La propuesta vuelve a 'pendiente_aprobacion' con el texto corregido.
-    """
-    from app.models.content_proposal import ContentProposal
-    from app.services.ai.client import ask_with_usage, SONNET
-    from flask import current_app as _flask_app
-    import concurrent.futures as _cf
-
-    data       = request.get_json(silent=True) or {}
-    instruccion = data.get('instruccion', '').strip()
-    if not instruccion:
-        return jsonify({'ok': False, 'msg': 'Instrucción requerida'}), 400
-
-    p = ContentProposal.query.get_or_404(pid)
-    texto_original = p.text_body or ''
-    _app = _flask_app._get_current_object()
-
-    def _apply():
-        with _app.app_context():
-            system = (
-                'Eres el Editor de Qoricash. Aplica las instrucciones del equipo editorial '
-                'al copy sin inventar datos nuevos. Español peruano. '
-                'Devuelve solo el texto corregido.'
-            )
-            resultado, _, _ = ask_with_usage(
-                f'Texto actual:\n{texto_original}\n\n'
-                f'Instrucción de ajuste:\n{instruccion}\n\n'
-                f'Reescribe aplicando la instrucción. Solo el texto, sin explicaciones.',
-                system=system, model=SONNET, max_tokens=1200,
-            )
-            return resultado
-
-    try:
-        with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
-            texto_nuevo = _ex.submit(_apply).result(timeout=60)
-        if not texto_nuevo or len(texto_nuevo.strip()) < 20:
-            raise ValueError('Respuesta vacía del ajuste')
-
-        p2 = ContentProposal.query.get(pid)
-        p2.text_body          = texto_nuevo.strip()
-        p2.adjustment_request = instruccion
-        p2.adjustment_result  = texto_nuevo.strip()
-        p2.resource_status    = 'pendiente_aprobacion'
-        p2.status             = 'borrador'
-        p2.updated_at         = now_peru()
-        db.session.commit()
-        return jsonify({'ok': True, 'text_body': p2.text_body, 'status': p2.status})
-
-    except Exception as e:
-        log.error(f'[bandeja_ajuste] pid={pid}: {e}')
-        return jsonify({'ok': False, 'msg': str(e)}), 500
-
-
-@contenido_bp.route('/api/propuesta/<int:pid>/bandeja-descargar')
-@_require_access
-def api_bandeja_descargar(pid):
-    """
-    Descarga el paquete de la propuesta como ZIP:
-    - texto.txt con el copy final
-    - imagen (si existe)
-    - láminas del carrusel (si es carousel_zip)
-    - flow_prompt.txt
-    """
-    import io, zipfile as _zip
-    from app.models.content_proposal import ContentProposal
-
-    p = ContentProposal.query.get_or_404(pid)
-    buf = io.BytesIO()
-
-    with _zip.ZipFile(buf, 'w', _zip.ZIP_DEFLATED) as zf:
-        # Texto
-        texto = (
-            f'Pilar: {p.pilar or ""}\n'
-            f'Tema: {p.topic or ""}\n'
-            f'Canal: {p.network or ""}\n'
-            f'Audiencia: {p.audience or ""}\n\n'
-            f'--- COPY ---\n{p.text_body or ""}\n\n'
-            f'CTA: {p.cta or ""}\n'
-            f'Hashtags: {p.hashtags or ""}\n'
-        )
-        zf.writestr('texto.txt', texto.encode('utf-8'))
-
-        # Prompt visual
-        if p.flow_prompt:
-            zf.writestr('flow_prompt.txt', p.flow_prompt.encode('utf-8'))
-
-        # Imagen principal
-        if p.image_path:
-            full_path = Path(current_app.root_path) / 'static' / p.image_path
-            if full_path.exists():
-                zf.write(full_path, arcname=full_path.name)
-
-        # ZIP de carrusel
-        if p.image_format == 'carousel_zip' and p.visual_idea:
-            zip_path = Path(current_app.root_path) / 'static' / p.visual_idea
-            if zip_path.exists():
-                zf.write(zip_path, arcname=zip_path.name)
-
-    buf.seek(0)
-    nombre = (p.topic or f'propuesta_{pid}').replace(' ', '_')[:40]
-    return send_file(buf, mimetype='application/zip',
-                     as_attachment=True,
-                     download_name=f'QoriCash_{nombre}.zip')
-
-
-@contenido_bp.route('/api/propuesta/<int:pid>/abrir-canvas', methods=['POST'])
-@_require_access
-@csrf.exempt
-def api_abrir_en_canvas(pid):
-    """
-    Crea un proyecto canvas vinculado a la propuesta (si no existe ya).
-    Retorna el project id para redirigir al Estudio Creativo.
-    """
-    from app.models.content_proposal import ContentProposal
-    from app.models.creative_project import CreativeProject
-
-    p = ContentProposal.query.get_or_404(pid)
-
-    if p.proyecto_id:
-        proy = CreativeProject.query.get(p.proyecto_id)
-        if proy:
-            return jsonify({'ok': True, 'proyecto_id': proy.id, 'nombre': proy.nombre})
-
-    # Crear nuevo proyecto canvas con el contenido de la propuesta como nodo inicial
-    proy = CreativeProject(
-        nombre       = (p.topic or f'Propuesta {pid}')[:120],
-        pilar        = p.pilar or 'comercial',
-        objetivo     = p.objective or '',
-        estado       = 'borrador',
-        created_by   = current_user.id,
-        canvas_data  = json.dumps({
-            'drawflow': {
-                'Home': {
-                    'data': {
-                        '1': {
-                            'id': 1, 'name': 'texto_publicacion',
-                            'data': {'titulo': p.topic or '', 'contenido': p.text_body or ''},
-                            'class': 'texto_publicacion', 'html': '',
-                            'typenode': False,
-                            'inputs': {}, 'outputs': {'output_1': {'connections': []}},
-                            'pos_x': 100, 'pos_y': 100,
-                        }
-                    }
-                }
-            }
-        }),
-    )
-    db.session.add(proy)
-    db.session.flush()
-    p.proyecto_id = proy.id
-    db.session.commit()
-    return jsonify({'ok': True, 'proyecto_id': proy.id, 'nombre': proy.nombre})

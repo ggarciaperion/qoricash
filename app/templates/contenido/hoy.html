@@ -1,654 +1,326 @@
 {% extends "base.html" %}
+{% block title %}Bandeja del día — QoriCash{% endblock %}
 
-{% block title %}Estudio Creativo — QoriCash{% endblock %}
+{% block head %}
+<style>
+  .bd-wrap { padding: 1.25rem 1.5rem 2.5rem; max-width: 1300px; margin: 0 auto; }
+  .bd-topbar {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    margin-bottom: 1.5rem; gap: 1rem; flex-wrap: wrap;
+  }
+  .bd-title   { font-size: 1.1rem; font-weight: 700; color: #111827; margin: 0; }
+  .bd-fecha   { font-size: .82rem; color: #6b7280; margin-top: 1px; }
 
-{% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='libs/drawflow/drawflow.min.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/estudio_creativo.css') }}?v={{ estudio_v }}">
+  /* Status banner */
+  .bd-banner {
+    display: flex; align-items: center; gap: .75rem;
+    background: #f8fafc; border: 1px solid #e2e8f0;
+    border-radius: 10px; padding: .9rem 1.1rem;
+    margin-bottom: 1.5rem; font-size: .88rem; color: #374151;
+  }
+  .bd-banner.error  { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+
+  /* Grid */
+  .bd-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 1.1rem;
+  }
+
+  /* Card */
+  .bd-card {
+    background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+    display: flex; flex-direction: column;
+    box-shadow: 0 1px 3px rgba(0,0,0,.05);
+    transition: box-shadow .15s;
+  }
+  .bd-card:hover { box-shadow: 0 4px 14px rgba(0,0,0,.09); }
+
+  .bd-card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: .7rem 1rem; border-bottom: 1px solid #f3f4f6;
+  }
+  .bd-badge {
+    font-size: .66rem; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; padding: .18rem .55rem;
+    border-radius: 999px;
+  }
+  .bd-badge-noticia   { background: #eff6ff; color: #1d4ed8; }
+  .bd-badge-comercial { background: #fffbeb; color: #b45309; }
+  .bd-badge-default   { background: #f3f4f6; color: #374151; }
+  .bd-network { font-size: .77rem; color: #9ca3af; display:flex; align-items:center; gap:.3rem; }
+
+  .bd-card-body { padding: .8rem 1rem; flex: 1; display: flex; flex-direction: column; gap: .85rem; }
+
+  .bd-topic { font-size: .93rem; font-weight: 600; color: #111827; line-height: 1.35; margin: 0; }
+
+  .bd-section { display: flex; flex-direction: column; gap: .3rem; }
+  .bd-section-hdr {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: .66rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .05em; color: #9ca3af;
+  }
+  .btn-copy {
+    font-size: .67rem; padding: .1rem .42rem; cursor: pointer;
+    background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px;
+    color: #6b7280; transition: background .1s; white-space: nowrap;
+  }
+  .btn-copy:hover { background: #e5e7eb; }
+
+  .bd-text {
+    font-size: .84rem; color: #374151; line-height: 1.65;
+    white-space: pre-wrap; max-height: 155px; overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .bd-cta  { font-size: .78rem; color: #2563eb; font-weight: 500; }
+  .bd-visual {
+    font-size: .8rem; color: #6b7280; line-height: 1.5; font-style: italic;
+    max-height: 72px; overflow-y: auto; scrollbar-width: thin;
+  }
+  .bd-img  { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; }
+
+  /* Footer */
+  .bd-card-foot { padding: .75rem 1rem; border-top: 1px solid #f3f4f6; }
+  .bd-decision  { font-size: .84rem; font-weight: 600; display: flex; align-items: center; gap: .4rem; }
+
+  /* Wrapper para los botones de decisión — NO usa Bootstrap d-flex (tiene !important) */
+  .bd-actions { display: flex; gap: .5rem; }
+
+  .btn-aprobar, .btn-rechazar {
+    flex: 1; padding: .42rem .5rem; font-size: .81rem; font-weight: 600;
+    border-radius: 7px; cursor: pointer; border-width: 1.5px; border-style: solid;
+    transition: all .15s;
+  }
+  .btn-aprobar  { background: #f0fdf4; color: #16a34a; border-color: #bbf7d0; }
+  .btn-aprobar:hover  { background: #dcfce7; }
+  .btn-rechazar { background: #fff;    color: #6b7280; border-color: #e5e7eb; }
+  .btn-rechazar:hover { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
+
+  /* Spinner */
+  .bd-spinner {
+    width: 1.6rem; height: 1.6rem; border-radius: 50%;
+    border: 2px solid #cbd5e1; border-top-color: #3b82f6;
+    animation: bd-spin .7s linear infinite; flex-shrink: 0;
+  }
+  @keyframes bd-spin { to { transform: rotate(360deg); } }
+
+  /* Empty */
+  .bd-empty { text-align: center; color: #9ca3af; padding: 4rem 1rem; }
+  .bd-empty i { font-size: 2.4rem; display: block; margin-bottom: .75rem; }
+</style>
 {% endblock %}
 
 {% block content %}
-<div class="estudio-wrapper" id="estudioApp" x-data="estudio">
+<div class="bd-wrap" x-data="bandeja()">
 
-  <!-- TOP BAR -->
-  <div class="estudio-topbar">
-    <button class="btn-sm2" data-action="toggle-pizq" title="Panel izquierdo">
-      <i class="bi bi-layout-sidebar"></i>
+  <!-- Top bar -->
+  <div class="bd-topbar">
+    <div>
+      <p class="bd-title">Bandeja del día</p>
+      <p class="bd-fecha">{{ hoy_str }}</p>
+    </div>
+    <button x-show="status !== 'generando'"
+            @click="generar()"
+            class="btn btn-primary btn-sm"
+            :disabled="cargando">
+      <span x-show="!cargando"><i class="bi bi-lightning-charge-fill me-1"></i>Generar propuestas</span>
+      <span x-show="cargando">
+        <span class="spinner-border spinner-border-sm me-1" role="status"></span>Iniciando...
+      </span>
     </button>
-    <span style="font-size:11px;color:#4b586d;">Estudio Creativo /</span>
-    <!-- Value and disabled managed by _updateProjectCSS() — ternary/negation break Alpine CSP -->
-    <input id="proyNombreInput" class="proyecto-nombre-input" type="text"
-           @blur="renombrar($event.target.value)"
-           placeholder="Selecciona o crea un proyecto..."
-           disabled>
-    <span class="save-status" :class="ssClass" x-text="ssLabel"></span>
-    <!-- Barra de recuperación de conflicto de versión -->
-    <template x-if="_conflicto">
-      <div class="conflicto-bar">
-        <span>Hay cambios en el servidor.</span>
-        <button class="btn-conflicto-forzar"   data-action="forzar-guardado"   title="Sobreescribe la copia del servidor con tu canvas actual">Guardar local</button>
-        <button class="btn-conflicto-recargar" data-action="recargar-servidor" title="Descarta tu canvas local y carga la versión del servidor">Recargar del servidor</button>
+  </div>
+
+  <!-- Generating banner -->
+  <div x-show="status === 'generando'" class="bd-banner" x-cloak>
+    <div class="bd-spinner"></div>
+    <div>
+      <strong>Generando propuestas de hoy...</strong><br>
+      <span style="font-size:.8rem;color:#6b7280;">
+        Esto puede tomar 3–5 minutos. La página se actualizará automáticamente.
+      </span>
+    </div>
+  </div>
+
+  <!-- Error banner -->
+  <div x-show="status === 'error'" class="bd-banner error" x-cloak>
+    <i class="bi bi-exclamation-triangle-fill" style="font-size:1.1rem;"></i>
+    <div>La generación encontró un error. Haz clic en "Generar propuestas" para reintentar.</div>
+  </div>
+
+  <!-- Empty state -->
+  <div x-show="status === 'sin_entrega' && propuestas.length === 0 && !cargando"
+       class="bd-empty" x-cloak>
+    <i class="bi bi-inbox"></i>
+    <div class="fw-semibold mb-1">No hay propuestas para hoy</div>
+    <div style="font-size:.85rem;">Haz clic en "Generar propuestas" para crear la entrega del día.</div>
+  </div>
+
+  <!-- Cards grid -->
+  <div x-show="propuestas.length > 0" class="bd-grid">
+    <template x-for="p in propuestas" :key="p.id">
+      <div class="bd-card">
+
+        <!-- Header: badge + network -->
+        <div class="bd-card-head">
+          <span class="bd-badge" :class="badgeClass(p)" x-text="p.tag || p.delivery_type || 'Propuesta'"></span>
+          <span class="bd-network">
+            <i class="bi" :class="netIcon(p.network)"></i>
+            <span x-text="netLabel(p.network)"></span>
+          </span>
+        </div>
+
+        <!-- Body -->
+        <div class="bd-card-body">
+
+          <!-- Topic -->
+          <p class="bd-topic" x-text="p.topic || '(Sin título)'"></p>
+
+          <!-- Text body -->
+          <div class="bd-section">
+            <div class="bd-section-hdr">
+              <span>Texto</span>
+              <button class="btn-copy" @click="copiar(p.text_body, $el)">Copiar</button>
+            </div>
+            <div class="bd-text" x-text="p.text_body || '(vacío)'"></div>
+            <div x-show="p.cta" class="bd-cta" x-text="'CTA: ' + p.cta"></div>
+          </div>
+
+          <!-- Visual idea / flow prompt -->
+          <div class="bd-section" x-show="p.visual_idea || p.flow_prompt">
+            <div class="bd-section-hdr">
+              <span x-text="p.flow_prompt ? 'Prompt de video' : 'Idea visual'"></span>
+              <button class="btn-copy" @click="copiar(p.flow_prompt || p.visual_idea, $el)">Copiar</button>
+            </div>
+            <div class="bd-visual" x-text="p.flow_prompt || p.visual_idea"></div>
+          </div>
+
+          <!-- Image thumbnail if exists -->
+          <div x-show="p.image_url">
+            <img :src="p.image_url" :alt="p.topic" class="bd-img">
+          </div>
+
+        </div>
+
+        <!-- Footer: decision or action buttons -->
+        <div class="bd-card-foot">
+          <div x-show="p.status === 'aprobado'" class="bd-decision text-success">
+            <i class="bi bi-check-circle-fill"></i> Aprobada
+          </div>
+          <div x-show="p.status === 'rechazado'" class="bd-decision text-danger">
+            <i class="bi bi-x-circle-fill"></i> Rechazada
+          </div>
+          <div x-show="p.status !== 'aprobado' && p.status !== 'rechazado'"
+               class="bd-actions">
+            <button class="btn-aprobar" @click="aprobar(p)">
+              <i class="bi bi-check-lg me-1"></i>Aprobar
+            </button>
+            <button class="btn-rechazar" @click="rechazar(p)">
+              <i class="bi bi-x-lg me-1"></i>Rechazar
+            </button>
+          </div>
+        </div>
+
       </div>
     </template>
-    <!-- Market context pill — compound x-if and ternary :class break Alpine CSP;
-         visibility and content managed by _updateMktCSS() -->
-    <div id="mktPill" class="mkt-pill" style="display:none">
-      <span id="mktTc" class="mkt-tc"></span>
-      <span id="mktChg" class="mkt-chg"></span>
-      <span id="mktTs" class="mkt-ts"></span>
-      <span id="mktTrend" style="display:none"></span>
-    </div>
-    <span id="mktNoData" class="mkt-nodata">Sin datos de mercado</span>
-    <div style="flex:1;"></div>
-    <button class="btn-sm2" data-action="nuevo"><i class="bi bi-plus-lg"></i> Nuevo</button>
-    <button id="btnDup" class="btn-sm2" data-action="dup" title="Duplicar proyecto" style="display:none">
-      <i class="bi bi-copy"></i>
-    </button>
-    <button id="btnGuardar" class="btn-sm2" data-action="guardar" title="Guardar cambios"
-            style="display:none;border-color:#14704a;color:#14704a;">
-      <i class="bi bi-save"></i> Guardar
-    </button>
-    <button class="btn-sm2" data-action="toggle-pder" title="Panel derecho">
-      <i class="bi bi-layout-sidebar-reverse"></i>
-    </button>
   </div>
 
-  <!-- BANDEJA DE PROPUESTAS HOY -->
-  <div id="bandejaWrap" class="bandeja-wrap">
-    <div class="bandeja-header">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="bandeja-titulo">Propuestas de hoy</span>
-        <span id="bdFecha" class="bandeja-fecha"></span>
-        <span id="bdStatusBadge" class="bandeja-badge"></span>
-      </div>
-      <div style="display:flex;align-items:center;gap:7px;">
-        <button id="bdBtnForzar" class="btn-sm2" onclick="window._bandeja.forzarGeneracion()"
-                style="font-size:10px;display:none;">
-          <i class="bi bi-arrow-clockwise"></i> Generar ahora
-        </button>
-        <button class="btn-sm2" onclick="window._bandeja.toggleDiag()"
-                style="font-size:10px;" id="bdBtnDiag">
-          <i class="bi bi-terminal"></i> Diagnóstico
-        </button>
-        <button class="btn-sm2" onclick="window._bandeja.toggle()"
-                style="font-size:10px;padding:3px 9px;" id="bdBtnToggle" title="Ocultar bandeja">
-          <i class="bi bi-chevron-up" id="bdToggleIcon"></i>
-        </button>
-      </div>
-    </div>
-
-    <!-- Panel de diagnóstico -->
-    <div id="bdDiagPanel" style="display:none;padding:8px 14px;background:#f2f5fa;border-bottom:1px solid #dce4ef;">
-      <pre id="bdDiagText" style="font-size:10px;color:#526177;margin:0;white-space:pre-wrap;max-height:160px;overflow-y:auto;"></pre>
-    </div>
-
-    <!-- Lista de propuestas -->
-    <div id="bdContent" class="bandeja-content">
-      <div id="bdLoading" style="text-align:center;padding:24px;color:#526177;font-size:11px;">
-        <div class="spi" style="border-top-color:#3856b1;"></div> Cargando propuestas…
-      </div>
-      <div id="bdCards" class="bandeja-cards" style="display:none;"></div>
-      <div id="bdEmpty" style="display:none;text-align:center;padding:28px;color:#4b586d;font-size:11px;">
-        <i class="bi bi-inbox" style="font-size:28px;display:block;margin-bottom:8px;"></i>
-        <span id="bdEmptyMsg">No hay propuestas para hoy.</span><br>
-        <button class="btn-sm2" onclick="window._bandeja.forzarGeneracion()"
-                style="margin-top:12px;font-size:11px;">
-          <i class="bi bi-stars"></i> Generar propuestas de hoy
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- CUERPO PRINCIPAL: canvas + paneles -->
-  <!-- BODY -->
-  <div class="estudio-body">
-
-    <!-- PANEL IZQ -->
-    <div id="panelIzq" class="panel-izq">
-
-      <!-- Ideas del día -->
-      <div class="pnl-section">
-        <div class="pnl-header">
-          <span>💡 IDEAS HOY — {{ hoy_str }}</span>
-          <div style="display:flex;gap:5px;align-items:center;">
-            <button class="btn-sm2" style="padding:2px 7px;font-size:10px;"
-                    data-action="recargar-ideas" title="Regenerar">
-              <i class="bi bi-arrow-clockwise"></i>
-            </button>
-            <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
-          </div>
-        </div>
-        <!-- Pillar filter chips -->
-        <!-- pilar-chip :class ternaries break Alpine CSP — active class managed by _updateChipsCSS() -->
-        <div class="pilar-chips">
-          <button class="pilar-chip active" data-filtro="">Todas</button>
-          <button class="pilar-chip" data-filtro="mercados" style="color:#245ab5;">Mercados</button>
-          <button class="pilar-chip" data-filtro="educacion" style="color:#6240a0;">Educación</button>
-          <button class="pilar-chip" data-filtro="marca" style="color:#955400;">Marca</button>
-          <button class="pilar-chip" data-filtro="comercial" style="color:#b42335;">Comercial</button>
-          <button class="pilar-chip" data-filtro="interaccion" style="color:#14704a;">Comunidad</button>
-        </div>
-        <div class="pnl-body" x-show="sIdeas" style="max-height:270px;overflow-y:auto;">
-          <template x-if="cargandoIdeas">
-            <div style="text-align:center;padding:14px;color:#526177;font-size:11px;">
-              <span class="spi"></span> Cargando ideas...
-            </div>
-          </template>
-          <!-- idea.pilar_cls / x-if="idea.angulo_sugerido" break Alpine CSP — render via ideasHtml -->
-          <div x-html="ideasHtml"></div>
-          <!-- compound x-if breaks Alpine CSP — use precomputed noIdeas prop -->
-          <template x-if="noIdeas">
-            <p style="font-size:11px;color:#4b586d;text-align:center;padding:10px;">Sin ideas para este filtro</p>
-          </template>
-          <div style="display:flex;gap:5px;margin-top:6px;">
-            <input class="inp" x-model="temaLibre" placeholder="Buscar tema específico..."
-                   style="height:30px;font-size:11px;" @keydown.enter="buscarTema()">
-            <button class="btn-sm2" data-action="buscar-tema"><i class="bi bi-search"></i></button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Paleta de nodos -->
-      <div class="pnl-section">
-        <div class="pnl-header">
-          <span>⬡ NODOS</span>
-          <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
-        </div>
-        <div class="pnl-body" x-show="sPaleta" style="max-height:210px;overflow-y:auto;">
-          <template x-for="n in NODOS" :key="n.tipo">
-            <div class="nodo-pal-item" draggable="true"
-                 :data-tipo="n.tipo"
-                 @dragstart="dstartEl($event)"
-                 @click="addNodoEl($event)">
-              <!-- dotCls(n)/nodoLbl(n) with loop-var break Alpine CSP — use precomputed n.cls/n.lbl -->
-              <div class="nodo-dot" :class="n.cls"></div>
-              <span x-text="n.lbl"></span>
-            </div>
-          </template>
-        </div>
-      </div>
-
-      <!-- Proyectos -->
-      <div class="pnl-section">
-        <div class="pnl-header">
-          <span>📁 PROYECTOS</span>
-          <i class="bi bi-chevron-up pnl-chevron" style="font-size:10px;"></i>
-        </div>
-        <div class="pnl-body" x-show="sProyectos" style="max-height:170px;overflow-y:auto;">
-          <!-- proyActivo(p.id)/proyDot(p)/proyDate(p) break Alpine CSP — render via proyectosHtml -->
-          <div x-html="proyectosHtml"></div>
-          <!-- comparison breaks Alpine CSP — use precomputed noProyectos prop -->
-          <template x-if="noProyectos">
-            <p style="font-size:11px;color:#4b586d;text-align:center;padding:8px;">Sin proyectos</p>
-          </template>
-        </div>
-      </div>
-
-      <!-- Plantillas -->
-      <div class="pnl-section" style="border-bottom:none;">
-        <div class="pnl-header">
-          <span>🗂 PLANTILLAS</span>
-          <i class="bi bi-chevron-down pnl-chevron" style="font-size:10px;"></i>
-        </div>
-        <div class="pnl-body" x-show="sPlantillas" style="max-height:190px;overflow-y:auto;">
-          <template x-for="pl in plantillas" :key="pl.nombre">
-            <div class="plant-item" @click="crearDesdeTemplateEl($event)">
-              <span style="font-size:15px;" x-text="pl.icono"></span>
-              <div>
-                <div style="font-size:11px;color:#243249;" x-text="pl.titulo"></div>
-                <div style="font-size:10px;color:#4b586d;" x-text="plantNodosStr(pl)"></div>
-              </div>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- CANVAS -->
-    <div class="canvas-area" id="canvasArea"
-         @drop="onDrop($event)" @dragover.prevent>
-      <div id="drawflow"></div>
-
-      <!-- Pantalla inicial de bienvenida (onboarding) -->
-      <div class="canvas-onboarding" :class="proy?'hidden':''">
-        <div class="ob-header">
-          <div class="ob-logo"><i class="bi bi-bezier2"></i></div>
-          <h2>¿Qué publicamos hoy?</h2>
-          <p class="ob-sub">Crea contenido estratégico para redes sociales con IA</p>
-        </div>
-
-        <!-- Acceso rápido -->
-        <div class="ob-actions">
-          <button class="ob-card ob-card-primary" data-action="nuevo">
-            <i class="bi bi-plus-circle-fill"></i>
-            <span class="ob-card-title">Nuevo proyecto</span>
-            <span class="ob-card-desc">Canvas completo con todos los nodos creativos</span>
-          </button>
-          <button class="ob-card" data-action="rapido">
-            <i class="bi bi-lightning-charge-fill"></i>
-            <span class="ob-card-title">Creación rápida</span>
-            <span class="ob-card-desc">5 campos · publicación lista en minutos</span>
-          </button>
-          <button class="ob-card" data-action="director">
-            <i class="bi bi-stars"></i>
-            <span class="ob-card-title">Director Creativo</span>
-            <span class="ob-card-desc">Deja que la IA proponga el enfoque editorial</span>
-          </button>
-        </div>
-
-        <!-- Plantillas -->
-        <div class="ob-section">
-          <div class="ob-section-title">Plantillas editoriales</div>
-          <div class="ob-templates">
-            <template x-for="pl in plantillas" :key="pl.nombre">
-              <!-- @click="crearDesdeOnboardingEl($event)" breaks Alpine CSP ($event as arg) — _bindUI handles .ob-tpl -->
-              <button class="ob-tpl">
-                <i class="bi bi-layout-text-sidebar-reverse"></i>
-                <span x-text="pl.titulo"></span>
-              </button>
-            </template>
-          </div>
-        </div>
-
-        <!-- Proyectos recientes — length > 0 and .slice() break Alpine CSP — use precomputed props -->
-        <div class="ob-section" x-show="hasProyectos">
-          <div class="ob-section-title">Proyectos recientes</div>
-          <div class="ob-recientes">
-            <template x-for="pr in proyectosRecientes" :key="pr.id">
-              <button class="ob-rec" :data-pid="pr.id" @click="cargarProyectoEl($event)">
-                <i class="bi bi-folder2-open"></i>
-                <span class="ob-rec-nombre" x-text="pr.nombre"></span>
-                <span class="ob-rec-pilar" x-text="pr.pilar||''"></span>
-              </button>
-            </template>
-          </div>
-        </div>
-      </div>
-
-      <div class="canvas-tb" x-show="proy">
-        <button data-action="zoom-in"  title="Zoom +"><i class="bi bi-zoom-in"></i></button>
-        <button data-action="zoom-out" title="Zoom -"><i class="bi bi-zoom-out"></i></button>
-        <button data-action="zoom-fit" title="Ajustar">Fit</button>
-        <span style="color:#8797ad;padding:0 2px;">|</span>
-        <button data-action="fullscreen" title="Pantalla completa"><i class="bi bi-fullscreen"></i></button>
-      </div>
-    </div>
-
-    <!-- PANEL DER -->
-    <div id="panelDer" class="panel-der">
-
-      <!-- tab :class ternaries and @click assignments break Alpine CSP;
-           active class set by _updateTabCSS(), clicks handled by _bindUI [data-tab] delegation -->
-      <div class="p-tabs">
-        <div class="p-tab" data-tab="nodo">Nodo</div>
-        <div class="p-tab" data-tab="ia">IA</div>
-        <div class="p-tab" data-tab="result">Resultado</div>
-        <div class="p-tab" data-tab="vista">Vista</div>
-        <div class="p-tab" data-tab="export">Exportar</div>
-      </div>
-
-      <!-- Tab Nodo — :class ternary removed; active class managed by _updateTabCSS() -->
-      <div class="p-tab-body" data-tab="nodo">
-        <!-- negation x-if breaks Alpine CSP — use precomputed nselEmpty prop -->
-        <template x-if="nselEmpty">
-          <div class="nodo-empty">
-            <i class="bi bi-cursor"></i>
-            <p>Selecciona un nodo en el canvas para editar su contenido</p>
-          </div>
-        </template>
-        <template x-if="nsel">
-          <div>
-            <div class="nodo-ed-hdr">
-              <div class="nodo-ed-ico" :class="nbCls()">
-                <span x-text="emoji(nsel.name)"></span>
-              </div>
-              <div>
-                <div class="nodo-ed-nm" x-text="nsel.data.titulo||label(nsel.name)"></div>
-                <div class="nodo-ed-ty" x-text="label(nsel.name)"></div>
-              </div>
-            </div>
-            <div x-html="nodoFormHtml"></div>
-            <div>
-              <label class="lbl">Instrucción adicional</label>
-              <textarea class="inp" x-model="instrExtra" rows="2"
-                        placeholder="Ej: más formal, más corto..."></textarea>
-            </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button class="btn-sm2" @click="guardarNodo()"><i class="bi bi-save"></i> Guardar</button>
-              <button class="btn-sm2" @click="dupNodo()"><i class="bi bi-copy"></i> Dupl.</button>
-              <button class="btn-sm2 danger" @click="delNodo()"><i class="bi bi-trash"></i> Eliminar</button>
-            </div>
-          </div>
-        </template>
-        <!-- btn-exec outside x-if so it is always in the DOM; visibility managed by _updateNselCSS() -->
-        <button class="btn-exec" data-action="ejecutar" :disabled="ejecutando"
-                @click="ejecutarNodo()"
-                style="display:none">
-          <!-- negation x-show managed by _updateNselCSS() -->
-          <span id="spnEjecutar"><i class="bi bi-play-fill"></i> Ejecutar</span>
-          <span id="spnEjecutando" style="display:none"><span class="spi"></span> Ejecutando...</span>
-        </button>
-      </div>
-
-      <!-- Tab IA — Director Creativo -->
-      <div class="p-tab-body" data-tab="ia">
-        <div style="font-size:11px;color:#3d53a2;margin-bottom:4px;display:flex;align-items:center;gap:5px;">
-          <span>🎨 Director Creativo</span>
-          <span x-show="nsel" style="color:#526177;">·</span>
-          <!-- nselLabel() warns in Alpine CSP — use precomputed nselLbl prop -->
-          <span x-show="nsel" style="color:#3856b1;" x-text="nselLbl"></span>
-          <span x-show="noProy" style="color:#4b586d;font-size:9px;">— sin proyecto activo</span>
-        </div>
-        <div class="chat-msgs" id="chatMsgs">
-          <!-- comparison breaks Alpine CSP — use precomputed noMsgs prop -->
-          <template x-if="noMsgs">
-            <div style="color:#4b586d;font-size:11px;text-align:center;padding:14px;">
-              <i class="bi bi-lightbulb" style="font-size:22px;display:block;margin-bottom:8px;color:#3d53a2;"></i>
-              <strong style="color:#48576c;">Director Creativo de QoriCash</strong><br>
-              <span style="font-size:10px;">Puedo proponer ideas originales, desarrollar conceptos, sugerir estructuras de nodos y mejorar tu contenido.</span>
-            </div>
-          </template>
-          <template x-for="(m,i) in chatMsgs" :key="i">
-            <!-- ternary with loop-var function calls breaks Alpine CSP — use precomputed m.html -->
-            <div class="chat-b" :class="m.role" x-html="m.html"></div>
-          </template>
-          <template x-if="chatSending">
-            <div class="chat-b assistant"><span class="spi"></span> Pensando...</div>
-          </template>
-        </div>
-        <!-- Canvas structure proposal -->
-        <template x-if="propuestaNodos">
-          <div class="canvas-prop-box">
-            <div class="canvas-prop-title">📐 Estructura de nodos propuesta</div>
-            <div class="canvas-prop-desc" x-text="propuestaNodos.descripcion||'El Director Creativo sugiere esta estructura para el canvas'"></div>
-            <div style="font-size:10px;color:#526177;margin-bottom:7px;" x-text="propNodosStr()"></div>
-            <div style="display:flex;gap:5px;">
-              <button class="btn-sm2" style="border-color:#245ab5;color:#245ab5;"
-                      data-action="aplicar-canvas">
-                <i class="bi bi-plus-circle"></i> Agregar al canvas
-              </button>
-              <button class="btn-sm2" data-action="descartar-propuesta">Descartar</button>
-            </div>
-          </div>
-        </template>
-        <div style="display:flex;gap:5px;margin-top:6px;">
-          <!-- keydown.enter complex handler and :disabled compound break Alpine CSP — handled via JS -->
-          <textarea id="chatInput" class="inp" x-model="chatIn" style="flex:1;height:56px;resize:none;"
-                    placeholder="Pregunta, pide ideas o solicita una estructura de nodos..."></textarea>
-          <button id="btnEnviarChat" class="btn-exec" style="width:auto;padding:7px 11px;align-self:flex-end;"
-                  data-action="enviar-chat">
-            <i class="bi bi-send"></i>
-          </button>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;">
-          <template x-for="sg in chatSugs" :key="sg">
-            <button class="btn-sm2" style="font-size:10px;" :data-sg="sg" @click="setChatInEl($event)" x-text="sg"></button>
-          </template>
-        </div>
-      </div>
-
-      <!-- Tab Resultado -->
-      <div class="p-tab-body" data-tab="result">
-        <!-- negation x-if breaks Alpine CSP — use precomputed noUltimo prop -->
-        <template x-if="noUltimo">
-          <div class="nodo-empty">
-            <i class="bi bi-terminal"></i>
-            <p>El resultado del último nodo ejecutado aparecerá aquí</p>
-          </div>
-        </template>
-        <template x-if="ultimo">
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
-              <div style="font-size:10px;color:#526177;">
-                <span x-text="ultimo.tipo"></span>
-                <span x-show="ultimo.tokens" style="color:#4b586d;">
-                  · <span x-text="ultimo.tokens"></span> tokens
-                </span>
-              </div>
-              <div style="display:flex;gap:5px;">
-                <button class="btn-sm2" data-action="usar-resultado" title="Enviar al asistente">
-                  <i class="bi bi-chat-dots"></i>
-                </button>
-                <button class="btn-sm2" data-action="copiar"><i class="bi bi-clipboard"></i> Copiar</button>
-              </div>
-            </div>
-            <div x-html="resultadoHtml"></div>
-          </div>
-        </template>
-      </div>
-
-      <!-- Tab Vista — Fase 1C: vista previa referencial -->
-      <!-- :class ternary and @click assignment break Alpine CSP; managed by _updateVistaCSS() -->
-      <div class="p-tab-body" data-tab="vista">
-        <div style="font-size:11px;color:#3d53a2;font-weight:600;margin-bottom:8px;">Vista previa referencial</div>
-        <div class="vista-selector">
-          <button class="vista-btn active" data-vista="instagram" data-action="set-vista">📱 Instagram</button>
-          <button class="vista-btn" data-vista="facebook"  data-action="set-vista">📘 Facebook</button>
-          <button class="vista-btn" data-vista="linkedin"  data-action="set-vista">💼 LinkedIn</button>
-        </div>
-        <div x-html="vistaHtml"></div>
-      </div>
-
-      <!-- Tab Exportar — Fase 1C: paquete final -->
-      <div class="p-tab-body" data-tab="export">
-        <div style="font-size:11px;color:#3d53a2;font-weight:600;margin-bottom:8px;">Paquete de publicación</div>
-        <!-- data-export-state toggled by _updateExportCSS() (x-if negation broken in Alpine CSP) -->
-        <div data-export-state="none">
-          <div class="nodo-empty" style="padding:14px 0;">
-            <i class="bi bi-box-arrow-up"></i>
-            <p>Genera el paquete completo con todos los contenidos del proyecto</p>
-          </div>
-          <button class="btn-exec" data-action="generar-paquete" @click="exportarPaquete()">
-            <i class="bi bi-box-arrow-up"></i> Generar paquete
-          </button>
-        </div>
-        <div data-export-state="has" style="display:none">
-          <div style="display:flex;gap:5px;margin-bottom:8px;flex-wrap:wrap;">
-            <button class="btn-sm2" data-action="export-json" @click="exportarJSON()"><i class="bi bi-filetype-json"></i> JSON</button>
-            <button class="btn-sm2" data-action="zip" @click="descargarZIP()"><i class="bi bi-file-zip"></i> ZIP</button>
-            <button class="btn-sm2" data-action="limpiar-paquete" @click="paqueteExport=null">Limpiar</button>
-            <button class="btn-sm2" data-action="generar-paquete" @click="exportarPaquete()">
-              <i class="bi bi-arrow-repeat"></i> Regenerar
-            </button>
-          </div>
-          <div x-html="paqueteHtml"></div>
-        </div>
-
-        <!-- Continuidad visual -->
-        <div class="pnl-section" style="margin-top:14px;border-radius:6px;border:1px solid #dce4ef;">
-          <div class="pnl-header">
-            <span>🔗 Continuidad visual</span>
-            <span class="pnl-chevron" data-open="▲" data-closed="▼" style="font-size:9px;">▼</span>
-          </div>
-          <div class="pnl-body" x-show="sContVisual">
-            <!-- compound/negation x-if break Alpine CSP — use precomputed noVisual/hasVisual props -->
-            <template x-if="noVisual">
-              <div style="font-size:11px;color:#4b586d;text-align:center;padding:8px;">
-                Sin contexto visual. Se genera automáticamente desde el storyboard.
-              </div>
-            </template>
-            <template x-if="hasVisual">
-              <div>
-                <div x-show="contextoVisual.paleta_general" style="font-size:10px;color:#48576c;margin-bottom:5px;">
-                  <span style="color:#3d53a2;font-weight:700;">Paleta:</span>
-                  <span x-text="contextoVisual.paleta_general"></span>
-                </div>
-                <!-- optional chaining breaks Alpine CSP — use precomputed hasColores prop -->
-                <template x-if="hasColores">
-                  <div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:5px;">
-                    <template x-for="c in contextoVisual.colores_recurrentes" :key="c">
-                      <span class="artdir-tag" x-text="c"></span>
-                    </template>
-                  </div>
-                </template>
-                <button class="btn-sm2 danger" style="font-size:10px;margin-top:5px;"
-                        data-action="limpiar-visual">
-                  <i class="bi bi-trash"></i> Limpiar
-                </button>
-              </div>
-            </template>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Toasts -->
-  <div class="ec-toast-wrap" id="toasts"></div>
-
-</div>
-
-<!-- MODAL CREACIÓN RÁPIDA -->
-<div class="modal fade estudio-modal" id="mRapido" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" style="font-size:14px;font-weight:700;">
-          <i class="bi bi-lightning-charge-fill" style="color:#3d53a2;"></i> Creación rápida
-        </h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-      </div>
-      <div class="modal-body">
-        <p style="font-size:11px;color:#3d53a2;margin-bottom:14px;">
-          Completa los 5 campos y el estudio genera el canvas automáticamente.
-        </p>
-        <div class="mb-3">
-          <label class="lbl">Pilar de contenido *</label>
-          <select class="inp" id="rPilar">
-            <option value="">Seleccionar...</option>
-            {% for key, lbl in pilares.items() %}
-            <option value="{{ key }}">{{ lbl }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="mb-3">
-          <label class="lbl">Tema o noticia *</label>
-          <input type="text" class="inp" id="rTema" placeholder="Ej: Tipo de cambio sube a S/ 3.78">
-        </div>
-        <div class="mb-3">
-          <label class="lbl">Red social</label>
-          <select class="inp" id="rRed">
-            <option value="instagram">Instagram</option>
-            <option value="facebook">Facebook</option>
-            <option value="linkedin">LinkedIn</option>
-          </select>
-        </div>
-        <div class="mb-3">
-          <label class="lbl">Formato</label>
-          <select class="inp" id="rFormato">
-            <option value="carrusel">Carrusel</option>
-            <option value="imagen">Imagen estática</option>
-            <option value="video">Video / Reel</option>
-            <option value="texto">Solo texto</option>
-          </select>
-        </div>
-        <div>
-          <label class="lbl">Enfoque o ángulo editorial</label>
-          <input type="text" class="inp" id="rEnfoque"
-                 placeholder="Ej: educativo para ahorradores, tono cercano">
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn-sm2" data-bs-dismiss="modal">Cancelar</button>
-        <button class="btn-exec" style="width:auto;padding:8px 18px;"
-                onclick="window._estudio.crearRapido()">
-          <i class="bi bi-lightning-charge-fill"></i> Crear
-        </button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- MODAL NUEVO PROYECTO -->
-<div class="modal fade estudio-modal" id="mNuevo" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" style="font-size:14px;font-weight:700;">Nuevo proyecto creativo</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-      </div>
-      <div class="modal-body">
-        <div class="mb-3">
-          <label class="lbl">Nombre del proyecto *</label>
-          <input type="text" class="inp" id="mNombre" placeholder="Ej: Carrusel tipo de cambio — diciembre">
-        </div>
-        <div class="mb-3">
-          <label class="lbl">Pilar de contenido</label>
-          <select class="inp" id="mPilar">
-            <option value="">Sin definir</option>
-            {% for key, lbl in pilares.items() %}
-            <option value="{{ key }}">{{ lbl }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="mb-3">
-          <label class="lbl">Plantilla inicial</label>
-          <select class="inp" id="mPlantilla">
-            <option value="proyecto_libre">Canvas en blanco</option>
-            {% for pl in [
-              ('noticia_economica','📊 Noticia económica'),
-              ('tip_financiero','🎓 Tip financiero'),
-              ('carrusel_educativo','🗂 Carrusel educativo'),
-              ('imagen_conceptual','🏢 Imagen conceptual'),
-              ('video_cinematografico','🎬 Video Google Flow'),
-              ('publicacion_linkedin','💼 LinkedIn profesional'),
-            ] %}
-            <option value="{{ pl[0] }}">{{ pl[1] }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div>
-          <label class="lbl">Objetivo (opcional)</label>
-          <textarea class="inp" id="mObjetivo" rows="2"
-                    placeholder="¿Qué queremos lograr con este contenido?"></textarea>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn-sm2" data-bs-dismiss="modal">Cancelar</button>
-        <button class="btn-exec" style="width:auto;padding:8px 18px;"
-                onclick="window._estudio.crearDesdeModal()">
-          <i class="bi bi-plus-lg"></i> Crear
-        </button>
-      </div>
-    </div>
-  </div>
 </div>
 {% endblock %}
 
-{% block extra_js %}
-<script src="{{ url_for('static', filename='libs/drawflow/drawflow.min.js') }}"></script>
+{% block scripts %}
 <script>
-const CSRF  = "{{ csrf_token() }}";
-const _PROYECTOS  = {{ proyectos_dict | tojson }};
-const _IDEAS      = {{ ideas_hoy | tojson }};
-const _PLANTILLAS = {{ plantillas | tojson }};
+function bandeja() {
+  return {
+    status:    {{ pipeline_status | tojson }},
+    propuestas: {{ proposals_json | tojson }},
+    cargando:  false,
+    _poll:     null,
 
-// cls/lbl precomputed — dotCls(n)/nodoLbl(n) with loop-var break Alpine CSP
-const NODOS = [
-  {tipo:'idea',                label:'Idea',               emoji:'💡', exec:false, cls:'dot-idea',                lbl:'💡 Idea'},
-  {tipo:'fuente_info',         label:'Fuente de info',     emoji:'🔗', exec:false, cls:'dot-fuente_info',         lbl:'🔗 Fuente de info'},
-  {tipo:'investigacion',       label:'Investigación',      emoji:'🔍', exec:true,  cls:'dot-investigacion',       lbl:'🔍 Investigación'},
-  {tipo:'concepto_creativo',   label:'Concepto creativo',  emoji:'🎨', exec:true,  cls:'dot-concepto_creativo',   lbl:'🎨 Concepto creativo'},
-  {tipo:'direccion_artistica', label:'Dir. Artística',     emoji:'🎭', exec:true,  cls:'dot-direccion_artistica', lbl:'🎭 Dir. Artística'},
-  {tipo:'asistente_ia',        label:'Asistente IA',       emoji:'🤖', exec:true,  cls:'dot-asistente_ia',        lbl:'🤖 Asistente IA'},
-  {tipo:'texto_publicacion',   label:'Texto publicación',  emoji:'📝', exec:true,  cls:'dot-texto_publicacion',   lbl:'📝 Texto publicación'},
-  {tipo:'carrusel',            label:'Carrusel',           emoji:'🗂',  exec:true,  cls:'dot-carrusel',            lbl:'🗂 Carrusel'},
-  {tipo:'prompt_imagen',       label:'Prompt imagen',      emoji:'🖼',  exec:true,  cls:'dot-prompt_imagen',       lbl:'🖼 Prompt imagen'},
-  {tipo:'guion_audiovisual',   label:'Guion audiovisual',  emoji:'🎞',  exec:true,  cls:'dot-guion_audiovisual',   lbl:'🎞 Guion audiovisual'},
-  {tipo:'storyboard',          label:'Storyboard',         emoji:'📋', exec:true,  cls:'dot-storyboard',          lbl:'📋 Storyboard'},
-  {tipo:'prompt_video',        label:'Prompt video',       emoji:'🎬', exec:true,  cls:'dot-prompt_video',        lbl:'🎬 Prompt video'},
-  {tipo:'recurso_multimedia',  label:'Recurso',            emoji:'📸', exec:false, cls:'dot-recurso_multimedia',  lbl:'📸 Recurso'},
-  {tipo:'variante',            label:'Variante',           emoji:'🔀', exec:true,  cls:'dot-variante',            lbl:'🔀 Variante'},
-  {tipo:'adapt_instagram',     label:'Instagram',          emoji:'📱', exec:true,  cls:'dot-adapt_instagram',     lbl:'📱 Instagram'},
-  {tipo:'adapt_facebook',      label:'Facebook',           emoji:'📘', exec:true,  cls:'dot-adapt_facebook',      lbl:'📘 Facebook'},
-  {tipo:'adapt_linkedin',      label:'LinkedIn',           emoji:'💼', exec:true,  cls:'dot-adapt_linkedin',      lbl:'💼 LinkedIn'},
-  {tipo:'revision',            label:'Revisión',           emoji:'✅', exec:true,  cls:'dot-revision',            lbl:'✅ Revisión'},
-  {tipo:'resultado_final',     label:'Resultado final',    emoji:'🏁', exec:true,  cls:'dot-resultado_final',     lbl:'🏁 Resultado final'},
-];
-const NMAP = {};
-NODOS.forEach(n => NMAP[n.tipo] = n);
+    init() {
+      if (this.status === 'generando') this._startPoll();
+    },
 
+    _startPoll() {
+      if (this._poll) return;
+      this._poll = setInterval(() => this._fetchStatus(), 5000);
+    },
+
+    _stopPoll() {
+      if (this._poll) { clearInterval(this._poll); this._poll = null; }
+    },
+
+    async _fetchStatus() {
+      try {
+        const r = await fetch('/contenido/api/bandeja-hoy');
+        const d = await r.json();
+        this.status = d.status;
+        if (d.proposals && d.proposals.length > 0) this.propuestas = d.proposals;
+        if (this.status !== 'generando') this._stopPoll();
+      } catch (_) {}
+    },
+
+    async generar() {
+      if (this.cargando || this.status === 'generando') return;
+      this.cargando = true;
+      try {
+        const r = await fetch('/contenido/api/generar-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const d = await r.json();
+        if (d.ok || d.duplicate) {
+          this.status = 'generando';
+          this._startPoll();
+        }
+      } catch (_) {}
+      this.cargando = false;
+    },
+
+    async aprobar(p) {
+      const r = await fetch(`/contenido/api/propuesta/${p.id}/aprobar-diario`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }
+      });
+      if ((await r.json()).ok) p.status = 'aprobado';
+    },
+
+    async rechazar(p) {
+      const r = await fetch(`/contenido/api/propuesta/${p.id}/rechazar`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }
+      });
+      if ((await r.json()).ok) p.status = 'rechazado';
+    },
+
+    async copiar(text, btn) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (_) {
+        const ta = Object.assign(document.createElement('textarea'), { value: text });
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      const orig = btn.textContent;
+      btn.textContent = '¡Copiado!';
+      setTimeout(() => { btn.textContent = orig; }, 1500);
+    },
+
+    netLabel(n) {
+      return { linkedin: 'LinkedIn', instagram: 'Instagram', facebook: 'Facebook',
+               reel: 'Reels' }[n] || (n || '');
+    },
+
+    netIcon(n) {
+      return { linkedin: 'bi-linkedin', instagram: 'bi-instagram',
+               facebook: 'bi-facebook', reel: 'bi-camera-video' }[n] || 'bi-megaphone';
+    },
+
+    badgeClass(p) {
+      if (p.delivery_type === 'comercial') return 'bd-badge-comercial';
+      if (p.delivery_type === 'noticia')   return 'bd-badge-noticia';
+      return 'bd-badge-default';
+    },
+  };
+}
 </script>
-<script src="{{ url_for('static', filename='js/estudio_creativo.js') }}?v={{ estudio_v }}"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/csp@3.14.8/dist/cdn.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js" defer></script>
 {% endblock %}
