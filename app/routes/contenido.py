@@ -11,9 +11,11 @@ import json
 import logging
 from datetime import datetime
 from functools import wraps
+from hashlib import sha256
+from pathlib import Path
 
 from flask import (Blueprint, render_template, request, jsonify,
-                   redirect, url_for, abort, send_file)
+                   redirect, url_for, abort, send_file, current_app)
 from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
@@ -698,12 +700,10 @@ def hoy():
 
     brand_config = BrandConfig.get_current()
 
-    # Asset versioning — derived from JS file mtime so browsers always fetch
-    # the latest estudio_creativo.js after a deploy (prevents template/JS mismatch).
-    import os as _os
     try:
-        _js = _os.path.join(current_app.static_folder, 'js', 'estudio_creativo.js')
-        estudio_v = format(int(_os.stat(_js).st_mtime), 'x')
+        static_dir = Path(current_app.static_folder)
+        assets = ('js/estudio_creativo.js', 'css/estudio_creativo.css')
+        estudio_v = sha256(b''.join((static_dir / name).read_bytes() for name in assets)).hexdigest()[:16]
     except Exception:
         estudio_v = '1'
 
