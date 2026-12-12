@@ -60,10 +60,12 @@ RETRY_LIMIT = 2   # máximo de correcciones automáticas antes de escalar al usu
 def run(stage, pipeline):
     """
     Ejecuta el Revisor.
-    En modo 'diario': revisa 6 piezas (3 noticias + 3 comercial), aplica correcciones
-    con límite de reintentos. Marca resource_status según resultado.
+    En modo 'diario_v2': revisa 5 piezas (5 pilares), dos rondas de corrección.
+    En modo 'diario': revisa 6 piezas (3 noticias + 3 comercial).
     En modo estándar: revisa propuestas del batch y presenta al usuario.
     """
+    if pipeline.type == 'diario_v2':
+        return _run_diario_v2(stage, pipeline)
     if pipeline.type == 'diario':
         return _run_diario(stage, pipeline)
     from app.models.content_pipeline import PipelineStage, ContentSource, BrandConfig
@@ -342,3 +344,182 @@ Solo JSON."""
             'reason': f'Error del Revisor diario: {str(e)}',
             'revisiones': [],
         }
+
+
+# ── Modo diario_v2 ────────────────────────────────────────────────────────────
+
+def _run_diario_v2(stage, pipeline):
+    """
+    Revisor en modo diario_v2 — dos comprobaciones por pieza:
+    1. Factual: cifras, fuentes, afirmaciones comerciales.
+    2. Editorial+visual: gancho, cumplimiento, identidad de marca.
+
+    Ronda 1: revisa todas las piezas y emite correcciones.
+    Ronda 2: si una pieza tuvo correcciones críticas en ronda 1 y retry_count < RETRY_LIMIT,
+             aplica las correcciones al texto directamente (sin relanzar el pipeline).
+    Piezas sin correcciones críticas → resource_status='pendiente_aprobacion'.
+    Piezas bloqueadas tras ronda 2    → resource_status='recurso_pendiente' + revisor_notas.
+    """
+    from app.models.content_pipeline import ContentSource, BrandConfig
+    from app.models.content_proposal import ContentProposal
+    from app.services.ai.client import ask_json, ask_with_usage, SONNET
+    from app.extensions import db
+    from app.utils.formatters import now_peru
+
+    brand     = BrandConfig.get_current()
+    sources   = ContentSource.query.filter_by(pipeline_id=pipeline.id).all()
+    proposals = ContentProposal.query.filter_by(pipeline_id=pipeline.id).all()
+
+    if not proposals:
+        return {'ok': False, 'reason': 'No hay propuestas del Productor para revisar.', 'revisiones': []}
+
+    sources_ctx = '\n'.join(
+        f'- [{s.source_type}] {s.title} ({s.published_at or "s/f"})'
+        + (f' — {s.url}' if s.url else '')
+        for s in sources[:8]
+    ) or 'Sin fuentes registradas.'
+
+    piezas_ctx = []
+    for p in proposals:
+        piezas_ctx.append(
+            f'[ID:{p.id}] Pilar={p.pilar} | Canal={p.network} | Formato={p.image_format or "post"}\n'
+            f'Tema: {p.topic}\n'
+            f'Texto (inicio): {(p.text_body or "")[:300]}...\n'
+            f'CTA: {p.cta}\n'
+            f'Imagen generada: {"sí (" + (p.image_path or "") + ")" if p.image_path else "no"}\n'
+            f'Prompt visual (inicio): {(p.flow_prompt or "")[:120]}...'
+        )
+
+    prompt = f"""Revisa estas {len(proposals)} piezas de Qoricash para su bandeja diaria.
+
+FUENTES:
+{sources_ctx}
+
+BENEFICIOS VERIFICADOS:
+{json.dumps(brand.benefits_list[:6], ensure_ascii=False)}
+
+AFIRMACIONES PROHIBIDAS:
+{json.dumps(brand.claims_list[:5], ensure_ascii=False)}
+
+PIEZAS:
+{'---'.join(piezas_ctx)}
+
+COMPROBACIÓN FACTUAL (por pieza):
+1. ¿El texto contiene cifras inventadas o no respaldadas por las fuentes listadas?
+2. ¿Las piezas comerciales usan solo beneficios verificados?
+3. ¿El texto distingue la tasa BCRP de la tasa comercial Qoricash?
+
+COMPROBACIÓN EDITORIAL+VISUAL (por pieza):
+4. ¿El gancho promete algo que el texto cumple?
+5. ¿La pieza aporta algo específico hoy (no es genérica)?
+6. ¿El CTA es coherente con el objetivo?
+7. ¿La imagen existe? Si sí: ¿el prompt visual describe una acción financiera concreta?
+8. ¿Hay coherencia entre imagen y texto?
+
+REGLA DE APROBACIÓN:
+- aprobada=false si falla criterio 1, 2, o 7 (acción financiera no clara en prompt).
+- alerta_critica NUNCA puede ser null cuando aprobada es false por cifras incorrectas.
+- Si aprobada=true pero hay mejoras menores, ponlas en correcciones (no bloquean).
+
+Devuelve JSON:
+{{
+  "revisiones": [
+    {{
+      "proposal_id": <id>,
+      "aprobada": true,
+      "correcciones": [],
+      "alerta_critica": null,
+      "nota": "observación general"
+    }}
+  ],
+  "resumen": "estado general en 1-2 oraciones"
+}}
+Solo JSON."""
+
+    _proposal_ids = [p.id for p in proposals]
+    db.session.close()
+
+    try:
+        result = ask_json(prompt, system=SYSTEM, model=SONNET, max_tokens=3000)
+        if not isinstance(result, dict):
+            raise ValueError(f'Respuesta inesperada: {type(result)}')
+
+        # Re-cargar propuestas con sesión fresca
+        proposals = ContentProposal.query.filter(ContentProposal.id.in_(_proposal_ids)).all()
+        revisiones = result.get('revisiones', [])
+        rev_map = {r['proposal_id']: r for r in revisiones if 'proposal_id' in r}
+
+        # ── Ronda 1: aplicar revisiones ───────────────────────────────────────
+        bloqueadas = []
+        aprobadas  = 0
+
+        for p in proposals:
+            rev = rev_map.get(p.id, {})
+            aprobada       = rev.get('aprobada', False)
+            correcciones   = rev.get('correcciones', [])
+            alerta_critica = rev.get('alerta_critica')
+            nota           = rev.get('nota', '')
+
+            # Alerta tiene prioridad sobre aprobada=True
+            if alerta_critica and aprobada:
+                aprobada = False
+
+            p.revisor_notas = nota
+            if correcciones:
+                p.correcciones = json.dumps(correcciones, ensure_ascii=False)
+
+            if alerta_critica and (p.retry_count or 0) < RETRY_LIMIT:
+                bloqueadas.append((p, correcciones, alerta_critica))
+            elif aprobada:
+                p.resource_status = 'pendiente_aprobacion'
+                aprobadas += 1
+            else:
+                p.resource_status = 'pendiente_aprobacion'  # mejoras menores, no bloquean
+
+        db.session.commit()
+
+        # ── Ronda 2: corrección automática para piezas con alerta crítica ─────
+        corregidas = 0
+        from app.services.ai.client import ask_with_usage
+        for p, correcciones, alerta in bloqueadas:
+            try:
+                correcciones_str = '\n'.join(f'- {c}' for c in correcciones)
+                texto_corregido, _, _ = ask_with_usage(
+                    f'Texto original:\n{p.text_body}\n\n'
+                    f'Correcciones requeridas:\n{correcciones_str}\n\n'
+                    f'Reescribe el texto aplicando las correcciones. '
+                    f'Mantén el mismo formato, tono y longitud aproximada. '
+                    f'Solo devuelve el texto corregido, sin explicaciones.',
+                    system=SYSTEM,
+                    model=SONNET,
+                    max_tokens=1000,
+                )
+                if texto_corregido and len(texto_corregido.strip()) > 50:
+                    p.text_body    = texto_corregido.strip()
+                    p.retry_count  = (p.retry_count or 0) + 1
+                    p.revisor_notas = f'[Ronda 2 auto-corregida] {nota}'
+                    p.resource_status = 'pendiente_aprobacion'
+                    corregidas += 1
+                else:
+                    p.resource_status = 'recurso_pendiente'
+            except Exception as ce:
+                log.warning(f'[Revisor-v2] corrección ronda 2 pieza {p.id}: {ce}')
+                p.resource_status = 'recurso_pendiente'
+
+        db.session.commit()
+
+        return {
+            'ok':              True,
+            'revisiones':      revisiones,
+            'resumen':         result.get('resumen', ''),
+            'total':           len(proposals),
+            'aprobadas':       aprobadas,
+            'corregidas_r2':   corregidas,
+            'bloqueadas':      len(bloqueadas) - corregidas,
+            'proposal_ids':    _proposal_ids,
+            'mode':            'diario_v2',
+        }
+
+    except Exception as e:
+        log.error(f'[Revisor-v2] error: {e}', exc_info=True)
+        return {'ok': False, 'reason': f'Error del Revisor v2: {str(e)}', 'revisiones': []}

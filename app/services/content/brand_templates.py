@@ -1,9 +1,10 @@
 """
 Plantillas de imagen para el módulo de contenido de QoriCash.
 
-Usa Pillow (PIL) con la identidad visual real:
-  - Primary:  #00DEA8  (teal)
-  - Dark:     #0D1B2A  (navy)
+Identidad visual:
+  - Blue:     #1A6BFE  (azul de marca — barra lateral 12 px + franja pie 44 px)
+  - Primary:  #00DEA8  (teal — tags, separadores, CTA)
+  - Dark:     #0D1B2A  (navy — fondo)
   - White:    #FFFFFF
   - Accent:   #00C997
 
@@ -24,12 +25,16 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 # ── Paleta oficial ────────────────────────────────────────────────────────────
-C_TEAL   = (0,   222, 168)   # #00DEA8
+C_BLUE   = (26,  107, 254)   # #1A6BFE — azul de marca (barra izq + pie)
+C_TEAL   = (0,   222, 168)   # #00DEA8 — teal (tags, separadores, CTA)
 C_NAVY   = (13,  27,  42)    # #0D1B2A
 C_NAVY2  = (26,  47,  63)    # #1A2F3F
 C_WHITE  = (255, 255, 255)
 C_LGRAY  = (200, 210, 220)
 C_TEAL_A = (0,   201, 151)   # #00C997
+
+# Pie de marca (franja azul inferior)
+_BRAND_STRIP_H = 44          # altura px de la franja de pie en todas las plantillas
 
 # ── Fuentes disponibles (orden de preferencia) ───────────────────────────────
 _FONT_CANDIDATES = [
@@ -78,6 +83,160 @@ def _load_logo(size_px: int = 80):
     return None
 
 
+def _draw_brand_strip(draw, W: int, H: int, font_size: int = 20):
+    """Franja de pie en azul #1A6BFE con dominio qoricash.pe en blanco."""
+    draw.rectangle([0, H - _BRAND_STRIP_H, W, H], fill=C_BLUE)
+    font = _load_font(font_size)
+    text = 'qoricash.pe'
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = bbox[2] - bbox[0]
+    tx = (W - tw) // 2
+    ty = H - _BRAND_STRIP_H + (_BRAND_STRIP_H - (bbox[3] - bbox[1])) // 2
+    draw.text((tx, ty), text, font=font, fill=C_WHITE)
+
+
+def render_carousel_slide(titulo: str, cuerpo: str, numero: int, total: int,
+                          tag: str = '', is_cover: bool = False,
+                          is_cta: bool = False, cta: str = '') -> bytes:
+    """
+    Genera una lámina cuadrada (1080×1080) para carrusel de Instagram/LinkedIn.
+    is_cover=True → portada con diseño especial.
+    is_cta=True   → lámina de cierre con CTA.
+    """
+    from PIL import Image, ImageDraw
+
+    W = H = 1080
+    img  = Image.new('RGB', (W, H), C_NAVY)
+    draw = ImageDraw.Draw(img)
+
+    if is_cover:
+        # Portada: acento teal prominente en la parte superior
+        draw.rectangle([0, 0, W, 340], fill=C_NAVY2)
+        draw.rectangle([0, 338, W, 346], fill=C_TEAL)
+        draw.rectangle([0, 0, 12, H], fill=C_BLUE)   # rail de marca azul
+
+        # Tag
+        if tag:
+            tag_font = _load_font(22)
+            bbox = draw.textbbox((0, 0), tag.upper(), font=tag_font)
+            tw = bbox[2] - bbox[0]
+            _draw_rounded_rect(draw, [30, 52, 30 + tw + 28, 52 + 36], C_TEAL, radius=8)
+            draw.text((44, 56), tag.upper(), font=tag_font, fill=C_NAVY)
+
+        title_font = _load_font(60, bold=True)
+        title_lines = _wrap_text(titulo, title_font, W - 140, draw)
+        title_y = 390
+        for i, line in enumerate(title_lines[:3]):
+            draw.text((36, title_y + i * 76), line, font=title_font, fill=C_WHITE)
+
+        # Indicador de carrusel
+        ind_font = _load_font(24)
+        draw.text((36, H - _BRAND_STRIP_H - 60), f'Desliza para ver  ›', font=ind_font, fill=C_TEAL)
+
+    elif is_cta:
+        # Cierre: fondo teal, CTA grande
+        draw.rectangle([0, 0, W, H], fill=C_TEAL)
+        draw.rectangle([0, 0, 12, H], fill=C_BLUE)   # rail de marca azul
+
+        cta_font = _load_font(54, bold=True)
+        cta_text = cta or 'Escríbenos por WhatsApp'
+        cta_lines = _wrap_text(cta_text, cta_font, W - 120, draw)
+        cta_y = H // 2 - len(cta_lines) * 40
+        for i, line in enumerate(cta_lines[:3]):
+            draw.text((54, cta_y + i * 72), line, font=cta_font, fill=C_NAVY)
+
+        web_font = _load_font(30)
+        draw.text((54, cta_y + len(cta_lines[:3]) * 72 + 24),
+                  'qoricash.pe', font=web_font, fill=C_NAVY2)
+
+    else:
+        # Lámina de contenido
+        draw.rectangle([0, 0, W, 10], fill=C_TEAL)   # franja teal superior
+
+        # Rail lateral azul + número de lámina
+        draw.rectangle([0, 0, 12, H], fill=C_BLUE)
+        num_font = _load_font(22)
+        draw.text((30, 32), f'{numero}/{total}', font=num_font, fill=(100, 180, 160))
+
+        # Título de lámina
+        tit_font = _load_font(42, bold=True)
+        tit_lines = _wrap_text(titulo, tit_font, W - 120, draw)
+        tit_y = 90
+        for i, line in enumerate(tit_lines[:2]):
+            draw.text((30, tit_y + i * 54), line, font=tit_font, fill=C_TEAL)
+
+        # Separador
+        sep_y = tit_y + len(tit_lines[:2]) * 54 + 20
+        draw.rectangle([30, sep_y, W - 30, sep_y + 2], fill=(40, 80, 70))
+
+        # Cuerpo
+        body_font = _load_font(32)
+        body_y = sep_y + 30
+        for line in (cuerpo or '').split('\n'):
+            wrapped = _wrap_text(line.strip(), body_font, W - 80, draw)
+            for wl in wrapped[:3]:
+                if body_y > H - _BRAND_STRIP_H - 60:
+                    break
+                draw.text((30, body_y), wl, font=body_font, fill=C_LGRAY)
+                body_y += 46
+
+    # Franja de pie azul (antes del logo)
+    _draw_brand_strip(draw, W, H)
+
+    # Logo en todas las láminas (encima de la franja)
+    logo = _load_logo(32)
+    if logo:
+        lx = W - logo.width - 20
+        ly = H - _BRAND_STRIP_H + (_BRAND_STRIP_H - logo.height) // 2
+        img.paste(logo, (lx, ly), logo)
+
+    buf = io.BytesIO()
+    img.save(buf, format='PNG', optimize=True)
+    return buf.getvalue()
+
+
+def render_carousel_zip(proposal_id: int, topic: str, slides: list,
+                        cta: str = '', tag: str = '') -> tuple:
+    """
+    Genera todas las láminas de un carrusel y devuelve (zip_bytes, [slide_paths]).
+    slides: list of {titulo: str, cuerpo: str}
+    """
+    import zipfile
+
+    total_content = len(slides)
+    total_slides  = 1 + total_content + 1   # portada + contenido + cierre
+    slide_images  = []
+
+    # Portada
+    slide_images.append(('portada.png', render_carousel_slide(
+        titulo=topic, cuerpo='', numero=0, total=total_content,
+        tag=tag, is_cover=True,
+    )))
+
+    # Láminas de contenido
+    for i, slide in enumerate(slides[:5], 1):
+        slide_images.append((f'lamina_{i:02d}.png', render_carousel_slide(
+            titulo=slide.get('titulo', f'Punto {i}'),
+            cuerpo=slide.get('cuerpo', ''),
+            numero=i, total=total_content,
+        )))
+
+    # Cierre CTA
+    slide_images.append((f'cierre.png', render_carousel_slide(
+        titulo='', cuerpo='', numero=0, total=0,
+        is_cta=True, cta=cta,
+    )))
+
+    # Empaquetar ZIP
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for fname, img_bytes in slide_images:
+            zf.writestr(fname, img_bytes)
+    zip_bytes = buf.getvalue()
+
+    return zip_bytes, [fname for fname, _ in slide_images]
+
+
 def _draw_rounded_rect(draw, xy, fill, radius=16):
     """Dibuja un rectángulo con bordes redondeados."""
     from PIL import ImageDraw
@@ -120,8 +279,8 @@ def render_linkedin_card(topic: str, body_lines: list[str],
     img  = Image.new('RGB', (W, H), C_NAVY)
     draw = ImageDraw.Draw(img)
 
-    # ── Barra de acento izquierda ────────────────────────────────────────────
-    draw.rectangle([0, 0, 6, H], fill=C_TEAL)
+    # ── Rail de marca azul (izquierda) ──────────────────────────────────────
+    draw.rectangle([0, 0, 12, H], fill=C_BLUE)
 
     # ── Gradiente sutil en el fondo derecho ─────────────────────────────────
     for i in range(400):
@@ -165,17 +324,15 @@ def render_linkedin_card(topic: str, body_lines: list[str],
         cta_y    = H - 100
         draw.text((56, cta_y), f'→ {cta}', font=cta_font, fill=C_TEAL)
 
-    # ── Logo ─────────────────────────────────────────────────────────────────
-    logo = _load_logo(64)
+    # ── Logo (encima de la franja de pie) ───────────────────────────────────
+    logo = _load_logo(44)
     if logo:
-        lx = W - logo.width - 48
-        ly = H - logo.height - 32
+        lx = W - logo.width - 24
+        ly = H - _BRAND_STRIP_H + (_BRAND_STRIP_H - logo.height) // 2
         img.paste(logo, (lx, ly), logo)
 
-    # ── Dominio ──────────────────────────────────────────────────────────────
-    domain_font = _load_font(20)
-    draw.text((56, H - 44), 'qoricash.pe', font=domain_font,
-              fill=(100, 150, 130))
+    # ── Franja de pie azul con dominio ──────────────────────────────────────
+    _draw_brand_strip(draw, W, H)
 
     buf = io.BytesIO()
     img.save(buf, format='PNG', optimize=True)
@@ -197,9 +354,9 @@ def render_instagram_post(topic: str, body_lines: list[str],
     draw.rectangle([0, 0, W, 320], fill=C_NAVY2)
     draw.rectangle([0, 318, W, 322], fill=C_TEAL)
 
-    # ── Esquinas decorativas ─────────────────────────────────────────────
-    draw.rectangle([0, 0, 8, H], fill=C_TEAL)
-    draw.rectangle([W-8, 0, W, H], fill=(0, 222, 168, 40))
+    # ── Rail de marca azul (izquierda) + acento teal (derecha) ──────────
+    draw.rectangle([0, 0, 12, H], fill=C_BLUE)
+    draw.rectangle([W-6, 0, W, H], fill=C_TEAL_A)
 
     # ── Tag ───────────────────────────────────────────────────────────────
     tag_font = _load_font(22)
@@ -227,23 +384,25 @@ def render_instagram_post(topic: str, body_lines: list[str],
 
     # ── CTA ───────────────────────────────────────────────────────────────
     if cta:
-        cta_font = _load_font(30)
+        cta_font = _load_font(28)
         cta_bbox = draw.textbbox((0, 0), cta, font=cta_font)
         cw = cta_bbox[2] - cta_bbox[0]
-        pad = 24
+        pad = 20
         cta_x = (W - cw - pad*2) // 2
-        _draw_rounded_rect(draw, [cta_x, H - 150, cta_x + cw + pad*2, H - 90],
+        btn_top = H - _BRAND_STRIP_H - 80
+        _draw_rounded_rect(draw, [cta_x, btn_top, cta_x + cw + pad*2, btn_top + 56],
                            C_TEAL, radius=12)
-        draw.text((cta_x + pad, H - 142), cta, font=cta_font, fill=C_NAVY)
+        draw.text((cta_x + pad, btn_top + 10), cta, font=cta_font, fill=C_NAVY)
 
-    # ── Logo ──────────────────────────────────────────────────────────────
-    logo = _load_logo(72)
+    # ── Logo (encima de la franja de pie) ───────────────────────────────────
+    logo = _load_logo(44)
     if logo:
-        lx = W - logo.width - 48
-        img.paste(logo, (lx, H - logo.height - 32), logo)
+        lx = W - logo.width - 24
+        ly = H - _BRAND_STRIP_H + (_BRAND_STRIP_H - logo.height) // 2
+        img.paste(logo, (lx, ly), logo)
 
-    domain_font = _load_font(22)
-    draw.text((54, H - 44), 'qoricash.pe', font=domain_font, fill=(100, 150, 130))
+    # ── Franja de pie azul con dominio ──────────────────────────────────────
+    _draw_brand_strip(draw, W, H)
 
     buf = io.BytesIO()
     img.save(buf, format='PNG', optimize=True)
@@ -265,8 +424,8 @@ def render_story_cover(topic: str, subtitle: str = '',
     draw.rectangle([0, H - 320, W, H], fill=C_NAVY2)
     draw.rectangle([0, H - 322, W, H - 318], fill=C_TEAL)
 
-    # Banda izquierda
-    draw.rectangle([0, 0, 10, H], fill=C_TEAL)
+    # Rail de marca azul (izquierda)
+    draw.rectangle([0, 0, 12, H], fill=C_BLUE)
 
     # Tag
     tag_font = _load_font(30)
@@ -291,17 +450,15 @@ def render_story_cover(topic: str, subtitle: str = '',
             draw.text((60, sub_y), line, font=sub_font, fill=C_LGRAY)
             sub_y += 50
 
-    # Logo
-    logo = _load_logo(88)
+    # Logo (centrado sobre la franja de pie)
+    logo = _load_logo(60)
     if logo:
         lx = (W - logo.width) // 2
-        img.paste(logo, (lx, H - 220), logo)
+        ly = H - _BRAND_STRIP_H + (_BRAND_STRIP_H - logo.height) // 2
+        img.paste(logo, (lx, ly), logo)
 
-    domain_font = _load_font(28)
-    domain_text = 'qoricash.pe'
-    d_bbox = draw.textbbox((0, 0), domain_text, font=domain_font)
-    dw = d_bbox[2]
-    draw.text(((W - dw) // 2, H - 80), domain_text, font=domain_font, fill=(100, 150, 130))
+    # Franja de pie azul con dominio (font mayor por el formato vertical)
+    _draw_brand_strip(draw, W, H, font_size=26)
 
     buf = io.BytesIO()
     img.save(buf, format='PNG', optimize=True)

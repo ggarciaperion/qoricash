@@ -24,10 +24,13 @@ from datetime import timezone, timedelta, date as _date, datetime as _dt
 log = logging.getLogger(__name__)
 
 LIMA_TZ      = timezone(timedelta(hours=-5))
-WINDOW_START = (6, 30)   # 6:30 AM Lima — inicio de generación automática
-WINDOW_END   = (7, 25)   # 7:25 AM Lima — fin de ventana (no iniciar nuevas entregas después)
-REPAIR_TIME  = (7, 30)   # 7:30 AM Lima — comprobación de completitud y reintento
+WINDOW_START = (6,  0)   # 6:00 AM Lima — inicio de generación (meta: listo a las 8:00 AM)
+WINDOW_END   = (7, 30)   # 7:30 AM Lima — fin de ventana de generación inicial
+REPAIR_TIME  = (7, 35)   # 7:35 AM Lima — comprobación de completitud y reintento
 REPAIR_LIMIT = 1         # máximo de intentos de reparación por día
+
+# Tipo de pipeline activo. Cambiar a 'diario' para usar el pipeline legado de 6 piezas.
+ACTIVE_DAILY_PIPELINE = 'diario_v2'
 
 # Clave para advisory lock de PostgreSQL — exclusión compartida entre scheduler,
 # generación manual y recuperación. Fija por módulo; no colisiona con otras features.
@@ -98,7 +101,7 @@ def try_generate_today(force=False):
         )
 
     hoy_str  = today.strftime('%Y-%m-%d')
-    pipeline = create_pipeline('diario',
+    pipeline = create_pipeline(ACTIVE_DAILY_PIPELINE,
                                title=f'Entrega diaria {hoy_str}',
                                user_id=None,
                                notes='Auto-generado por scheduler')
@@ -525,16 +528,25 @@ def recover_pipeline(pipeline_id, target_date):
         all_texts   = all(bool((p.text_body   or '').strip()) for p in proposals) if proposals else False
         all_prompts = all(bool((p.flow_prompt or '').strip()) for p in proposals) if proposals else False
 
-        noticia_cats = {p.noticia_category for p in proposals if p.delivery_type == 'noticia'}
-        has_cats     = {'nacional', 'internacional', 'mercados'}.issubset(noticia_cats)
-
-        textos_y_prompts_listos = (
-            nok >= 3 and cok >= 3
-            and len(proposals) >= 6
-            and all_texts and all_prompts
-            and has_cats
-            and revisor_ok
-        )
+        if pipeline.type == 'diario_v2':
+            # diario_v2: 5 piezas, una por pilar
+            from app.services.content.agents.director_editorial import PILARES as _PILARES
+            pilares_ok = {p.pilar for p in proposals if p.pilar}
+            textos_y_prompts_listos = (
+                len(proposals) >= 5
+                and set(_PILARES).issubset(pilares_ok)
+                and all_texts and revisor_ok
+            )
+        else:
+            noticia_cats = {p.noticia_category for p in proposals if p.delivery_type == 'noticia'}
+            has_cats     = {'nacional', 'internacional', 'mercados'}.issubset(noticia_cats)
+            textos_y_prompts_listos = (
+                nok >= 3 and cok >= 3
+                and len(proposals) >= 6
+                and all_texts and all_prompts
+                and has_cats
+                and revisor_ok
+            )
 
         entrega.status       = 'listo' if textos_y_prompts_listos else 'parcial'
         entrega.noticias_ok  = nok
