@@ -10,9 +10,11 @@ Roles con acceso: Master, Presidente de Negocios, Middle Office
 import json
 import logging
 from datetime import datetime
+from functools import wraps
 
 from flask import (Blueprint, render_template, request, jsonify,
                    redirect, url_for, abort, send_file)
+from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
 
@@ -20,9 +22,16 @@ log = logging.getLogger(__name__)
 
 contenido_bp = Blueprint('contenido', __name__, url_prefix='/contenido')
 
-# Acceso abierto (sin login) — modo desarrollo
+_ALLOWED_ROLES = {'Master', 'Presidente de Negocios', 'Middle Office'}
+
+
 def _require_access(f):
-    return f
+    @wraps(f)
+    def _wrap(*args, **kwargs):
+        if not current_user.is_authenticated or current_user.role not in _ALLOWED_ROLES:
+            abort(403)
+        return f(*args, **kwargs)
+    return login_required(_wrap)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -665,38 +674,80 @@ def api_configuracion_guardar():
 @contenido_bp.route('/hoy')
 @_require_access
 def hoy():
-    """
-    Estudio Creativo — vista principal con canvas de nodos.
-    Mantiene la URL /contenido/hoy para compatibilidad.
-    """
-    from app.models.creative_project import CreativeProject
-    from app.models.content_pipeline import BrandConfig
-
-    proyectos = (
-        CreativeProject.query
-        .filter(CreativeProject.estado != 'archivado')
-        .order_by(CreativeProject.updated_at.desc())
-        .limit(20)
-        .all()
-    )
-
-    # Ideas del día (sin IA — las curadas del servicio)
-    from app.services.content.ideas_diarias import generar_ideas_del_dia, PILARES
-    ideas_hoy = generar_ideas_del_dia()
-
-    brand_config = BrandConfig.get_current()
-
+    """Bandeja diaria — muestra las propuestas del día para aprobar o rechazar."""
+    from app.models.content_pipeline import EntregaDiaria
+    from app.models.content_proposal import ContentProposal
     from datetime import date
+
+    entrega = EntregaDiaria.get_today()
+    proposals = []
+    pipeline_status = 'sin_entrega'
+
+    if entrega:
+        pipeline_status = entrega.status
+        if entrega.pipeline_id:
+            proposals = (ContentProposal.query
+                         .filter_by(pipeline_id=entrega.pipeline_id)
+                         .order_by(ContentProposal.id)
+                         .all())
+
+    def _p_dict(p):
+        return {
+            'id':            p.id,
+            'tag':           p.tag or p.delivery_type or '',
+            'delivery_type': p.delivery_type or '',
+            'network':       p.network or 'linkedin',
+            'topic':         p.topic or '',
+            'text_body':     p.text_body or '',
+            'visual_idea':   p.visual_idea or '',
+            'flow_prompt':   p.flow_prompt or '',
+            'cta':           p.cta or '',
+            'image_url':     ('/static/' + p.image_path) if p.image_path else None,
+            'status':        p.status or 'borrador',
+        }
+
     return render_template(
         'contenido/hoy.html',
-        proyectos_dict = [p.to_dict() for p in proyectos],
-        ideas_hoy    = ideas_hoy,
-        brand_config = brand_config,
-        pilares      = PILARES,
-        plantillas   = _get_plantillas_meta(),
-        hoy_str      = date.today().strftime('%d de %B de %Y'),
-        active_tab   = 'estudio',
+        proposals_json  = [_p_dict(p) for p in proposals],
+        pipeline_status = pipeline_status,
+        hoy_str         = date.today().strftime('%d de %B de %Y'),
     )
+
+
+@contenido_bp.route('/api/bandeja-hoy')
+@_require_access
+@csrf.exempt
+def api_bandeja_hoy():
+    """Devuelve estado del pipeline y propuestas del día para polling."""
+    from app.models.content_pipeline import EntregaDiaria
+    from app.models.content_proposal import ContentProposal
+
+    entrega = EntregaDiaria.get_today()
+    if not entrega:
+        return jsonify({'status': 'sin_entrega', 'proposals': []})
+
+    proposals = []
+    if entrega.pipeline_id:
+        rows = (ContentProposal.query
+                .filter_by(pipeline_id=entrega.pipeline_id)
+                .order_by(ContentProposal.id)
+                .all())
+        for p in rows:
+            proposals.append({
+                'id':            p.id,
+                'tag':           p.tag or p.delivery_type or '',
+                'delivery_type': p.delivery_type or '',
+                'network':       p.network or 'linkedin',
+                'topic':         p.topic or '',
+                'text_body':     p.text_body or '',
+                'visual_idea':   p.visual_idea or '',
+                'flow_prompt':   p.flow_prompt or '',
+                'cta':           p.cta or '',
+                'image_url':     ('/static/' + p.image_path) if p.image_path else None,
+                'status':        p.status or 'borrador',
+            })
+
+    return jsonify({'status': entrega.status, 'proposals': proposals})
 
 
 # ── API Estudio Creativo — Proyectos ──────────────────────────────────────────
