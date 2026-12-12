@@ -23,6 +23,8 @@ function estudio() {
     ssLabel: '✓ Guardado',
     _verLocal: 1,
     _saveT: null,
+    _conflicto: false,         // autosave pausado — hay versión más reciente en servidor
+    _conflictoVerServidor: null, // server_version recibido en 409
     // canvas
     df: null,
     dragTipo: null,
@@ -57,9 +59,14 @@ function estudio() {
     // Fase 1C: exportacion
     exportando: false,
     paqueteExport: null,
+    // x-html rendered strings — updated via $watch (Alpine CSP can't eval function calls with args)
+    nodoFormHtml: '',
+    resultadoHtml: '',
+    vistaHtml: '',
+    paqueteHtml: '',
 
     init() {
-      this.$nextTick(() => this.initDF());
+      this.$nextTick(() => { this.initDF(); this._bindUI(); });
       window._estudio = this;
       this.cargarMercadoCtx();
     },
@@ -151,10 +158,8 @@ function estudio() {
           resultado: this.nsel.data.resultado,
           tokens: this.nsel.data.tokens||0,
         };
-        this.tabD = 'result';
-      } else {
-        this.tabD = 'nodo';
       }
+      this.tabD = 'nodo';
       this.paqueteExport = null;
     },
 
@@ -243,10 +248,12 @@ function estudio() {
     // ── ejecutar nodo ─────────────────────────────────────────────────────
     async ejecutarNodo() {
       if (!this.nsel||!this.proy) return;
-      const nodo = this.nsel;
-      const tipo = nodo.name;
-      const nk   = String(nodo.id);
-      const ctx  = this.recopilarCtx(nodo.id);
+      const nodo   = this.nsel;
+      const tipo   = nodo.name;
+      const nk     = String(nodo.id);
+      const ctx    = this.recopilarCtx(nodo.id);
+      const proyId = this.proy.id; // capturar antes del await — guard de respuesta tardía
+      const nodoId = nodo.id;
 
       this.ejecutando = true;
       this.tabD = 'result';
@@ -254,7 +261,7 @@ function estudio() {
       this.updDato('status_text','Ejecutando...');
 
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/nodo/${nk}/ejecutar`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/nodo/${nk}/ejecutar`, {
           method:'POST',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({
@@ -265,16 +272,25 @@ function estudio() {
           }),
         });
         const d = await r.json();
+        // Proyecto cambiado mientras estaba en vuelo → descartar todo
+        if (this.proy?.id !== proyId) return;
+        // ¿El usuario cambió de nodo dentro del mismo proyecto?
+        const sameNode = this.nsel?.id === nodoId;
         if (d.ok) {
           const res = d.resultado;
           const resStr = typeof res==='object' ? JSON.stringify(res) : String(res||'');
-          this.ultimo = {tipo:this.label(tipo), resultado:res, tokens:d.tokens_usados||0};
-          this.updDato('status','done');
-          this.updDato('status_text','Listo');
-          this.updDato('preview', resStr.substring(0,70).replace(/\n/g,' '));
-          this.updDato('resultado', res);
-          this.updDato('tokens', d.tokens_usados||0);
-          // Actualizar continuidad visual si es storyboard
+          // Escribir resultado en el nodo original por ID (no depende de nsel actual)
+          this._updNodoById(nodoId, 'status',      'done');
+          this._updNodoById(nodoId, 'status_text', 'Listo');
+          this._updNodoById(nodoId, 'preview',     resStr.substring(0,70).replace(/\n/g,' '));
+          this._updNodoById(nodoId, 'resultado',   res);
+          this._updNodoById(nodoId, 'tokens',      d.tokens_usados||0);
+          // Refrescar vista solo si el usuario sigue en el nodo original
+          if (sameNode) {
+            this.nsel  = this.df.getNodeFromId(nodoId);
+            this.ultimo = {tipo:this.label(tipo), resultado:res, tokens:d.tokens_usados||0};
+          }
+          this.dirty(); // marcar canvas para autosave
           if (tipo==='storyboard' && res?.escenas?.length) {
             this.sincronizarContinuidadVisual(res);
           }
@@ -283,27 +299,29 @@ function estudio() {
           else
             this.toast('Nodo ejecutado','success');
         } else {
-          this.updDato('status','error');
-          // Estado descriptivo según tipo de error
+          this._updNodoById(nodoId, 'status', 'error');
+          if (sameNode) this.nsel = this.df.getNodeFromId(nodoId);
           const errorTipo = d.error_tipo || '';
           if (errorTipo === 'sin_creditos') {
-            this.updDato('status_text', 'Sin créditos API');
+            this._updNodoById(nodoId, 'status_text', 'Sin créditos API');
             this.toast('Sin créditos de API — recarga tu cuenta en console.anthropic.com', 'error');
           } else if (errorTipo === 'sobrecargada') {
-            this.updDato('status_text', 'API sobrecargada');
+            this._updNodoById(nodoId, 'status_text', 'API sobrecargada');
             this.toast('El servicio de IA está sobrecargado — intenta en unos minutos', 'info');
           } else {
-            this.updDato('status_text','Error');
+            this._updNodoById(nodoId, 'status_text', 'Error');
             this.toast(d.error||'Error al ejecutar','error');
           }
         }
       } catch(e) {
-        this.updDato('status','error');
-        this.updDato('status_text','Error de red');
+        if (this.proy?.id !== proyId) return;
+        this._updNodoById(nodoId, 'status',      'error');
+        this._updNodoById(nodoId, 'status_text', 'Error de red');
+        if (this.nsel?.id === nodoId) this.nsel = this.df.getNodeFromId(nodoId);
         this.toast('Error de conexión — verifica tu conexión a internet','error');
       } finally {
         this.ejecutando = false;
-        this.schedSave();
+        if (this.proy?.id === proyId) this.schedSave();
       }
     },
 
@@ -475,7 +493,7 @@ function estudio() {
 
     async cargarProy(id, canvasData, pdata=null) {
       if (!this.df) return;
-      this.df.load();
+      try { this.df.load(); } catch(e) { /* Drawflow DOM layout error al limpiar canvas — se ignora */ }
       this.proy = pdata || this.proyectos.find(p=>p.id===id) || {id,nombre:'Proyecto'};
       this._verLocal = this.proy.version || 1;
       this.contextoVisual = this.proy.contexto_visual || null;
@@ -497,7 +515,9 @@ function estudio() {
         this.df.import(vacio);
       }
       this.nsel=null; this.ultimo=null; this.chatMsgs=[];
+      this.ejecutando=false;             // descarta ejecución en vuelo al cambiar de proyecto
       this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
+      this._conflicto=false; this._conflictoVerServidor=null;
     },
 
     async duplicar() {
@@ -587,19 +607,22 @@ function estudio() {
 
     // ── autosave ──────────────────────────────────────────────────────────
     dirty() {
+      if (this._conflicto) return; // conflicto pendiente — no reactivar autosave
       this.modificado=true; this.ssClass='unsaved'; this.ssLabel='● Sin guardar';
       this.schedSave();
     },
     schedSave() {
+      if (this._conflicto) return; // conflicto pendiente — autosave pausado
       clearTimeout(this._saveT);
       this._saveT = setTimeout(()=>this.guardar(), 2000);
     },
     async guardar() {
       if (!this.proy||!this.df) return;
+      const proyId = this.proy.id; // capturar antes del await — guard de respuesta tardía
       this.ssClass='saving'; this.ssLabel='⟳ Guardando...';
       const canvas = this.df.export();
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({
@@ -610,18 +633,53 @@ function estudio() {
           }),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return; // respuesta tardía — el usuario cambió de proyecto
         if (d.ok) {
           this._verLocal = d.version;
           this.proy.version = d.version;
           this.modificado=false; this.ssClass='saved'; this.ssLabel='✓ Guardado';
         } else if (d.error==='version_conflict') {
-          this.ssClass='error'; this.ssLabel='⚠ Conflicto';
-          this.toast('Conflicto de versión — recarga la página','error');
+          // Pausar autosave — hay una versión más reciente en servidor
+          // No adoptar server_version automáticamente; el usuario decide explícitamente
+          clearTimeout(this._saveT);
+          this._conflicto = true;
+          this._conflictoVerServidor = d.server_version;
+          this.ssClass='conflict'; this.ssLabel='⚠ Versión más reciente en servidor';
         }
       } catch(e) {
+        if (this.proy?.id !== proyId) return;
         this.ssClass='error'; this.ssLabel='✗ Error';
         setTimeout(()=>this.schedSave(), 10000);
       }
+    },
+
+    // ── recuperación de conflicto de versión ─────────────────────────────
+    // Fuerza guardado explícito del canvas local sobre la versión del servidor
+    async forzarGuardado() {
+      if (!this._conflicto || !this.proy) return;
+      this._verLocal = this._conflictoVerServidor;
+      this.proy.version = this._conflictoVerServidor;
+      this._conflicto = false;
+      this._conflictoVerServidor = null;
+      this.modificado = true;
+      await this.guardar();
+    },
+    // Recarga el proyecto desde el servidor — descarta todas las ediciones locales
+    async recargarDesdeServidor() {
+      if (!this.proy) return;
+      this._conflicto = false;
+      this._conflictoVerServidor = null;
+      await this.abrirProy(this.proy.id);
+    },
+
+    // ── helper para escribir en un nodo por ID sin tocar this.nsel ────────
+    _updNodoById(id, campo, val) {
+      if (!this.df) return;
+      const n = this.df.getNodeFromId(id);
+      if (!n) return;
+      n.data = n.data || {};
+      n.data[campo] = val;
+      this.df.updateNodeDataFromId(id, n.data);
     },
 
     // ── canvas structure from AI ──────────────────────────────────────────
@@ -983,26 +1041,30 @@ function estudio() {
 
     async sincronizarContinuidadVisual(storyboardData) {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/contexto-visual`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/contexto-visual`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({storyboard_data: storyboardData}),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return;
         if (d.ok) { this.contextoVisual = d.contexto_visual; }
       } catch(e) {}
     },
 
     async guardarContextoVisual(ctx) {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/contexto-visual`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/contexto-visual`, {
           method:'PATCH',
           headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},
           body: JSON.stringify({contexto_visual: ctx}),
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) return;
         if (d.ok) {
           this.contextoVisual = d.contexto_visual;
           this.toast('Continuidad visual guardada','success');
@@ -1058,13 +1120,15 @@ function estudio() {
     // ── exportar paquete final ────────────────────────────────────────────
     async exportarPaquete() {
       if (!this.proy) return;
+      const proyId = this.proy.id;
       this.exportando = true;
       try {
-        const r = await fetch(`/contenido/api/proyectos/${this.proy.id}/exportar`, {
+        const r = await fetch(`/contenido/api/proyectos/${proyId}/exportar`, {
           method:'POST',
           headers:{'X-CSRFToken':CSRF},
         });
         const d = await r.json();
+        if (this.proy?.id !== proyId) { this.exportando = false; return; }
         if (d.ok) {
           this.paqueteExport = d.paquete;
           this.tabD = 'export';
@@ -1183,6 +1247,208 @@ function estudio() {
       document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
     },
 
+    // ── Alpine CSP workaround: vanilla event delegation + DOM updates ─────
+    // Alpine CSP v3.14.8 does not attach @click listeners or evaluate
+    // complex :class expressions. We bridge this with delegation and $watch.
+    _bindUI() {
+      const root = document.getElementById('estudioApp');
+      if (!root) return;
+
+      // Delegated click handler (capture phase so it runs before bubbling stops)
+      root.addEventListener('click', e => {
+        const tab  = e.target.closest('.p-tab[data-tab]');
+        if (tab && !e.target.closest('.p-tab-body')) {
+          this.tabD = tab.dataset.tab;
+          this._updateTabCSS();
+          return;
+        }
+        // pnl-header section toggle (x-show with simple identifier works reactively)
+        const hdr = e.target.closest('.pnl-header');
+        if (hdr && !e.target.closest('.p-tab')) {
+          const body = hdr.nextElementSibling;
+          if (body) {
+            const prop = body.getAttribute('x-show');
+            if (prop && prop in this) { this[prop] = !this[prop]; }
+          }
+          return;
+        }
+        const pi   = e.target.closest('.proy-item[data-pid]');
+        if (pi)  { this.abrirProy(parseInt(pi.dataset.pid)); return; }
+        const rec  = e.target.closest('.ob-rec[data-pid]');
+        if (rec) { this.cargarProyecto(parseInt(rec.dataset.pid)); return; }
+        const pl   = e.target.closest('.plant-item[data-idx]');
+        if (pl)  { this.crearDesdeTemplate(this.plantillas[parseInt(pl.dataset.idx)]); return; }
+        const obt  = e.target.closest('.ob-tpl[data-idx]');
+        if (obt) { this.crearDesdeOnboarding(this.plantillas[parseInt(obt.dataset.idx)].nombre); return; }
+        const chip = e.target.closest('.pilar-chip[data-filtro]');
+        if (chip) { this.filtrarIdeas(chip.dataset.filtro); return; }
+        const sg   = e.target.closest('[data-sg]');
+        if (sg)  { this.chatIn = sg.dataset.sg; return; }
+        // data-action buttons
+        const btn  = e.target.closest('[data-action]');
+        if (btn) {
+          const a = btn.dataset.action;
+          if (a === 'ejecutar')        { this.ejecutarNodo(); return; }
+          if (a === 'generar-paquete') { this.exportarPaquete(); return; }
+          if (a === 'zip')             { this.descargarZIP(); return; }
+          if (a === 'export-json')     { this.exportarJSON(); return; }
+          if (a === 'limpiar-paquete') { this.paqueteExport = null; this._updateExportCSS(); return; }
+          if (a === 'guardar-nodo')    { this.guardarNodo(); return; }
+          if (a === 'dup-nodo')        { this.dupNodo(); return; }
+          if (a === 'del-nodo')        { this.delNodo(); return; }
+        }
+      }, true);
+
+      // Watch state changes → update DOM (bypasses broken :class reactivity)
+      this.$watch('tabD',      () => this._updateTabCSS());
+      this.$watch('proy',      () => this._updateProjectCSS());
+      this.$watch('nsel',      () => this._updateNselCSS());
+      this.$watch('ejecutando',() => this._updateNselCSS());
+      this.$watch('exportando',() => this._updateExportCSS());
+      this.$watch('paqueteExport', () => this._updateExportCSS());
+      // x-html computed strings (Alpine CSP cannot eval function calls with args in directives)
+      this.$watch('nsel',  () => { this.nodoFormHtml = this.renderForm(this.nsel); });
+      this.$watch('ultimo', () => {
+        this.resultadoHtml = this.renderResultadoHtml(this.ultimo?.resultado, this.ultimo?.tipo);
+        this.vistaHtml = this.renderVistaPrevia();
+      });
+      this.$watch('vistaRed', () => { this.vistaHtml = this.renderVistaPrevia(); });
+      this.$watch('paqueteExport', () => { this.paqueteHtml = this.renderPaquete(); });
+
+      // Initial DOM state
+      this._updateTabCSS();
+      this._updateProjectCSS();
+    },
+
+    _updateTabCSS() {
+      const t = this.tabD;
+      document.querySelectorAll('.p-tab[data-tab]').forEach(el => {
+        el.classList.toggle('active', el.dataset.tab === t);
+      });
+      document.querySelectorAll('.p-tab-body[data-tab]').forEach(el => {
+        el.classList.toggle('active', el.dataset.tab === t);
+      });
+    },
+
+    _updateProjectCSS() {
+      const p = this.proy;
+      const ob = document.querySelector('.canvas-onboarding');
+      if (ob) ob.classList.toggle('hidden', !!p);
+      document.querySelectorAll('.proy-item[data-pid]').forEach(el => {
+        el.classList.toggle('activo', !!(p && p.id === parseInt(el.dataset.pid)));
+      });
+      // Enable/disable Generar paquete button
+      document.querySelectorAll('[data-action="generar-paquete"]').forEach(el => {
+        el.disabled = !p || this.exportando;
+      });
+    },
+
+    _updateNselCSS() {
+      const nsel = this.nsel;
+      const btn  = document.querySelector('[data-action="ejecutar"]');
+      if (btn) {
+        const show = !!(nsel && this.esEjecutable(nsel.name));
+        btn.style.display = show ? '' : 'none';
+        btn.disabled = this.ejecutando;
+      }
+    },
+
+    _updateExportCSS() {
+      const hasPaq = !!this.paqueteExport;
+      // Toggle generate vs results sections (x-if negation broken in Alpine CSP)
+      document.querySelectorAll('[data-export-state="none"]').forEach(el => {
+        el.style.display = hasPaq ? 'none' : '';
+      });
+      document.querySelectorAll('[data-export-state="has"]').forEach(el => {
+        el.style.display = hasPaq ? '' : 'none';
+      });
+      document.querySelectorAll('[data-action="generar-paquete"]').forEach(el => {
+        el.disabled = !this.proy || this.exportando;
+      });
+    },
+
+    // ── CSP-safe tab / filter / class helpers ────────────────────────────
+    setTab(t) { this.tabD = t; },
+    tabActivo(t) { return this.tabD === t ? 'active' : ''; },
+    proyOculto() { return this.proy ? 'hidden' : ''; },
+    proyActivo(id) { return (this.proy && this.proy.id === id) ? 'activo' : ''; },
+    filtroActivo(f) { return this.filtroIdeas === f ? 'active' : ''; },
+    setVista(r) { this.vistaRed = r; },
+    vistaActivo(r) { return this.vistaRed === r ? 'active' : ''; },
+
+    // ── CSP-safe x-for event wrappers ─────────────────────────────────────
+    abrirProyEl(e) {
+      const el = e.currentTarget.closest('[data-pid]') || e.currentTarget;
+      const id = parseInt(el.dataset.pid);
+      if (id) this.abrirProy(id);
+    },
+    cargarProyectoEl(e) {
+      const el = e.currentTarget.closest('[data-pid]') || e.currentTarget;
+      const id = parseInt(el.dataset.pid);
+      if (id) this.cargarProyecto(id);
+    },
+    usarIdeaEl(e) {
+      const idx = parseInt(e.currentTarget.dataset.idx);
+      if (!isNaN(idx)) this.usarIdea(this.ideas[idx]);
+    },
+    desarrollarIdeaEl(e) {
+      const idx = parseInt(e.currentTarget.dataset.idx);
+      if (!isNaN(idx)) this.desarrollarIdeaConAsistente(this.ideas[idx]);
+    },
+    dstartEl(e) {
+      const tipo = e.currentTarget.dataset.tipo;
+      if (tipo) this.dstart(e, tipo);
+    },
+    addNodoEl(e) {
+      const tipo = (e.currentTarget.closest('[data-tipo]') || e.currentTarget).dataset.tipo;
+      if (tipo) this.addNodo(tipo);
+    },
+    crearDesdeTemplateEl(e) {
+      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
+      if (!isNaN(idx)) this.crearDesdeTemplate(this.plantillas[idx]);
+    },
+    crearDesdeOnboardingEl(e) {
+      const idx = parseInt((e.currentTarget.closest('[data-idx]') || e.currentTarget).dataset.idx);
+      if (!isNaN(idx)) this.crearDesdeOnboarding(this.plantillas[idx].nombre);
+    },
+    setChatInEl(e) {
+      const sg = (e.currentTarget.closest('[data-sg]') || e.currentTarget).dataset.sg;
+      if (sg !== undefined) this.chatIn = sg;
+    },
+    filtrarIdeasEl(e) {
+      const pilar = e.currentTarget.dataset.filtro !== undefined
+        ? e.currentTarget.dataset.filtro
+        : '';
+      this.filtrarIdeas(pilar);
+    },
+
+    // ── CSP-safe computed helpers ─────────────────────────────────────────
+    mktTitle() {
+      if (!this.mercadoCtx) return '';
+      return this.mercadoCtx.vigente
+        ? 'Actualizado hace ' + this.mercadoCtx.age_min + ' min'
+        : 'Datos desactualizados';
+    },
+    mktTc() {
+      return this.mercadoCtx?.usdpen ? 'S/' + this.mercadoCtx.usdpen.toFixed(4) : '';
+    },
+    mktChg() {
+      const chg = (this.mercadoCtx?.usdpen_chg || 0);
+      return (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%';
+    },
+    pilarCls(idea) { return 'pilar-' + (idea.pilar || ''); },
+    ideaAngulo(idea) { return '📊 ' + idea.angulo_sugerido; },
+    dotCls(n) { return 'dot-' + n.tipo; },
+    nodoLbl(n) { return n.emoji + ' ' + n.label; },
+    proyDot(p) { return 'dot-' + (p.pilar || 'resultado_final'); },
+    proyDate(p) { return (p.updated_at || '').split(' ')[0]; },
+    plantNodosStr(pl) { return pl.nodos + ' nodos'; },
+    nbCls() { return this.nsel ? 'nb-' + this.nsel.name : ''; },
+    propNodosStr() {
+      const ns = (this.propuestaNodos?.nodos || []);
+      return ns.length + ' nodos — ' + ns.map(n => n.tipo).join(' → ');
+    },
+
     // ── toast ─────────────────────────────────────────────────────────────
     toast(msg, tipo='info') {
       const c = document.getElementById('toasts');
@@ -1197,3 +1463,6 @@ function estudio() {
     },
   };
 }
+
+// Register with Alpine CSP build (x-data="estudio" without invocation parens)
+document.addEventListener('alpine:init', () => Alpine.data('estudio', estudio));

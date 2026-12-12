@@ -46,6 +46,8 @@
 
     <!-- Design V5 — negro · blanco · #196BFE -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/design-v5.css') }}?v=28">
+
+    {% block extra_css %}{% endblock %}
 </head>
 <body class="{% if current_user.is_authenticated %}has-sidebar{% endif %}{% if current_user.is_authenticated and (current_user.role in ['Master', 'Presidente de Negocios','Operador'] or (current_user.role == 'Trader' and pb_access)) %} has-pb-bar{% endif %}">
 
@@ -1224,6 +1226,7 @@
     {% endif %}
 
     {% block scripts %}{% endblock %}
+    {% block extra_js %}{% endblock %}
 
     <!-- ── Web Push Notifications ──────────────────────────────────────── -->
     {% if current_user.is_authenticated %}

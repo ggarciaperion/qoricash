@@ -45,6 +45,7 @@ def configure_security_headers(app):
 
         # ── Content Security Policy ──────────────────────────────────────────
         # Ajustado para permitir CDNs usados en templates (Bootstrap, FontAwesome, etc.)
+        # Alpine.js usa @alpinejs/csp build — no requiere 'unsafe-eval'
         csp = (
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline' "

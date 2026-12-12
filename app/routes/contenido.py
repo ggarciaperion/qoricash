@@ -10,9 +10,11 @@ Roles con acceso: Master, Presidente de Negocios, Middle Office
 import json
 import logging
 from datetime import datetime
+from functools import wraps
 
 from flask import (Blueprint, render_template, request, jsonify,
                    redirect, url_for, abort, send_file)
+from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
 
@@ -20,9 +22,19 @@ log = logging.getLogger(__name__)
 
 contenido_bp = Blueprint('contenido', __name__, url_prefix='/contenido')
 
-# Acceso abierto (sin login) — modo desarrollo
+_ALLOWED_ROLES = {'Master', 'Presidente de Negocios', 'Middle Office'}
+
+
 def _require_access(f):
-    return f
+    @wraps(f)
+    def _wrap(*args, **kwargs):
+        if not current_user.is_authenticated or current_user.role not in _ALLOWED_ROLES:
+            abort(403)
+        # Bloquear usuarios inactivos (is_active de UserMixin siempre True; verificar status real)
+        if getattr(current_user, 'status', 'Activo') != 'Activo':
+            abort(403)
+        return f(*args, **kwargs)
+    return login_required(_wrap)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -689,10 +701,11 @@ def hoy():
     from datetime import date
     return render_template(
         'contenido/hoy.html',
-        proyectos    = proyectos,
+        proyectos_dict = [p.to_dict() for p in proyectos],
         ideas_hoy    = ideas_hoy,
         brand_config = brand_config,
         pilares      = PILARES,
+        plantillas   = _get_plantillas_meta(),
         hoy_str      = date.today().strftime('%d de %B de %Y'),
         active_tab   = 'estudio',
     )
@@ -783,9 +796,16 @@ def api_proyecto_autosave(pid):
     p = CreativeProject.query.get_or_404(pid)
     data = request.json or {}
 
-    # Control de versión — evitar overwrites de versiones antiguas
+    # Control de versión OCC — cliente debe enviar la versión que tiene
     client_version = data.get('version')
-    if client_version is not None and client_version < p.version:
+    if client_version is None:
+        return jsonify({
+            'ok': False,
+            'error': 'version_required',
+            'server_version': p.version,
+            'msg': 'Se requiere el campo version para guardar',
+        }), 400
+    if client_version < p.version:
         return jsonify({
             'ok': False,
             'error': 'version_conflict',
@@ -807,10 +827,33 @@ def api_proyecto_autosave(pid):
     if 'contexto' in data:
         p.contexto = str(data['contexto'])[:5000]
 
-    p.version  = (p.version or 1) + 1
-    p.updated_at = now_peru()
+    # Escritura atómica: el UPDATE condicional garantiza que sólo una petición
+    # puede avanzar la versión desde el valor que el cliente leyó. En PostgreSQL
+    # el row-level lock del UPDATE serializa peticiones concurrentes; rowcount=0
+    # significa que otra petición ya avanzó la versión → 409. Los tests SQLite
+    # son secuenciales; la garantía bajo concurrencia real proviene de PG.
+    from sqlalchemy import text as _sql_text
+    _now = now_peru()
+    _result = db.session.execute(
+        _sql_text(
+            'UPDATE creative_projects '
+            'SET version = version + 1, updated_at = :now '
+            'WHERE id = :id AND version = :ev'
+        ),
+        {'id': pid, 'ev': client_version, 'now': _now},
+    )
+    if _result.rowcount == 0:
+        db.session.rollback()
+        p_fresh = CreativeProject.query.get(pid)
+        return jsonify({
+            'ok': False,
+            'error': 'version_conflict',
+            'server_version': p_fresh.version if p_fresh else 0,
+            'msg': 'Conflicto de versión — el servidor tiene cambios más recientes',
+        }), 409
 
     db.session.commit()
+    db.session.refresh(p)
     return jsonify({'ok': True, 'version': p.version, 'updated_at': p.updated_at.isoformat()})
 
 
@@ -1278,8 +1321,11 @@ def api_proyecto_exportar_zip(pid):
                     nombre_arch = _os.path.basename(abs_path)
                     zf.write(abs_path, f'Multimedia/{nombre_tipo}/{nombre_arch}')
 
-        # ── proyecto.json (snapshot completo) ────────────────────────────
+        # ── proyecto.json (snapshot completo — incluye canvas_data) ─────
         proyecto_dict = p.to_dict()
+        proyecto_dict['canvas_data']     = p.canvas_data or {}
+        proyecto_dict['contexto']        = p.contexto or ''
+        proyecto_dict['resultados_hist'] = p.resultados_hist or {}
         zf.writestr('proyecto.json', json.dumps(proyecto_dict, ensure_ascii=False, indent=2))
 
     buf.seek(0)

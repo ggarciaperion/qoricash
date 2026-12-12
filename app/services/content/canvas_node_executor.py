@@ -407,7 +407,7 @@ Responde SOLO con el JSON."""
 
     elif node_type == 'variante':
         tipo_variante = node_data.get('tipo_variante', 'tono alternativo')
-        opciones = "tono más directo, tono más educativo, versión más corta, versión más emocional, enfoque diferente, audiencia diferente"
+        opciones = "tono más directo, tono más educativo, versión más corta, versión más emocional, enfoque diferente"
         return f"""{brand_context}
 
 Eres el Editor de QoriCash. Crea una variante alternativa del siguiente contenido.
@@ -417,6 +417,19 @@ CONTENIDO ORIGINAL:
 
 TIPO DE VARIANTE: {tipo_variante}
 (Opciones disponibles: {opciones})
+
+REGLAS DE PRESERVACIÓN — obligatorias, sin excepciones:
+- Conserva TODOS los hechos, cifras, porcentajes, fechas y tipos de cambio del original exactamente como aparecen.
+- Conserva la audiencia objetivo y la plataforma indicada en el original.
+- Conserva el alcance del mensaje: si el original habla de empresas importadoras, la variante también habla de empresas importadoras.
+- Conserva las fuentes citadas (si las hay).
+- NO añadas datos, afirmaciones o beneficios que no estén en el original.
+
+LO QUE SÍ PUEDES CAMBIAR:
+- Tono (más directo, más educativo, más cercano, más formal).
+- Estructura y orden de las ideas.
+- Longitud de los párrafos y oraciones.
+- Apertura y cierre del texto.
 
 Entrega la variante completa lista para usar. No expliques los cambios, solo entrega el contenido final.
 {extra}"""
@@ -489,18 +502,25 @@ CONTENIDO A REVISAR:
 Evalúa con SI/NO y una observación breve cada criterio:
 1. VERACIDAD: ¿Los datos son verificables o se indica que son estimados?
 2. VIGENCIA: ¿La información es actual y relevante para hoy?
-3. COHERENCIA DE MARCA: ¿Usa el tono correcto y evita términos prohibidos?
+3. COHERENCIA DE MARCA: ¿Usa el tono correcto y evita términos prohibidos de BrandConfig?
 4. CLARIDAD: ¿Un lector no especializado entiende el mensaje?
 5. ORIGINALIDAD: ¿No es una paráfrasis literal de otra fuente?
 6. CALIDAD EDITORIAL: ¿Ortografía, gramática y redacción son correctas?
 7. ADAPTACIÓN A RED: ¿El formato respeta las mejores prácticas de la plataforma?
-8. AFIRMACIONES FINANCIERAS: ¿Evita promesas de rendimiento sin datos?
+8. AFIRMACIONES FINANCIERAS: ¿Evita promesas de rendimiento, garantías de tipo de cambio o cifras sin fuente?
 9. UTILIDAD PRÁCTICA: ¿Aporta valor real al lector?
 10. ALINEACIÓN CON QORICASH: ¿Contribuye al objetivo de posicionamiento?
 
+REGLA DE APROBACIÓN — aplicar antes de escribir el JSON:
+- Si VERACIDAD es NO → aprobado DEBE ser false y bloqueo DEBE describir el dato no respaldado.
+- Si AFIRMACIONES FINANCIERAS es NO → aprobado DEBE ser false y bloqueo DEBE describir la afirmación problemática.
+- Si COHERENCIA DE MARCA es NO → aprobado DEBE ser false y bloqueo DEBE describir la infracción.
+- Si los tres criterios anteriores son SI pero otros criterios son NO → aprobado puede ser true con sugerencias de mejora.
+- Cuando aprobado es false, bloqueo NUNCA puede ser null; debe indicar exactamente qué corregir.
+
 Responde con este JSON:
 {{
-  "aprobado": true,
+  "aprobado": false,
   "criterios": [
     {{"nombre": "VERACIDAD", "resultado": "SI", "observacion": "..."}}
   ],
@@ -508,6 +528,8 @@ Responde con este JSON:
   "sugerencias": ["mejora 1", "mejora 2"],
   "bloqueo": null
 }}
+
+Nota: el valor de "aprobado" en el ejemplo es solo un marcador de posición; determínalo aplicando la regla anterior, no copiando el ejemplo.
 
 Responde SOLO con el JSON."""
 
@@ -574,6 +596,97 @@ def _ejecutar_direccion_artistica(
         return {'ok': False, 'error': str(e), 'tipo': 'direccion_artistica', 'tokens_usados': 0}
 
 
+# Criterios del nodo `revision` que bloquean la aprobación si resultan en "NO".
+# Si el modelo devuelve aprobado:true pero alguno de estos criterios es "NO",
+# el servicio corrige la respuesta antes de devolverla al frontend.
+_CRITERIOS_BLOQUEANTES = frozenset({
+    'VERACIDAD',
+    'AFIRMACIONES FINANCIERAS',
+    'COHERENCIA DE MARCA',
+})
+
+
+def _enforce_revision_rules(resultado: Any) -> Any:
+    """
+    Validación en código de las reglas de aprobación del nodo `revision`.
+    Se aplica DESPUÉS de parsear la respuesta del modelo.
+
+    Solo actúa cuando el modelo declara aprobado:true. Si aprobado ya es False,
+    la respuesta se devuelve sin modificar.
+
+    Reglas (en orden de evaluación):
+    1. Si resultado no es un dict → devolver sin cambios.
+    2. Si aprobado no es True → devolver sin cambios.
+    3. Si criterios no es una lista no vacía → forzar aprobado:False, bloqueo con motivo.
+    4. Si falta cualquier criterio crítico en la lista → forzar aprobado:False, bloqueo con motivo.
+    5. Si algún criterio crítico tiene resultado no interpretable (no "SI"/"NO")
+       → forzar aprobado:False, bloqueo con motivo.
+    6. Si algún criterio crítico tiene resultado "NO" → forzar aprobado:False, bloqueo con motivo.
+    7. Si los tres criterios críticos están presentes y en "SI" → aprobado:True sin cambios.
+
+    En todos los rechazos: si el modelo ya proporcionó un bloqueo descriptivo, se respeta.
+    Contrato de salida sin cambios: {aprobado, criterios, resumen, sugerencias, bloqueo}
+    """
+    if not isinstance(resultado, dict):
+        return resultado
+
+    # Solo intervenir cuando el modelo declara aprobación
+    if not resultado.get('aprobado', False):
+        return resultado
+
+    def _rechazar(motivo: str) -> dict:
+        copia = dict(resultado)
+        copia['aprobado'] = False
+        if not copia.get('bloqueo'):
+            copia['bloqueo'] = motivo
+        return copia
+
+    criterios = resultado.get('criterios')
+
+    # Regla 3: criterios ausentes o vacíos
+    if not isinstance(criterios, list) or len(criterios) == 0:
+        return _rechazar(
+            'Revisión incompleta: falta la evaluación de criterios. Repetir la revisión.'
+        )
+
+    # Construir mapa nombre_crítico → resultado interpretado ('SI'|'NO'|None)
+    evaluados: dict = {}
+    for c in criterios:
+        if not isinstance(c, dict):
+            continue
+        nombre = str(c.get('nombre', '')).upper().strip()
+        if nombre in _CRITERIOS_BLOQUEANTES:
+            val = str(c.get('resultado', '')).upper().strip()
+            evaluados[nombre] = val if val in ('SI', 'NO') else None
+
+    # Regla 4: algún criterio crítico ausente
+    faltantes = [n for n in _CRITERIOS_BLOQUEANTES if n not in evaluados]
+    if faltantes:
+        return _rechazar(
+            f'Revisión incompleta: criterio(s) crítico(s) sin evaluar: '
+            f'{", ".join(sorted(faltantes))}. Repetir la revisión.'
+        )
+
+    # Regla 5: algún criterio crítico con resultado no interpretable
+    no_interpretables = [n for n, v in evaluados.items() if v is None]
+    if no_interpretables:
+        return _rechazar(
+            f'Revisión incompleta: resultado no interpretable en criterio(s): '
+            f'{", ".join(sorted(no_interpretables))}. Repetir la revisión.'
+        )
+
+    # Regla 6: algún criterio crítico en "NO"
+    fallidos = [n for n, v in evaluados.items() if v == 'NO']
+    if fallidos:
+        return _rechazar(
+            f'Criterio(s) bloqueante(s) no superado(s): {", ".join(sorted(fallidos))}. '
+            'Corregir antes de publicar.'
+        )
+
+    # Regla 7: los tres criterios críticos están en "SI" → aprobación válida
+    return resultado
+
+
 def _ejecutar_nodo_ia(
     proyecto_id: int,
     node_key: str,
@@ -626,6 +739,10 @@ def _ejecutar_nodo_ia(
             except Exception:
                 pass  # Dejar como texto si no parsea
 
+        # Validación en código: corregir respuestas contradictorias del nodo revision
+        if node_type == 'revision' and isinstance(resultado_parsed, dict):
+            resultado_parsed = _enforce_revision_rules(resultado_parsed)
+
         # Guardar versión anterior en historial antes de sobrescribir
         try:
             proyecto = db.session.get(CreativeProject, proyecto_id)
@@ -674,6 +791,11 @@ def _ejecutar_resultado_final(
     """
     Nodo terminal: crea un ContentProposal con el contenido del nodo.
     No aprueba automáticamente — deja en status='borrador' para revisión manual.
+
+    Idempotente por (proyecto_id, nodo_origen): si ya existe una propuesta
+    activa (no archivada) para este proyecto+nodo, actualiza su contenido y
+    la devuelve en lugar de crear un duplicado. Esto protege contra retries
+    causados por pérdida de respuesta en el cliente.
     """
     try:
         from app.models.content_proposal import ContentProposal
@@ -681,7 +803,17 @@ def _ejecutar_resultado_final(
         from app.extensions import db
         from app.utils.formatters import now_peru
 
-        proyecto = db.session.get(CreativeProject, proyecto_id)
+        # Bloquear la fila del proyecto serializa llamadas concurrentes al mismo
+        # proyecto+nodo en PostgreSQL: la segunda espera hasta que la primera
+        # confirme, garantizando que el SELECT de idempotencia vea la propuesta
+        # ya creada. En SQLite la cláusula FOR UPDATE se omite silenciosamente;
+        # la garantía real bajo concurrencia proviene de PostgreSQL.
+        proyecto = (
+            CreativeProject.query
+            .filter_by(id=proyecto_id)
+            .with_for_update()
+            .first()
+        )
 
         # Recopilar contenido del input
         contenido = ''
@@ -707,21 +839,39 @@ def _ejecutar_resultado_final(
         }
         network = network_map.get(red_social, 'instagram')
 
-        p = ContentProposal(
-            network     = network,
-            text_body   = contenido[:5000] if contenido else '',
-            topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200],
-            status      = 'borrador',
-            pipeline_id = None,
+        # Idempotencia: buscar propuesta existente no archivada para este nodo
+        existente = ContentProposal.query.filter_by(
             proyecto_id = proyecto_id,
-            pilar       = pilar,
-            red_social  = red_social,
-            formato     = formato,
             nodo_origen = node_key,
-        )
+        ).filter(ContentProposal.status != 'archivado').first()
 
-        db.session.add(p)
-        db.session.commit()
+        if existente:
+            # Actualizar contenido (el usuario puede haber modificado el nodo)
+            existente.text_body   = contenido[:5000] if contenido else ''
+            existente.topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200]
+            existente.network     = network
+            existente.red_social  = red_social
+            existente.formato     = formato
+            existente.pilar       = pilar
+            existente.updated_at  = now_peru()
+            db.session.commit()
+            p = existente
+            log.info(f'[Canvas] resultado_final: propuesta existente #{p.id} actualizada (proyecto={proyecto_id}, nodo={node_key})')
+        else:
+            p = ContentProposal(
+                network     = network,
+                text_body   = contenido[:5000] if contenido else '',
+                topic       = node_data.get('titulo', proyecto.nombre if proyecto else 'Sin título')[:200],
+                status      = 'borrador',
+                pipeline_id = None,
+                proyecto_id = proyecto_id,
+                pilar       = pilar,
+                red_social  = red_social,
+                formato     = formato,
+                nodo_origen = node_key,
+            )
+            db.session.add(p)
+            db.session.commit()
 
         return {
             'ok': True,
