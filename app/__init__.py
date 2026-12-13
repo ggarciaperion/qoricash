@@ -1392,8 +1392,6 @@ def register_blueprints(app):
     from app.routes.agentes import agentes_bp
     app.register_blueprint(agentes_bp)             # Agentes IA / Mission Control: /agentes/*
 
-    from app.routes.contenido import contenido_bp
-    app.register_blueprint(contenido_bp, url_prefix='/contenido')  # Módulo Contenido Social
 
     from app.routes.sync_api import sync_api_bp
     app.register_blueprint(sync_api_bp)  # Receptor sync motor local: /api/sync/*

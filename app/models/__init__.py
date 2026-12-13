@@ -45,8 +45,6 @@ from app.models.internal_transfer import InternalTransfer
 from app.models.wa_campana_prospecto import WaCampanaProspecto
 from app.models.wa_prospecto_base import WaProspectoBase
 from app.models.wa_tarea import WaTarea
-from app.models.content_proposal import ContentProposal
-from app.models.creative_project import CreativeProject
 __all__ = [
     'User', 'Client', 'Operation', 'AuditLog', 'TraderGoal', 'TraderDailyProfit',
     'BankBalance', 'BankBalanceHistory', 'Invoice', 'ExchangeRate', 'Complaint',
@@ -80,6 +78,4 @@ __all__ = [
     'WaProspectoBase',
     'WaTarea',
     # Estudio Creativo
-    'ContentProposal',
-    'CreativeProject',
 ]
