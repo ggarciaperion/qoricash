@@ -550,9 +550,7 @@ def start_all_schedulers():
     """Inicia todos los schedulers en greenlets separados."""
     print("[RUN.PY] Iniciando scheduler de expiración de operaciones...")
     eventlet.spawn(start_operation_expiry_scheduler)
-    print("[RUN.PY] Iniciando scheduler diario del Estudio Creativo...")
-    from app.services.content.daily_scheduler import spawn as _spawn_daily
-    _spawn_daily(app)
+
 
 
 # Iniciar schedulers cuando el worker esté listo.
