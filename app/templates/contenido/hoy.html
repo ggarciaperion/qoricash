@@ -2,325 +2,75 @@
 {% block title %}Bandeja del día — QoriCash{% endblock %}
 
 {% block head %}
-<style>
-  .bd-wrap { padding: 1.25rem 1.5rem 2.5rem; max-width: 1300px; margin: 0 auto; }
-  .bd-topbar {
-    display: flex; align-items: flex-start; justify-content: space-between;
-    margin-bottom: 1.5rem; gap: 1rem; flex-wrap: wrap;
-  }
-  .bd-title   { font-size: 1.1rem; font-weight: 700; color: #111827; margin: 0; }
-  .bd-fecha   { font-size: .82rem; color: #6b7280; margin-top: 1px; }
-
-  /* Status banner */
-  .bd-banner {
-    display: flex; align-items: center; gap: .75rem;
-    background: #f8fafc; border: 1px solid #e2e8f0;
-    border-radius: 10px; padding: .9rem 1.1rem;
-    margin-bottom: 1.5rem; font-size: .88rem; color: #374151;
-  }
-  .bd-banner.error  { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
-
-  /* Grid */
-  .bd-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-    gap: 1.1rem;
-  }
-
-  /* Card */
-  .bd-card {
-    background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
-    display: flex; flex-direction: column;
-    box-shadow: 0 1px 3px rgba(0,0,0,.05);
-    transition: box-shadow .15s;
-  }
-  .bd-card:hover { box-shadow: 0 4px 14px rgba(0,0,0,.09); }
-
-  .bd-card-head {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: .7rem 1rem; border-bottom: 1px solid #f3f4f6;
-  }
-  .bd-badge {
-    font-size: .66rem; font-weight: 700; letter-spacing: .05em;
-    text-transform: uppercase; padding: .18rem .55rem;
-    border-radius: 999px;
-  }
-  .bd-badge-noticia   { background: #eff6ff; color: #1d4ed8; }
-  .bd-badge-comercial { background: #fffbeb; color: #b45309; }
-  .bd-badge-default   { background: #f3f4f6; color: #374151; }
-  .bd-network { font-size: .77rem; color: #9ca3af; display:flex; align-items:center; gap:.3rem; }
-
-  .bd-card-body { padding: .8rem 1rem; flex: 1; display: flex; flex-direction: column; gap: .85rem; }
-
-  .bd-topic { font-size: .93rem; font-weight: 600; color: #111827; line-height: 1.35; margin: 0; }
-
-  .bd-section { display: flex; flex-direction: column; gap: .3rem; }
-  .bd-section-hdr {
-    display: flex; justify-content: space-between; align-items: center;
-    font-size: .66rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: .05em; color: #9ca3af;
-  }
-  .btn-copy {
-    font-size: .67rem; padding: .1rem .42rem; cursor: pointer;
-    background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px;
-    color: #6b7280; transition: background .1s; white-space: nowrap;
-  }
-  .btn-copy:hover { background: #e5e7eb; }
-
-  .bd-text {
-    font-size: .84rem; color: #374151; line-height: 1.65;
-    white-space: pre-wrap; max-height: 155px; overflow-y: auto;
-    scrollbar-width: thin;
-  }
-  .bd-cta  { font-size: .78rem; color: #2563eb; font-weight: 500; }
-  .bd-visual {
-    font-size: .8rem; color: #6b7280; line-height: 1.5; font-style: italic;
-    max-height: 72px; overflow-y: auto; scrollbar-width: thin;
-  }
-  .bd-img  { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; }
-
-  /* Footer */
-  .bd-card-foot { padding: .75rem 1rem; border-top: 1px solid #f3f4f6; }
-  .bd-decision  { font-size: .84rem; font-weight: 600; display: flex; align-items: center; gap: .4rem; }
-
-  /* Wrapper para los botones de decisión — NO usa Bootstrap d-flex (tiene !important) */
-  .bd-actions { display: flex; gap: .5rem; }
-
-  .btn-aprobar, .btn-rechazar {
-    flex: 1; padding: .42rem .5rem; font-size: .81rem; font-weight: 600;
-    border-radius: 7px; cursor: pointer; border-width: 1.5px; border-style: solid;
-    transition: all .15s;
-  }
-  .btn-aprobar  { background: #f0fdf4; color: #16a34a; border-color: #bbf7d0; }
-  .btn-aprobar:hover  { background: #dcfce7; }
-  .btn-rechazar { background: #fff;    color: #6b7280; border-color: #e5e7eb; }
-  .btn-rechazar:hover { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
-
-  /* Spinner */
-  .bd-spinner {
-    width: 1.6rem; height: 1.6rem; border-radius: 50%;
-    border: 2px solid #cbd5e1; border-top-color: #3b82f6;
-    animation: bd-spin .7s linear infinite; flex-shrink: 0;
-  }
-  @keyframes bd-spin { to { transform: rotate(360deg); } }
-
-  /* Empty */
-  .bd-empty { text-align: center; color: #9ca3af; padding: 4rem 1rem; }
-  .bd-empty i { font-size: 2.4rem; display: block; margin-bottom: .75rem; }
-</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/bandeja.css', v=v_css) }}">
 {% endblock %}
 
 {% block content %}
-<div class="bd-wrap" x-data="bandeja()">
+{#
+  Datos iniciales en data-* (sin eval, sin Alpine).
+  JS los lee con JSON.parse(el.dataset.*).
+#}
+<div id="bd-init-data" hidden
+     data-status='{{ pipeline_status | tojson }}'
+     data-proposals='{{ proposals_json | tojson }}'
+     data-error='{{ error_info | tojson }}'></div>
 
-  <!-- Top bar -->
+<div class="bd-wrap">
+
   <div class="bd-topbar">
     <div>
       <p class="bd-title">Bandeja del día</p>
-      <p class="bd-fecha">{{ hoy_str }}</p>
+      <p class="bd-fecha" id="bd-fecha">{{ hoy_str }}</p>
     </div>
-    <button x-show="status !== 'generando'"
-            @click="generar()"
-            class="btn btn-primary btn-sm"
-            :disabled="cargando">
-      <span x-show="!cargando"><i class="bi bi-lightning-charge-fill me-1"></i>Generar propuestas</span>
-      <span x-show="cargando">
-        <span class="spinner-border spinner-border-sm me-1" role="status"></span>Iniciando...
-      </span>
-    </button>
+    <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+      <span id="bd-generar-error" class="text-danger" style="font-size:.82rem" hidden></span>
+      <button id="bd-btn-generar" class="btn btn-primary btn-sm">
+        <i class="bi bi-lightning-charge-fill me-1"></i>Generar propuestas
+      </button>
+    </div>
   </div>
 
-  <!-- Generating banner -->
-  <div x-show="status === 'generando'" class="bd-banner" x-cloak>
+  <div id="bd-cargando" class="bd-banner">
+    <div class="bd-spinner"></div>
+    <span>Cargando…</span>
+  </div>
+
+  <div id="bd-generando" class="bd-banner" hidden>
     <div class="bd-spinner"></div>
     <div>
-      <strong>Generando propuestas de hoy...</strong><br>
-      <span style="font-size:.8rem;color:#6b7280;">
-        Esto puede tomar 3–5 minutos. La página se actualizará automáticamente.
-      </span>
+      <strong>Generando propuestas de hoy…</strong><br>
+      <span class="bd-banner-sub">Esto puede tomar 3–5 minutos. La página se actualizará automáticamente.</span>
     </div>
   </div>
 
-  <!-- Error banner -->
-  <div x-show="status === 'error'" class="bd-banner error" x-cloak>
-    <i class="bi bi-exclamation-triangle-fill" style="font-size:1.1rem;"></i>
-    <div>La generación encontró un error. Haz clic en "Generar propuestas" para reintentar.</div>
-  </div>
-
-  <!-- Empty state -->
-  <div x-show="status === 'sin_entrega' && propuestas.length === 0 && !cargando"
-       class="bd-empty" x-cloak>
-    <i class="bi bi-inbox"></i>
+  <div id="bd-sin-entrega" class="bd-empty" hidden>
+    <i class="bi bi-inbox bd-empty-icon"></i>
     <div class="fw-semibold mb-1">No hay propuestas para hoy</div>
-    <div style="font-size:.85rem;">Haz clic en "Generar propuestas" para crear la entrega del día.</div>
+    <div class="bd-empty-sub">Haz clic en "Generar propuestas" para crear la entrega del día.</div>
   </div>
 
-  <!-- Cards grid -->
-  <div x-show="propuestas.length > 0" class="bd-grid">
-    <template x-for="p in propuestas" :key="p.id">
-      <div class="bd-card">
+  <div id="bd-error" class="bd-banner bd-banner-error" hidden>
+    <i class="bi bi-exclamation-triangle-fill" style="font-size:1.1rem;flex-shrink:0"></i>
+    <div>
+      <strong>La generación encontró un error.</strong>
+      <div id="bd-error-msg" class="bd-error-detail"></div>
+      <button id="bd-btn-reintentar" class="btn btn-sm btn-outline-danger mt-2">
+        Reintentar
+      </button>
+    </div>
+  </div>
 
-        <!-- Header: badge + network -->
-        <div class="bd-card-head">
-          <span class="bd-badge" :class="badgeClass(p)" x-text="p.tag || p.delivery_type || 'Propuesta'"></span>
-          <span class="bd-network">
-            <i class="bi" :class="netIcon(p.network)"></i>
-            <span x-text="netLabel(p.network)"></span>
-          </span>
-        </div>
-
-        <!-- Body -->
-        <div class="bd-card-body">
-
-          <!-- Topic -->
-          <p class="bd-topic" x-text="p.topic || '(Sin título)'"></p>
-
-          <!-- Text body -->
-          <div class="bd-section">
-            <div class="bd-section-hdr">
-              <span>Texto</span>
-              <button class="btn-copy" @click="copiar(p.text_body, $el)">Copiar</button>
-            </div>
-            <div class="bd-text" x-text="p.text_body || '(vacío)'"></div>
-            <div x-show="p.cta" class="bd-cta" x-text="'CTA: ' + p.cta"></div>
-          </div>
-
-          <!-- Visual idea / flow prompt -->
-          <div class="bd-section" x-show="p.visual_idea || p.flow_prompt">
-            <div class="bd-section-hdr">
-              <span x-text="p.flow_prompt ? 'Prompt de video' : 'Idea visual'"></span>
-              <button class="btn-copy" @click="copiar(p.flow_prompt || p.visual_idea, $el)">Copiar</button>
-            </div>
-            <div class="bd-visual" x-text="p.flow_prompt || p.visual_idea"></div>
-          </div>
-
-          <!-- Image thumbnail if exists -->
-          <div x-show="p.image_url">
-            <img :src="p.image_url" :alt="p.topic" class="bd-img">
-          </div>
-
-        </div>
-
-        <!-- Footer: decision or action buttons -->
-        <div class="bd-card-foot">
-          <div x-show="p.status === 'aprobado'" class="bd-decision text-success">
-            <i class="bi bi-check-circle-fill"></i> Aprobada
-          </div>
-          <div x-show="p.status === 'rechazado'" class="bd-decision text-danger">
-            <i class="bi bi-x-circle-fill"></i> Rechazada
-          </div>
-          <div x-show="p.status !== 'aprobado' && p.status !== 'rechazado'"
-               class="bd-actions">
-            <button class="btn-aprobar" @click="aprobar(p)">
-              <i class="bi bi-check-lg me-1"></i>Aprobar
-            </button>
-            <button class="btn-rechazar" @click="rechazar(p)">
-              <i class="bi bi-x-lg me-1"></i>Rechazar
-            </button>
-          </div>
-        </div>
-
-      </div>
-    </template>
+  <div id="bd-cards" hidden>
+    <div id="bd-cards-generando-banner" class="bd-banner mb-3" hidden>
+      <div class="bd-spinner bd-spinner-sm"></div>
+      <span class="bd-banner-sub">Regenerando propuestas… La bandeja se actualizará automáticamente.</span>
+    </div>
+    <div id="bd-grid" class="bd-grid"></div>
   </div>
 
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-function bandeja() {
-  return {
-    status:    {{ pipeline_status | tojson }},
-    propuestas: {{ proposals_json | tojson }},
-    cargando:  false,
-    _poll:     null,
-
-    init() {
-      if (this.status === 'generando') this._startPoll();
-    },
-
-    _startPoll() {
-      if (this._poll) return;
-      this._poll = setInterval(() => this._fetchStatus(), 5000);
-    },
-
-    _stopPoll() {
-      if (this._poll) { clearInterval(this._poll); this._poll = null; }
-    },
-
-    async _fetchStatus() {
-      try {
-        const r = await fetch('/contenido/api/bandeja-hoy');
-        const d = await r.json();
-        this.status = d.status;
-        if (d.proposals && d.proposals.length > 0) this.propuestas = d.proposals;
-        if (this.status !== 'generando') this._stopPoll();
-      } catch (_) {}
-    },
-
-    async generar() {
-      if (this.cargando || this.status === 'generando') return;
-      this.cargando = true;
-      try {
-        const r = await fetch('/contenido/api/generar-diario', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
-        });
-        const d = await r.json();
-        if (d.ok || d.duplicate) {
-          this.status = 'generando';
-          this._startPoll();
-        }
-      } catch (_) {}
-      this.cargando = false;
-    },
-
-    async aprobar(p) {
-      const r = await fetch(`/contenido/api/propuesta/${p.id}/aprobar-diario`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }
-      });
-      if ((await r.json()).ok) p.status = 'aprobado';
-    },
-
-    async rechazar(p) {
-      const r = await fetch(`/contenido/api/propuesta/${p.id}/rechazar`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }
-      });
-      if ((await r.json()).ok) p.status = 'rechazado';
-    },
-
-    async copiar(text, btn) {
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch (_) {
-        const ta = Object.assign(document.createElement('textarea'), { value: text });
-        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
-      }
-      const orig = btn.textContent;
-      btn.textContent = '¡Copiado!';
-      setTimeout(() => { btn.textContent = orig; }, 1500);
-    },
-
-    netLabel(n) {
-      return { linkedin: 'LinkedIn', instagram: 'Instagram', facebook: 'Facebook',
-               reel: 'Reels' }[n] || (n || '');
-    },
-
-    netIcon(n) {
-      return { linkedin: 'bi-linkedin', instagram: 'bi-instagram',
-               facebook: 'bi-facebook', reel: 'bi-camera-video' }[n] || 'bi-megaphone';
-    },
-
-    badgeClass(p) {
-      if (p.delivery_type === 'comercial') return 'bd-badge-comercial';
-      if (p.delivery_type === 'noticia')   return 'bd-badge-noticia';
-      return 'bd-badge-default';
-    },
-  };
-}
-</script>
-<script src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js" defer></script>
+<script src="{{ url_for('static', filename='js/bandeja.js', v=v_js) }}"></script>
 {% endblock %}
