@@ -82,10 +82,7 @@ def create_app(config_name=None):
 
     # Inicializar scheduler de expiración de operaciones usando eventlet
     # IMPORTANTE: Usar eventlet en lugar de APScheduler para compatibilidad con SocketIO
-    # Omitir cuando se ejecuta como herramienta CLI (FLASK_CLI_ONLY=true).
-    import os as _os
-    if not _os.environ.get('FLASK_CLI_ONLY'):
-        start_operation_expiry_scheduler(app)
+    start_operation_expiry_scheduler(app)
 
     # Aplicar headers de seguridad HTTP en todas las respuestas
     from app.utils.security import configure_security_headers
@@ -163,21 +160,6 @@ def create_app(config_name=None):
             db.session.commit()
     except Exception as e:
         logging.warning(f"[Migration] push_subscriptions: {e}")
-
-    # Migración: índices fx_change_events (idempotente)
-    try:
-        with app.app_context():
-            from app.extensions import db
-            from sqlalchemy import text
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_fx_change_events_time ON fx_change_events(detected_at DESC)"
-            ))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_fx_change_events_comp ON fx_change_events(competitor_id)"
-            ))
-            db.session.commit()
-    except Exception as e:
-        logging.warning(f"[Migration] fx_change_events indices: {e}")
 
     # Migración: columna bot_pausado en wa_bot_sessions (idempotente)
     try:
@@ -874,13 +856,12 @@ def create_app(config_name=None):
     except Exception as e:
         logging.warning(f"[Sanctions] Error creando tabla sanctions_entries: {e}")
 
-    # Pre-cargar listas de sanciones en background al arrancar (omitir en modo CLI).
-    if not _os_init.environ.get('FLASK_CLI_ONLY'):
-        try:
-            from app.services import sanctions_screening_service as _sss
-            _sss.ensure_lists_loaded(app)
-        except Exception as e:
-            logging.warning(f"[Sanctions] No se pudo iniciar pre-carga: {e}")
+    # Pre-cargar listas de sanciones en background al arrancar (para que estén listas en el primer uso)
+    try:
+        from app.services import sanctions_screening_service as _sss
+        _sss.ensure_lists_loaded(app)
+    except Exception as e:
+        logging.warning(f"[Sanctions] No se pudo iniciar pre-carga: {e}")
 
     # Migración: columna session_token en users (sesión única por usuario)
     try:
@@ -1104,9 +1085,8 @@ def create_app(config_name=None):
     except Exception as e:
         logging.warning(f"[FX] seed_competitors falló (puede que las tablas no existan aún): {e}")
 
-    # Inicializar schedulers del módulo Mercado (omitir en modo CLI).
-    if not os.environ.get('FLASK_CLI_ONLY'):
-        start_market_schedulers(app)
+    # Inicializar schedulers del módulo Mercado
+    start_market_schedulers(app)
 
     # Agentes IA desactivados: reemplazados por scripts directos y cron jobs.
     # La auditoría contable corre via cron_auditoria_diaria.py (Render Cron Job).
@@ -1196,105 +1176,6 @@ def create_app(config_name=None):
             db.session.commit()
     except Exception as e:
         logging.warning(f"[Migration] invoices journal_entry_id: {e}")
-
-    # Corrección de datos: sincronizar AccountingMatch.created_at con la fecha
-    # de la operación de compra (completed_at), para que la utilidad se
-    # contabilice en el mes correcto (octubre) y no en el mes del amarre (noviembre).
-    # También verifica que las operaciones de octubre tengan completed_at en octubre.
-    # Omitir en modo CLI (FLASK_CLI_ONLY=true): la tabla operations puede no existir aún.
-    if not _os_init.environ.get('FLASK_CLI_ONLY'):
-        try:
-            with app.app_context():
-                from app.extensions import db
-                from sqlalchemy import text
-                from datetime import datetime
-
-                # 1. Forzar completed_at correcto para operaciones de octubre
-                #    (por si el script de ajuste las dejó con fecha en noviembre)
-                octubre_ops = {
-                    'EXP-1235': datetime(2026, 10, 31, 12, 0, 0),
-                    'EXP-1231': datetime(2026, 10, 29, 12, 0, 0),
-                    'EXP-1226': datetime(2026, 10, 27, 12, 0, 0),
-                    'EXP-1222': datetime(2026, 10, 27, 12, 0, 0),
-                    'EXP-1218': datetime(2026, 10, 26, 12, 0, 0),
-                }
-                for exp_id, oct_date in octubre_ops.items():
-                    db.session.execute(text(
-                        "UPDATE operations SET completed_at = :dt "
-                        "WHERE exp_id = :eid "
-                        "AND (completed_at IS NULL OR DATE(completed_at) > '2026-10-31')"
-                    ), {'dt': oct_date, 'eid': exp_id})
-                db.session.commit()
-                logging.info("[Migration] completed_at octubre ops corregido")
-
-        except Exception as e:
-            logging.warning(f"[Migration] fix_accounting_match_dates: {e}")
-
-    # Migración: fecha_wa en wa_prospectos_base
-    try:
-        with app.app_context():
-            from app.extensions import db
-            from sqlalchemy import text
-            db.session.execute(text(
-                "ALTER TABLE wa_prospectos_base ADD COLUMN IF NOT EXISTS "
-                "fecha_wa TIMESTAMP"
-            ))
-            db.session.commit()
-    except Exception as e:
-        logging.warning(f"[Migration] wa_prospectos_base fecha_wa: {e}")
-
-    # Migración: Estudio Creativo — tabla creative_projects + columnas en content_proposals
-    try:
-        with app.app_context():
-            from app.extensions import db
-            from sqlalchemy import text
-            # Tabla principal de proyectos creativos
-            db.session.execute(text("""
-                CREATE TABLE IF NOT EXISTS creative_projects (
-                    id               SERIAL PRIMARY KEY,
-                    nombre           VARCHAR(300) NOT NULL,
-                    objetivo         TEXT,
-                    pilar            VARCHAR(50),
-                    estado           VARCHAR(30) NOT NULL DEFAULT 'en_desarrollo',
-                    plantilla_origen VARCHAR(100),
-                    canvas_data      JSONB NOT NULL DEFAULT '{}',
-                    contexto         TEXT DEFAULT '',
-                    conversaciones   JSONB NOT NULL DEFAULT '{}',
-                    resultados_hist  JSONB NOT NULL DEFAULT '{}',
-                    version          INTEGER NOT NULL DEFAULT 1,
-                    created_by       INTEGER REFERENCES users(id),
-                    created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
-                    updated_at       TIMESTAMP NOT NULL DEFAULT NOW()
-                )
-            """))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_cp_created_by ON creative_projects(created_by)"
-            ))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_cp_estado ON creative_projects(estado)"
-            ))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_cp_pilar ON creative_projects(pilar)"
-            ))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_cp_updated_at ON creative_projects(updated_at DESC)"
-            ))
-            # 5 columnas nuevas en content_proposals
-            for col_sql in [
-                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS proyecto_id INTEGER REFERENCES creative_projects(id)",
-                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS pilar VARCHAR(50)",
-                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS red_social VARCHAR(30)",
-                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS formato VARCHAR(30)",
-                "ALTER TABLE content_proposals ADD COLUMN IF NOT EXISTS nodo_origen VARCHAR(50)",
-            ]:
-                db.session.execute(text(col_sql))
-            db.session.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_cp_proposals_proyecto ON content_proposals(proyecto_id)"
-            ))
-            db.session.commit()
-            logging.info('[Migration] ✅ creative_projects + content_proposals estudio columns OK')
-    except Exception as e:
-        logging.warning(f'[Migration] creative_projects: {e}')
 
     return app
 
@@ -1508,18 +1389,14 @@ def register_blueprints(app):
     from app.routes.ai import ai_bp
     app.register_blueprint(ai_bp)                                # Agentes IA: /ai/*
 
-    from app.routes.agentes import agentes_bp, agents_v1_bp
+    from app.routes.agentes import agentes_bp
     app.register_blueprint(agentes_bp)             # Agentes IA / Mission Control: /agentes/*
-    app.register_blueprint(agents_v1_bp)           # Agentes de Guía API: GET /api/v1/agents/status
 
     from app.routes.contenido import contenido_bp
     app.register_blueprint(contenido_bp, url_prefix='/contenido')  # Módulo Contenido Social
 
     from app.routes.sync_api import sync_api_bp
     app.register_blueprint(sync_api_bp)  # Receptor sync motor local: /api/sync/*
-
-    from app.routes.wa_prospectos import wa_prospectos_bp
-    app.register_blueprint(wa_prospectos_bp)  # Campañas WA Prospectos: /wa-prospectos/*
 
 # Service Worker debe servirse desde la raíz del dominio (scope /)
     import os
@@ -1824,20 +1701,15 @@ def start_market_schedulers(app):
                     _fx_monitor()
                     db.session.remove()
                 consecutive_errors = 0
-                now_lima = datetime.now(_LIMA)
+                t = datetime.now(_LIMA).time()
                 from datetime import time as _time
-                in_market = _time(9, 0) <= now_lima.time() < _time(13, 30)
+                in_market = _time(9, 0) <= t < _time(13, 30)
                 _gc.collect()
                 if in_market:
                     _ev.sleep(45)   # horario de mercado: ciclo cada 45s
                 else:
-                    # Calcular segundos exactos hasta las 9:00 AM del próximo día hábil
-                    next_open = now_lima.replace(hour=9, minute=0, second=0, microsecond=0)
-                    if now_lima.time() >= _time(9, 0):
-                        next_open += timedelta(days=1)
-                    secs = max(60, (next_open - now_lima).total_seconds())
-                    _log.info(f'[FX-WATCH] Fuera de horario — pausado hasta {next_open.strftime("%d/%m %H:%M")} Lima ({secs/3600:.1f}h)')
-                    _ev.sleep(secs)
+                    _log.info('[FX-WATCH] Fuera de horario — próximo ciclo en 30 min')
+                    _ev.sleep(1800)
             except Exception as e:
                 import traceback
                 consecutive_errors += 1
@@ -1861,38 +1733,6 @@ def start_market_schedulers(app):
                 gt = eventlet.spawn(_fx_monitor_loop)
 
     eventlet.spawn(_fx_monitor_watchdog)
-
-    # FX Monitor Watchdog de alertas — email + WA cuando hay problemas de scraping
-    def _fx_alert_watchdog():
-        """
-        Greenlet independiente que revisa el estado del monitor cada 30 min.
-        Envia alertas por WhatsApp y email cuando detecta problemas:
-          - Competidor sin datos > 24 h
-          - Competidor fallando > 1 h durante el mercado
-          - > 50% de scrapers caidos simultaneamente
-          - 0 datos frescos en horario de mercado (monitor caido)
-        """
-        import eventlet as _ev
-        from datetime import datetime, timezone, timedelta
-        _LIMA_TZ = timezone(timedelta(hours=-5))
-        _log = logging.getLogger(__name__)
-        _ev.sleep(120)  # delay inicial — esperar primer ciclo de scraping
-        while True:
-            try:
-                with app.app_context():
-                    from app.services.fx_monitor.watchdog_alerts import check_and_alert
-                    check_and_alert()
-                    db.session.remove()
-            except Exception as _e:
-                _log.error(f"[FX-ALERT-WD] Error en check_and_alert: {_e}")
-                try:
-                    db.session.remove()
-                except Exception:
-                    pass
-            # Revisar cada 30 min
-            _ev.sleep(30 * 60)
-
-    eventlet.spawn(_fx_alert_watchdog)
 
     # Análisis diario a las 8:30 AM Lima, lunes a viernes
     def _daily_analysis_at_time():
@@ -3556,324 +3396,3 @@ def register_cli_commands(app):
         print("-" * 85)
         print(f"{'TOTAL':>44} {float(total_buy):>12,.2f} {float(total_sell):>12,.2f} {float(total_amar):>12,.2f}")
         print(f"\n✓ Utilidad real del mes desde amarres: S/ {float(total_amar):,.2f}")
-
-    @app.cli.command("estudio-recuperar")
-    @click.argument('pipeline_id', type=int)
-    @click.argument('fecha')
-    def estudio_recuperar(pipeline_id, fecha):
-        """
-        Recupera un pipeline del Estudio Creativo reanudando etapas incompletas.
-
-        Uso: flask estudio-recuperar <pipeline_id> <fecha YYYY-MM-DD>
-        Ejemplo: flask estudio-recuperar 1 2026-10-25
-        """
-        import sys
-        from datetime import date
-
-        try:
-            target_date = date.fromisoformat(fecha)
-        except ValueError:
-            print(f'ERROR: fecha invalida "{fecha}". Formato esperado: YYYY-MM-DD')
-            sys.exit(1)
-
-        from app.services.content.daily_scheduler import recover_pipeline
-
-        print(f'[estudio-recuperar] Pipeline #{pipeline_id}, fecha={target_date}')
-        ok, msg, detail = recover_pipeline(pipeline_id, target_date)
-
-        print(f'{"OK" if ok else "INFO"}: {msg}')
-
-        if detail.get('run_results'):
-            print('\nEtapas:')
-            for r in detail['run_results']:
-                if r.get('skipped'):
-                    print(f'  seq={r["seq"]} ({r["agent"]}) -> omitida ({r.get("reason", "")})')
-                else:
-                    status = 'ok' if r.get('ok') else 'FALLO'
-                    print(f'  seq={r["seq"]} ({r["agent"]}) -> {status}')
-
-        if 'noticias' in detail:
-            print(f'\nNoticias: {detail["noticias"]}  Comerciales: {detail["comerciales"]}')
-            print(f'Textos y prompts listos: {detail.get("textos_y_prompts_listos", False)}')
-
-        if not ok and not detail:
-            sys.exit(1)
-
-    @app.cli.command("estudio-completar-prompts")
-    @click.argument('pipeline_id', type=int)
-    def estudio_completar_prompts(pipeline_id):
-        """
-        Genera y guarda flow_prompts faltantes en noticias de un pipeline diario.
-        Recalcula el estado de la entrega con los criterios existentes.
-
-        Uso: flask estudio-completar-prompts <pipeline_id>
-        Ejemplo: flask estudio-completar-prompts 3
-        """
-        import json as _json
-        from app.models.content_pipeline import ContentPipeline, PipelineStage, EntregaDiaria
-        from app.models.content_proposal import ContentProposal
-        from app.extensions import db
-        from app.utils.formatters import now_peru
-        from app.services.content.agents.productor import SYSTEM_DV, _noticia_fallback_prompt
-
-        pipeline = ContentPipeline.query.get(pipeline_id)
-        if not pipeline:
-            print(f'ERROR: Pipeline #{pipeline_id} no encontrado')
-            return
-
-        vacias = [
-            p for p in ContentProposal.query.filter_by(
-                pipeline_id=pipeline_id, delivery_type='noticia'
-            ).order_by(ContentProposal.id).all()
-            if not (p.flow_prompt or '').strip()
-        ]
-
-        if not vacias:
-            print(f'Todas las noticias del pipeline #{pipeline_id} ya tienen flow_prompt')
-        else:
-            print(f'Generando flow_prompts para {len(vacias)} noticias...')
-
-            # Construir contexto desde la etapa del editor
-            editor_stage = PipelineStage.query.filter_by(
-                pipeline_id=pipeline_id, agent_role='editor'
-            ).first()
-            posts_by_cat = {}
-            if editor_stage and editor_stage.output_data:
-                ed_out = editor_stage.output_dict
-                for post in ed_out.get('posts', []):
-                    posts_by_cat[post.get('categoria', '')] = post
-
-            piezas = []
-            for i, p in enumerate(vacias):
-                post = posts_by_cat.get(p.noticia_category, {})
-                piezas.append({
-                    'tipo': 'noticia',
-                    'idx': i,
-                    'categoria': p.noticia_category or 'internacional',
-                    'topic': p.topic or '',
-                    'text_body': (p.text_body or post.get('text_body', ''))[:200],
-                })
-
-            prompt_fill = (
-                f'Genera prompts visuales para estas {len(piezas)} noticias de Qoricash:\n\n'
-                f'{_json.dumps(piezas, ensure_ascii=False)}\n\n'
-                f'Cada prompt ≥100 palabras, fotografía editorial conceptual, '
-                f'autónomo para Gemini Imagen.\n\n'
-                f'Devuelve array JSON de {len(piezas)} objetos:\n'
-                f'{{"tipo":"noticia","idx":numero,"flow_prompt":"...","formato":"1200x628 LinkedIn"}}\n\n'
-                f'Solo JSON.'
-            )
-
-            from app.services.ai.client import ask_json, SONNET
-            generated = 0
-            try:
-                result = ask_json(prompt_fill, system=SYSTEM_DV, model=SONNET, max_tokens=2500)
-                if isinstance(result, dict):
-                    result = list(result.values())[0] if result else []
-                for item in (result or []):
-                    idx = item.get('idx')
-                    if idx is None:
-                        continue
-                    try:
-                        idx = int(idx)
-                    except (TypeError, ValueError):
-                        continue
-                    fp = (item.get('flow_prompt') or '').strip()
-                    if 0 <= idx < len(vacias) and fp:
-                        vacias[idx].flow_prompt = fp
-                        print(f'  ✓ Propuesta #{vacias[idx].id} ({vacias[idx].noticia_category}): {len(fp)} chars')
-                        generated += 1
-                    else:
-                        print(f'  ✗ idx={idx}: respuesta vacía — aplicando fallback')
-            except Exception as e:
-                print(f'  Claude error: {e} — aplicando fallback a todas')
-
-            # Fallback para las que siguen vacías tras la llamada AI
-            for p in vacias:
-                if not (p.flow_prompt or '').strip():
-                    p.flow_prompt = _noticia_fallback_prompt(
-                        p.noticia_category or 'internacional',
-                        p.topic or '',
-                        (p.text_body or '')[:200],
-                    )
-                    print(f'  → Propuesta #{p.id} ({p.noticia_category}): fallback aplicado')
-                    generated += 1
-
-            db.session.commit()
-            print(f'✓ {generated} prompts guardados')
-
-        # Recalcular estado de la entrega con los criterios existentes
-        from datetime import date as _date
-        entrega = EntregaDiaria.query.filter_by(pipeline_id=pipeline_id).first()
-        if not entrega:
-            print('INFO: No hay EntregaDiaria para este pipeline — sin recálculo')
-            return
-
-        nok = ContentProposal.query.filter_by(pipeline_id=pipeline_id, delivery_type='noticia').count()
-        cok = ContentProposal.query.filter_by(pipeline_id=pipeline_id, delivery_type='comercial').count()
-        proposals = ContentProposal.query.filter_by(pipeline_id=pipeline_id).all()
-        all_texts   = all(bool((p.text_body   or '').strip()) for p in proposals) if proposals else False
-        all_prompts = all(bool((p.flow_prompt or '').strip()) for p in proposals) if proposals else False
-        noticia_cats = {p.noticia_category for p in proposals if p.delivery_type == 'noticia'}
-        has_cats = {'nacional', 'internacional', 'mercados'}.issubset(noticia_cats)
-        revisor_st = PipelineStage.query.filter_by(
-            pipeline_id=pipeline_id, agent_role='revisor'
-        ).first()
-        revisor_ok = revisor_st and revisor_st.status == 'done'
-
-        listo = (nok >= 3 and cok >= 3 and len(proposals) >= 6
-                 and all_texts and all_prompts and has_cats and revisor_ok)
-        entrega.status       = 'listo' if listo else 'parcial'
-        entrega.noticias_ok  = nok
-        entrega.comercial_ok = cok
-        entrega.generado_at  = now_peru()
-        db.session.commit()
-
-        print(f'\nEntrega {entrega.fecha}: status={entrega.status} ({nok}n+{cok}c)')
-        print(f'  all_texts={all_texts}  all_prompts={all_prompts}  has_cats={has_cats}  revisor_ok={revisor_ok}')
-
-    @app.cli.command("estudio-prompts-v2")
-    @click.argument('pipeline_id', type=int)
-    def estudio_prompts_v2(pipeline_id):
-        """
-        Genera prompts visuales v2 (nueva dirección) para 3 propuestas del pipeline:
-        una noticia, un comercial WhatsApp y un comercial empresas.
-        Marca cada una como 'pendiente_aprobacion'. Conserva textos y fuentes.
-
-        Uso: flask estudio-prompts-v2 <pipeline_id>
-        Ejemplo: flask estudio-prompts-v2 3
-        """
-        import json as _json
-        from app.models.content_pipeline import ContentPipeline, PipelineStage
-        from app.models.content_proposal import ContentProposal
-        from app.extensions import db
-        from app.utils.formatters import now_peru
-        from app.services.content.agents.productor import SYSTEM_DV
-
-        pipeline = ContentPipeline.query.get(pipeline_id)
-        if not pipeline:
-            print(f'ERROR: Pipeline #{pipeline_id} no encontrado')
-            return
-
-        all_props = ContentProposal.query.filter_by(pipeline_id=pipeline_id).order_by(ContentProposal.id).all()
-        if not all_props:
-            print(f'ERROR: sin propuestas en pipeline #{pipeline_id}')
-            return
-
-        # Seleccionar 3 candidatos: 1 noticia + 2 comerciales (WhatsApp y empresas)
-        noticia_p = next((p for p in all_props if p.delivery_type == 'noticia'), None)
-
-        def _es_whatsapp(p):
-            t = ((p.topic or '') + (p.audience or '') + (p.objective or '')).lower()
-            return any(w in t for w in ('whatsapp', 'personas naturales', 'natural', 'cotiz'))
-
-        def _es_empresa(p):
-            t = ((p.topic or '') + (p.audience or '') + (p.objective or '')).lower()
-            return any(w in t for w in ('empresa', 'pyme', 'proveedor', 'importa', 'export'))
-
-        comerciales = [p for p in all_props if p.delivery_type == 'comercial']
-        wa_p  = next((p for p in comerciales if _es_whatsapp(p)), None) or (comerciales[0] if comerciales else None)
-        emp_p = next((p for p in comerciales if _es_empresa(p) and p is not wa_p), None) or (
-                comerciales[1] if len(comerciales) > 1 and comerciales[1] is not wa_p else
-                (comerciales[0] if comerciales and comerciales[0] is not wa_p else wa_p))
-
-        targets = [t for t in [noticia_p, wa_p, emp_p] if t is not None]
-        targets = list({p.id: p for p in targets}.values())  # deduplicate by id
-
-        if not targets:
-            print('ERROR: no se encontraron propuestas para generar v2')
-            return
-
-        print(f'Generando prompts v2 para {len(targets)} propuestas...\n')
-
-        # Cargar contexto del editor e investigador para las noticias
-        editor_stage = PipelineStage.query.filter_by(pipeline_id=pipeline_id, agent_role='editor').first()
-        posts_by_cat = {}
-        if editor_stage and editor_stage.output_data:
-            for post in (editor_stage.output_dict or {}).get('posts', []):
-                posts_by_cat[post.get('categoria', '')] = post
-
-        # Construir piezas para Claude
-        piezas_v2 = []
-        for i, p in enumerate(targets):
-            if p.delivery_type == 'noticia':
-                post_ctx = posts_by_cat.get(p.noticia_category, {})
-                piezas_v2.append({
-                    'idx': i,
-                    'tipo': 'noticia',
-                    'categoria': p.noticia_category,
-                    'topic': p.topic or '',
-                    'text_body': (p.text_body or post_ctx.get('text_body', ''))[:300],
-                    'instruccion': (
-                        'Imagen editorial que represente el acontecimiento específico, '
-                        'no un símbolo genérico. Titular breve y factual en español.'
-                    ),
-                })
-            else:
-                accion = 'WhatsApp' if _es_whatsapp(p) else 'empresas/proveedores'
-                piezas_v2.append({
-                    'idx': i,
-                    'tipo': 'comercial',
-                    'accion_financiera': accion,
-                    'audience': p.audience or '',
-                    'topic': p.topic or '',
-                    'text_body': (p.text_body or '')[:300],
-                    'instruccion': (
-                        f'Mostrar la acción concreta: {accion}. '
-                        'Teléfono como protagonista si aplica. '
-                        'Si la pantalla necesita interfaz legible, '
-                        'escribir: «Pantalla reservada — adjuntar captura aprobada en Canva».'
-                    ),
-                })
-
-        prompt_v2 = (
-            f'Genera prompts visuales v2 para estas {len(piezas_v2)} piezas de Qoricash.\n\n'
-            f'PIEZAS:\n{_json.dumps(piezas_v2, ensure_ascii=False, indent=2)}\n\n'
-            f'REQUISITO POR PIEZA:\n'
-            f'- La imagen debe transmitir la ACCIÓN FINANCIERA CONCRETA en 3 segundos.\n'
-            f'- Describir: protagonista + posición/proporción + titular exacto en español\n'
-            f'  con tipografía/posición/color + logo + márgenes + instrucción Canva si aplica.\n'
-            f'- Mínimo 120 palabras por prompt, autónomo para Gemini Imagen.\n\n'
-            f'Devuelve array JSON de {len(piezas_v2)} objetos:\n'
-            f'{{"idx":numero,"tipo":"noticia|comercial","flow_prompt":"...","mensaje_clave":"lo que debe entender el espectador en 3 segundos"}}\n\n'
-            f'Solo JSON.'
-        )
-
-        from app.services.ai.client import ask_json, SONNET
-        try:
-            result = ask_json(prompt_v2, system=SYSTEM_DV, model=SONNET, max_tokens=3500)
-            if isinstance(result, dict):
-                result = list(result.values())[0] if result else []
-            items = {int(item.get('idx', -1)): item for item in (result or []) if item.get('idx') is not None}
-        except Exception as e:
-            print(f'ERROR: Claude falló — {e}')
-            return
-
-        updated = []
-        for i, p in enumerate(targets):
-            item = items.get(i, {})
-            fp = (item.get('flow_prompt') or '').strip()
-            msg = (item.get('mensaje_clave') or '').strip()
-            if not fp:
-                print(f'  ✗ Propuesta #{p.id}: Claude no devolvió prompt para idx={i}')
-                continue
-            # Conservar el prompt anterior en revisor_notas (no borrar texto ni fuentes)
-            if p.flow_prompt and p.flow_prompt.strip():
-                p.revisor_notas = f'[Prompt anterior v1]\n{p.flow_prompt}\n\n{p.revisor_notas or ""}'.strip()
-            p.flow_prompt       = fp
-            p.resource_status   = 'pendiente_aprobacion'
-            updated.append({'proposal_id': p.id, 'tipo': p.delivery_type,
-                             'topic': p.topic, 'mensaje_clave': msg, 'prompt': fp})
-
-        db.session.commit()
-        print(f'✓ {len(updated)} prompts v2 guardados (resource_status=pendiente_aprobacion)\n')
-        print('=' * 70)
-        for u in updated:
-            tipo_label = '📰 Noticia' if u['tipo'] == 'noticia' else '💼 Comercial'
-            print(f'\n{tipo_label} — #{u["proposal_id"]}: {u["topic"]}')
-            if u['mensaje_clave']:
-                print(f'Mensaje clave: {u["mensaje_clave"]}')
-            print(f'\nPROMPT:\n{u["prompt"]}')
-            print('-' * 70)
-        print(f'\nVerifica estas {len(updated)} propuestas en el panel con badge "Pendiente aprobación".')
-        print('Cuando las apruebe, usa flask estudio-completar-prompts para recalcular el estado.')

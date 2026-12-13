@@ -13,7 +13,7 @@ from datetime import datetime
 from functools import wraps
 
 from flask import (Blueprint, render_template, request, jsonify,
-                   redirect, url_for, abort, send_file)
+                   redirect, url_for, abort, send_file, current_app)
 from flask_login import login_required, current_user
 from app.extensions import db, csrf
 from app.utils.formatters import now_peru
@@ -671,6 +671,55 @@ def api_configuracion_guardar():
 
 # ── Entrega Diaria ────────────────────────────────────────────────────────────
 
+def _bandeja_error_info(entrega):
+    """Devuelve string con detalle del error del pipeline de hoy, o None."""
+    if not entrega or entrega.status != 'error':
+        return None
+    parts = []
+    if entrega.notas:
+        parts.append(entrega.notas)
+    if entrega.pipeline:
+        pip = entrega.pipeline
+        if pip.error_msg:
+            parts.append(pip.error_msg)
+        failed_stage = next(
+            (s for s in sorted(pip.stages, key=lambda x: x.seq) if s.status == 'error'),
+            None,
+        )
+        if failed_stage:
+            stage_lbl = failed_stage.agent_role or ('etapa ' + str(failed_stage.seq))
+            parts.append('Falló en: ' + stage_lbl)
+            if failed_stage.error_msg:
+                parts.append(failed_stage.error_msg[:200])
+    return ' — '.join(parts) if parts else 'Error desconocido en el pipeline.'
+
+
+def _file_hash(path):
+    """SHA-1 (8 chars) del contenido de un archivo estático para cache-busting."""
+    import hashlib
+    try:
+        with open(path, 'rb') as f:
+            return hashlib.sha1(f.read()).hexdigest()[:8]
+    except Exception:
+        return '0'
+
+
+def _p_dict(p):
+    return {
+        'id':            p.id,
+        'tag':           p.tag or p.delivery_type or '',
+        'delivery_type': p.delivery_type or '',
+        'network':       p.network or 'linkedin',
+        'topic':         p.topic or '',
+        'text_body':     p.text_body or '',
+        'visual_idea':   p.visual_idea or '',
+        'flow_prompt':   p.flow_prompt or '',
+        'cta':           p.cta or '',
+        'image_url':     ('/static/' + p.image_path) if p.image_path else None,
+        'status':        p.status or 'borrador',
+    }
+
+
 @contenido_bp.route('/hoy')
 @_require_access
 def hoy():
@@ -678,39 +727,34 @@ def hoy():
     from app.models.content_pipeline import EntregaDiaria
     from app.models.content_proposal import ContentProposal
     from datetime import date
+    import os
 
-    entrega = EntregaDiaria.get_today()
-    proposals = []
+    entrega         = EntregaDiaria.get_today()
+    proposals       = []
     pipeline_status = 'sin_entrega'
+    error_info      = None
 
     if entrega:
         pipeline_status = entrega.status
+        error_info      = _bandeja_error_info(entrega)
         if entrega.pipeline_id:
             proposals = (ContentProposal.query
                          .filter_by(pipeline_id=entrega.pipeline_id)
                          .order_by(ContentProposal.id)
                          .all())
 
-    def _p_dict(p):
-        return {
-            'id':            p.id,
-            'tag':           p.tag or p.delivery_type or '',
-            'delivery_type': p.delivery_type or '',
-            'network':       p.network or 'linkedin',
-            'topic':         p.topic or '',
-            'text_body':     p.text_body or '',
-            'visual_idea':   p.visual_idea or '',
-            'flow_prompt':   p.flow_prompt or '',
-            'cta':           p.cta or '',
-            'image_url':     ('/static/' + p.image_path) if p.image_path else None,
-            'status':        p.status or 'borrador',
-        }
+    static_dir = current_app.static_folder
+    v_js  = _file_hash(os.path.join(static_dir, 'js',  'bandeja.js'))
+    v_css = _file_hash(os.path.join(static_dir, 'css', 'bandeja.css'))
 
     return render_template(
         'contenido/hoy.html',
         proposals_json  = [_p_dict(p) for p in proposals],
         pipeline_status = pipeline_status,
+        error_info      = error_info,
         hoy_str         = date.today().strftime('%d de %B de %Y'),
+        v_js            = v_js,
+        v_css           = v_css,
     )
 
 
@@ -724,7 +768,7 @@ def api_bandeja_hoy():
 
     entrega = EntregaDiaria.get_today()
     if not entrega:
-        return jsonify({'status': 'sin_entrega', 'proposals': []})
+        return jsonify({'status': 'sin_entrega', 'proposals': [], 'error_info': None})
 
     proposals = []
     if entrega.pipeline_id:
@@ -733,21 +777,13 @@ def api_bandeja_hoy():
                 .order_by(ContentProposal.id)
                 .all())
         for p in rows:
-            proposals.append({
-                'id':            p.id,
-                'tag':           p.tag or p.delivery_type or '',
-                'delivery_type': p.delivery_type or '',
-                'network':       p.network or 'linkedin',
-                'topic':         p.topic or '',
-                'text_body':     p.text_body or '',
-                'visual_idea':   p.visual_idea or '',
-                'flow_prompt':   p.flow_prompt or '',
-                'cta':           p.cta or '',
-                'image_url':     ('/static/' + p.image_path) if p.image_path else None,
-                'status':        p.status or 'borrador',
-            })
+            proposals.append(_p_dict(p))
 
-    return jsonify({'status': entrega.status, 'proposals': proposals})
+    return jsonify({
+        'status':     entrega.status,
+        'proposals':  proposals,
+        'error_info': _bandeja_error_info(entrega),
+    })
 
 
 # ── API Estudio Creativo — Proyectos ──────────────────────────────────────────
