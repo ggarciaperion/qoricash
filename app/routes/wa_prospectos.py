@@ -159,7 +159,7 @@ def _enviar_wa_meta(numero_9d, nombre, compra, venta, plantilla_cfg):
 
     try:
         r = requests.post(
-            f'https://graph.facebook.com/v19.0/{phone_id}/messages',
+            f'https://graph.facebook.com/v21.0/{phone_id}/messages',
             headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
             json=payload,
             timeout=15,

@@ -1382,6 +1382,8 @@ def register_blueprints(app):
     app.register_blueprint(push_bp)            # Web Push: /api/push/*
     from app.routes.crm import crm_bp
     app.register_blueprint(crm_bp)             # CRM WhatsApp: /crm/*
+    from app.routes.wa_prospectos import wa_prospectos_bp
+    app.register_blueprint(wa_prospectos_bp, url_prefix='/wa-prospectos')  # WA Prospectos: /wa-prospectos/*
     from app.routes.finanzas import finanzas_bp
     app.register_blueprint(finanzas_bp, url_prefix='/finanzas')  # Control Financiero
     from app.routes.treasury import treasury_bp
