@@ -61,10 +61,11 @@ _ROLES_LECTURA = {"Master", "Trader", "Operador", "Middle Office"}
 _ROLES_CONTROL = {"Master", "Operador"}
 
 # ── Configuración de campaña ──────────────────────────────────────────────────
-_BLOQUES_HORARIOS    = ["09:30", "10:30", "11:30", "12:30"]
-_CUOTA_MAX_BANDEJA   = 500
-_EMAILS_POR_JORNADA  = 300
-_EMPRESAS_OBJETIVO   = 600
+_BLOQUES_HORARIOS       = ["09:30", "10:30", "11:30", "12:30"]
+_CUOTA_DIARIA_BANDEJA   = 100   # 100 comms/bandeja/día
+_CUOTA_MENSUAL_BANDEJA  = 2000  # ~20 jornadas × 100
+_EMAILS_POR_JORNADA     = 300
+_EMPRESAS_OBJETIVO      = 600
 _BANDEJAS_EMAIL      = {
     "ggarcia":  "ggarcia@qoricash.pe",
     "gerencia": "gerencia@qoricash.pe",
@@ -194,12 +195,16 @@ def _get_tc():
             if tc_dt.tzinfo is None:
                 tc_dt = tc_dt.replace(tzinfo=timezone.utc)
             age_min = (now - tc_dt).total_seconds() / 60
+            buy = float(tc.buy_rate)
+            sell = float(tc.sell_rate)
             return {
-                "compra":  float(tc.buy_rate),
-                "venta":   float(tc.sell_rate),
-                "fecha":   tc_dt.strftime("%-d/%-m/%Y"),
-                "vigente": age_min < 120,
-                "ultima":  _relative_time(tc_dt),
+                "compra":       buy,
+                "venta":        sell,
+                "compra_label": f"{buy:.4f}",
+                "venta_label":  f"{sell:.4f}",
+                "fecha":        tc_dt.strftime("%-d/%-m/%Y"),
+                "vigente":      age_min < 120,
+                "ultima":       _relative_time(tc_dt),
             }
     except Exception:
         try:
@@ -260,23 +265,23 @@ def campana_status():
     # Lote activo hoy
     lote_activo = _lote_activo_hoy()
 
-    # Bandejas — cuota mensual
-    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    # Bandejas — cuota diaria
+    hoy_str = date.today().isoformat()
     bandejas_data = []
     for nombre, email in _BANDEJAS_EMAIL.items():
-        enviados_mes = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        enviados_hoy = db.session.query(func.count(CampanaComunicacion.id)).filter(
             CampanaComunicacion.bandeja == nombre,
-            CampanaComunicacion.recibido_at >= mes_start,
+            CampanaComunicacion.fecha_jornada == hoy_str,
         ).scalar() or 0
-        pct = round(enviados_mes * 100.0 / _CUOTA_MAX_BANDEJA, 1)
+        pct = round(enviados_hoy * 100.0 / _CUOTA_DIARIA_BANDEJA, 1)
         bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
         estado = (bj.worker_estado or "activo") if bj else "activo"
         alerta = bj.worker_motivo if bj else None
         bandejas_data.append({
             "email":        email,
             "cuota_pct":    pct,
-            "cuota_enviada": enviados_mes,
-            "cuota_max":    _CUOTA_MAX_BANDEJA,
+            "cuota_enviada": enviados_hoy,
+            "cuota_max":    _CUOTA_DIARIA_BANDEJA,
             "estado":       estado,
             "alerta":       alerta,
         })
@@ -482,14 +487,19 @@ def listar_lotes():
         estado_map = {
             "en_progreso": "saludable",
             "completado":  "saludable",
-            "pendiente":   "sin_datos",
+            "pendiente":   "pendiente",
             "pausado":     "observacion",
             "error":       "riesgo_elevado",
             "cancelado":   "suspendida",
         }
-        estado_ui = estado_map.get(lote_obj.estado or "", "sin_datos")
+        estado_ui = estado_map.get(lote_obj.estado or "", "pendiente")
+        prospectos_activos = (
+            lote_obj.worker_total_elegibles
+            if lote_obj.worker_total_elegibles is not None
+            else lote_obj.local_comunicaciones // max(lote_obj.local_jornadas or 1, 1)
+        )
         return {
-            "prospectos_activos":   lote_obj.worker_total_elegibles or 0,
+            "prospectos_activos":   prospectos_activos,
             "emails_enviados":      lote_obj.local_comunicaciones,
             "interesados":          lote_obj.local_respuestas_pos,
             "conversiones":         0,
@@ -624,39 +634,58 @@ def campana_calendario():
             dias.append({"d": day_num, "holiday": holiday_name, "mes": mes_nombre, "anio": anio})
             continue
 
-        # Día hábil: determinar lote y bloques
+        # Día hábil: determinar lote y estado del día
         lote_letra = next((l for wd, l in working_days if wd == d), None)
         enviados = comms_por_dia.get(d.isoformat(), 0)
-        bloques_por_dia = []
-        for bloque_t in _BLOQUES_HORARIOS:
-            if enviados == 0:
-                bloque_estado = "programado" if d >= today else "sin_datos"
-            elif d < today:
-                bloque_estado = "completo"
+
+        if d < today:
+            estado_dia = "completada" if enviados > 0 else "sin_datos"
+        elif d == today:
+            estado_dia = "actual"
+        else:
+            estado_dia = "programada"
+        if _peru_holiday(d):
+            estado_dia = "feriado"
+
+        # Bloques: calcular completados en el día actual
+        now_snap = datetime.now(timezone.utc)
+        lima_min = (now_snap.hour * 60 + now_snap.minute - 300) % 1440
+        bloques_completados_hoy = 0
+        if d == today:
+            for bt in _BLOQUES_HORARIOS:
+                h, m = map(int, bt.split(":"))
+                if h * 60 + m < lima_min:
+                    bloques_completados_hoy += 1
+
+        # Detalle de bloques (para modal on-click en el frontend)
+        bloques_detalle = []
+        for bl_idx, bloque_t in enumerate(_BLOQUES_HORARIOS):
+            if d < today:
+                bl_estado = "completo" if enviados > 0 else "sin_datos"
             elif d == today:
                 h, m = map(int, bloque_t.split(":"))
-                now = datetime.now(timezone.utc)
-                lima_min = (now.hour * 60 + now.minute - 300) % 1440
-                bloque_estado = "completo" if h * 60 + m < lima_min else "programado"
+                bl_estado = "completo" if h * 60 + m < lima_min else "programado"
             else:
-                bloque_estado = "programado"
-            bloques_por_dia.append({
-                "label":    f"Lote {lote_letra}" if lote_letra else bloque_t,
-                "estado":   bloque_estado,
-                "horario":  bloque_t,
-                "enviados": (enviados // len(_BLOQUES_HORARIOS)) if bloque_estado == "completo" else 0,
+                bl_estado = "programado"
+            bloques_detalle.append({
+                "horario": bloque_t,
+                "estado":  bl_estado,
+                "enviados": (enviados // len(_BLOQUES_HORARIOS)) if bl_estado == "completo" else 0,
             })
 
         dias.append({
-            "d":       day_num,
-            "weekend": False,
-            "holiday": None,
-            "hoy":     is_today,
-            "lote":    lote_letra,
-            "bloques": bloques_por_dia,
-            "tc":      None,
-            "mes":     mes_nombre,
-            "anio":    anio,
+            "d":                  day_num,
+            "weekend":            False,
+            "holiday":            None,
+            "hoy":                is_today,
+            "lote":               lote_letra,
+            "estado":             estado_dia,
+            "enviados":           enviados,
+            "bloques_completados": bloques_completados_hoy if d == today else (len(_BLOQUES_HORARIOS) if (d < today and enviados > 0) else 0),
+            "bloques_totales":    len(_BLOQUES_HORARIOS),
+            "bloques":            bloques_detalle,
+            "mes":                mes_nombre,
+            "anio":               anio,
         })
 
     return jsonify({
@@ -746,32 +775,42 @@ def estado_bandejas():
             CampanaRebote.recibido_at >= mes_start,
         ).scalar() or 0
 
-        cuota_pct = round(enviados_mes * 100.0 / _CUOTA_MAX_BANDEJA, 1)
+        cuota_diaria_pct  = round(enviados_hoy  * 100.0 / _CUOTA_DIARIA_BANDEJA,  1)
+        cuota_mensual_pct = round(enviados_mes  * 100.0 / _CUOTA_MENSUAL_BANDEJA, 1)
 
         # Determinar estado y alerta
         worker_estado = (bj.worker_estado if bj else None) or "activo"
         alerta = None
         if worker_estado == "suspendida":
             alerta = bj.worker_motivo if bj else "Suspendida por worker"
-        elif cuota_pct >= 90:
-            alerta = f"Cuota al {cuota_pct:.0f}%"
+        elif cuota_diaria_pct >= 100:
+            alerta = f"Cuota diaria completada ({enviados_hoy}/{_CUOTA_DIARIA_BANDEJA})"
+        elif cuota_mensual_pct >= 90:
+            alerta = f"Cuota mensual al {cuota_mensual_pct:.0f}%"
         elif rebotes_perm >= 20:
             alerta = f"{rebotes_perm} rebotes permanentes"
 
         ultima = _relative_time(bj.actualizado_at if bj else None) or "—"
 
         result.append({
-            "nombre":             nombre,
-            "email":              email,
-            "rol":                "Bandeja de campaña",
-            "estado":             worker_estado,
-            "enviados_mes":       enviados_mes,
-            "enviados_hoy":       enviados_hoy,
-            "rebotes_perm":       rebotes_perm,
-            "cuota_enviada":      enviados_mes,
-            "cuota_max":          _CUOTA_MAX_BANDEJA,
-            "cuota_pct":          cuota_pct,
-            "alerta":             alerta,
+            "nombre":               nombre,
+            "email":                email,
+            "rol":                  "Bandeja de campaña",
+            "estado":               worker_estado,
+            "enviados_mes":         enviados_mes,
+            "enviados_hoy":         enviados_hoy,
+            "rebotes_perm":         rebotes_perm,
+            "cuota_diaria_enviada": enviados_hoy,
+            "cuota_diaria_max":     _CUOTA_DIARIA_BANDEJA,
+            "cuota_diaria_pct":     cuota_diaria_pct,
+            "cuota_mensual_enviada": enviados_mes,
+            "cuota_mensual_max":    _CUOTA_MENSUAL_BANDEJA,
+            "cuota_mensual_pct":    cuota_mensual_pct,
+            # Legacy keys kept for JS compatibility
+            "cuota_enviada":        enviados_hoy,
+            "cuota_max":            _CUOTA_DIARIA_BANDEJA,
+            "cuota_pct":            cuota_diaria_pct,
+            "alerta":               alerta,
             "ultima_actualizacion": ultima,
         })
 
@@ -1241,10 +1280,10 @@ def campana_salud():
     tc = _get_tc()
     if tc["vigente"]:
         tc_estado  = "activo"
-        tc_metrica = f"S/ {tc['compra']:.4f} / {tc['venta']:.4f}"
+        tc_metrica = f"C {tc.get('compra_label', '—')} / V {tc.get('venta_label', '—')}"
     elif tc["compra"]:
         tc_estado  = "alerta"
-        tc_metrica = f"S/ {tc['compra']:.4f} / {tc['venta']:.4f} — desactualizado"
+        tc_metrica = f"C {tc.get('compra_label', '—')} — desact."
     else:
         tc_estado  = "alerta"
         tc_metrica = "Sin cotización"
@@ -1409,13 +1448,14 @@ def prospectos_lista():
     lote_f   = request.args.get("lote", "")
     q_f      = request.args.get("q", "")
 
-    # Subquery: último registro por item_id (para email_dominio, bandeja, sector, lote_id)
+    # Subquery: último registro por item_id
     sq = (
         db.session.query(
             CampanaComunicacion.worker_item_id,
             func.count(CampanaComunicacion.id).label("n_envios"),
             func.max(CampanaComunicacion.fecha_jornada).label("ultimo_contacto"),
             func.max(CampanaComunicacion.email_dominio).label("email_dominio"),
+            func.max(CampanaComunicacion.razon_social).label("razon_social"),
             func.max(CampanaComunicacion.bandeja).label("bandeja"),
             func.max(CampanaComunicacion.sector).label("sector"),
             func.max(CampanaComunicacion.lote_id).label("lote_id"),
@@ -1425,7 +1465,10 @@ def prospectos_lista():
     if lote_f:
         sq = sq.filter(CampanaComunicacion.lote_id.ilike(f"%{lote_f}%"))
     if q_f:
-        sq = sq.filter(CampanaComunicacion.email_dominio.ilike(f"%{q_f}%"))
+        sq = sq.filter(
+            (CampanaComunicacion.razon_social.ilike(f"%{q_f}%")) |
+            (CampanaComunicacion.email_dominio.ilike(f"%{q_f}%"))
+        )
 
     all_rows = sq.order_by(desc("ultimo_contacto")).all()
     total = len(all_rows)
@@ -1434,9 +1477,10 @@ def prospectos_lista():
     offset = (page - 1) * per_page
     rows = all_rows[offset: offset + per_page]
 
-    # Ids de items con rebotes hard
+    # Ids de items con rebotes hard y respuestas
     item_ids = [r.worker_item_id for r in rows]
     rebotes_hard = set()
+    respuestas_map: dict = {}
     if item_ids:
         rh_rows = (
             db.session.query(CampanaRebote.worker_item_id)
@@ -1448,21 +1492,44 @@ def prospectos_lista():
             .all()
         )
         rebotes_hard = {r.worker_item_id for r in rh_rows}
+        rsp_rows = (
+            db.session.query(
+                CampanaRespuesta.worker_item_id,
+                CampanaRespuesta.clasificacion,
+            )
+            .filter(CampanaRespuesta.worker_item_id.in_(item_ids))
+            .all()
+        )
+        for rsp in rsp_rows:
+            respuestas_map[rsp.worker_item_id] = rsp.clasificacion
 
     items = []
     for r in rows:
         letra = (r.lote_id or "")[-1:].upper() if r.lote_id else "—"
-        estado = "riesgo_elevado" if r.worker_item_id in rebotes_hard else "saludable"
+        if r.worker_item_id in rebotes_hard:
+            estado = "rebotado"
+            estado_comercial = "correo_rebotado"
+        elif respuestas_map.get(r.worker_item_id) == "respuesta_positiva":
+            estado = "interesado"
+            estado_comercial = "interesado"
+        elif respuestas_map.get(r.worker_item_id) == "no_contactar":
+            estado = "baja"
+            estado_comercial = "no_contactar"
+        else:
+            estado = "activo"
+            estado_comercial = "activo"
         items.append({
-            "id":             r.worker_item_id,
-            "empresa":        r.email_dominio or f"Item {r.worker_item_id}",
-            "contacto":       "—",
-            "rubro":          r.sector or "—",
-            "bandeja":        r.bandeja or "—",
-            "lote":           letra,
-            "n_envios":       r.n_envios,
+            "id":              r.worker_item_id,
+            "empresa":         r.razon_social or r.email_dominio or f"Empresa {r.worker_item_id}",
+            "email_dominio":   r.email_dominio or "—",
+            "contacto":        "—",
+            "rubro":           r.sector or "—",
+            "bandeja":         r.bandeja or "—",
+            "lote":            letra,
+            "n_envios":        r.n_envios,
             "ultimo_contacto": r.ultimo_contacto or "—",
-            "estado":         estado,
+            "estado":          estado,
+            "estado_comercial": estado_comercial,
         })
 
     return jsonify({
@@ -1533,24 +1600,37 @@ def prospecto_detalle(item_id: int):
         })
     historial.sort(key=lambda x: x["fecha"], reverse=True)
 
-    estado = "riesgo_elevado" if any(r.rebote_tipo == "hard" for r in rebotes) else "saludable"
+    has_hard = any(r.rebote_tipo == "hard" for r in rebotes)
     respuesta_cls = respuestas[0].clasificacion if respuestas else None
+    if has_hard:
+        estado = "rebotado"
+        estado_comercial = "correo_rebotado"
+    elif respuesta_cls == "respuesta_positiva":
+        estado = "interesado"
+        estado_comercial = "interesado"
+    elif respuesta_cls == "no_contactar":
+        estado = "baja"
+        estado_comercial = "no_contactar"
+    else:
+        estado = "activo"
+        estado_comercial = "activo"
 
     return jsonify({
-        "ok":       True,
-        "id":       item_id,
-        "empresa":  latest.email_dominio or f"Item {item_id}",
-        "ruc":      None,
-        "contacto": "—",
-        "cargo":    "—",
-        "email":    latest.email_dominio or "—",
-        "rubro":    latest.sector or "—",
-        "lote":     letra,
-        "bandeja":  latest.bandeja or "—",
-        "n_envios": len(comms),
-        "estado":   estado,
-        "respuesta": respuesta_cls,
-        "historial": historial[:30],
+        "ok":             True,
+        "id":             item_id,
+        "empresa":        latest.razon_social or latest.email_dominio or f"Empresa {item_id}",
+        "email_dominio":  latest.email_dominio or "—",
+        "ruc":            None,
+        "contacto":       "—",
+        "cargo":          "—",
+        "rubro":          latest.sector or "—",
+        "lote":           letra,
+        "bandeja":        latest.bandeja or "—",
+        "n_envios":       len(comms),
+        "estado":         estado,
+        "estado_comercial": estado_comercial,
+        "respuesta":      respuesta_cls,
+        "historial":      historial[:30],
     }), 200
 
 
