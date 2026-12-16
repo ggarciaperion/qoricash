@@ -74,19 +74,24 @@ def get_or_create_lote(lote_id: str) -> CampanaLote:
     if lote:
         return lote
     meta = _parse_lote_id(lote_id)
-    lote = CampanaLote(
-        lote_id=lote_id,
-        local_comunicaciones=0,
-        local_jornadas=0,
-        local_rebotes_hard=0,
-        local_rebotes_soft=0,
-        local_respuestas_pos=0,
-        local_no_contactar=0,
-        local_retiros=0,
-        **meta,
-    )
-    db.session.add(lote)
-    return lote
+    try:
+        lote = CampanaLote(
+            lote_id=lote_id,
+            local_comunicaciones=0,
+            local_jornadas=0,
+            local_rebotes_hard=0,
+            local_rebotes_soft=0,
+            local_respuestas_pos=0,
+            local_no_contactar=0,
+            local_retiros=0,
+            **meta,
+        )
+        db.session.add(lote)
+        db.session.flush()  # detectar UNIQUE violation antes del commit padre
+        return lote
+    except IntegrityError:
+        db.session.rollback()
+        return CampanaLote.query.filter_by(lote_id=lote_id).first()
 
 
 def _update_lote_metrics(lote: CampanaLote, event_type: str, payload: dict) -> None:
