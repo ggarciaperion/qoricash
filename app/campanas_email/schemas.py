@@ -9,7 +9,7 @@ mantener consistencia con el resto del proyecto Flask.
 """
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional, Tuple, List
 
 _EMAIL_DOMAIN_RE = re.compile(r"@([\w.\-]+\.[\w]{2,})$")
 _LOTE_ID_RE      = re.compile(r"^(cm_\d{6}_[ab]|\d{4}-\d{2}-\d{2}-.+)$", re.IGNORECASE)
@@ -29,7 +29,7 @@ MAX_MOTIVO_LEN   = 500
 MAX_EVENTOS_BATCH = 500
 
 
-def _extract_domain(email: str) -> str | None:
+def _extract_domain(email: str) -> Optional[str]:
     """Extrae el dominio del email o devuelve None."""
     if not email or "@" not in email:
         return None
@@ -37,14 +37,14 @@ def _extract_domain(email: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
-def _extract_smtp_code(motivo: str | None) -> str | None:
+def _extract_smtp_code(motivo: Optional[str]) -> Optional[str]:
     if not motivo:
         return None
     m = _SMTP_CODE_RE.search(motivo)
     return m.group(1) if m else None
 
 
-def _parse_dt(val: Any) -> datetime | None:
+def _parse_dt(val: Any) -> Optional[datetime]:
     """Parsea ISO-8601 a datetime UTC. Tolera None."""
     if val is None:
         return None
@@ -57,7 +57,7 @@ def _parse_dt(val: Any) -> datetime | None:
         return None
 
 
-def validate_comunicacion(evt: dict) -> tuple[dict | None, str | None]:
+def validate_comunicacion(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     """Valida un evento tipo 'comunicacion'."""
     event_id = str(evt.get("event_id", "")).strip()
     if not event_id:
@@ -93,7 +93,7 @@ def validate_comunicacion(evt: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def validate_rebote(evt: dict) -> tuple[dict | None, str | None]:
+def validate_rebote(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     """Valida un evento tipo 'rebote'."""
     event_id = str(evt.get("event_id", "")).strip()
     if not event_id:
@@ -127,7 +127,7 @@ def validate_rebote(evt: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def validate_respuesta(evt: dict) -> tuple[dict | None, str | None]:
+def validate_respuesta(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     """Valida un evento tipo 'respuesta'."""
     event_id = str(evt.get("event_id", "")).strip()
     if not event_id:
@@ -155,7 +155,7 @@ def validate_respuesta(evt: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def validate_retiro(evt: dict) -> tuple[dict | None, str | None]:
+def validate_retiro(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     """Valida un evento tipo 'retiro'."""
     event_id = str(evt.get("event_id", "")).strip()
     if not event_id:
@@ -180,7 +180,7 @@ def validate_retiro(evt: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def validate_estado_lote(evt: dict) -> tuple[dict | None, str | None]:
+def validate_estado_lote(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     """Valida un evento tipo 'estado_lote'."""
     event_id = str(evt.get("event_id", "")).strip()
     if not event_id:
@@ -216,7 +216,7 @@ def validate_estado_lote(evt: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def validate_batch(payload: dict) -> tuple[list[dict] | None, str | None]:
+def validate_batch(payload: dict) -> Tuple[Optional[List[dict]], Optional[str]]:
     """
     Valida el payload de un batch de eventos.
     Retorna lista de dicts validados o error.

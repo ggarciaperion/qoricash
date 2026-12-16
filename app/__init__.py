@@ -1397,6 +1397,13 @@ def register_blueprints(app):
 
     from app.routes.sync_api import sync_api_bp
     app.register_blueprint(sync_api_bp)  # Receptor sync motor local: /api/sync/*
+    # ── Campanas Email (FASE 14B/14C) ──────────────────────────────────────────
+    from app.campanas_email import campanas_ingest_bp, campanas_api_bp, campanas_page_bp
+    app.register_blueprint(campanas_ingest_bp)   # Ingest worker: /api/sync/campana/*
+    app.register_blueprint(campanas_api_bp)       # API dashboard: /api/campanas/*
+    app.register_blueprint(campanas_page_bp)      # Página HTML: /campanas/email
+
+
 
 # Service Worker debe servirse desde la raíz del dominio (scope /)
     import os

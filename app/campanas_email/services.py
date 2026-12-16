@@ -14,6 +14,7 @@ Garantías:
 """
 import json
 import logging
+from typing import Optional, Tuple
 import re
 from datetime import datetime, timezone
 
@@ -73,7 +74,17 @@ def get_or_create_lote(lote_id: str) -> CampanaLote:
     if lote:
         return lote
     meta = _parse_lote_id(lote_id)
-    lote = CampanaLote(lote_id=lote_id, **meta)
+    lote = CampanaLote(
+        lote_id=lote_id,
+        local_comunicaciones=0,
+        local_jornadas=0,
+        local_rebotes_hard=0,
+        local_rebotes_soft=0,
+        local_respuestas_pos=0,
+        local_no_contactar=0,
+        local_retiros=0,
+        **meta,
+    )
     db.session.add(lote)
     return lote
 
@@ -141,7 +152,7 @@ def _update_bandeja(bandeja_nombre: str, fecha_jornada: str) -> None:
         return
     bj = CampanaBandeja.query.filter_by(nombre=bandeja_nombre).first()
     if bj is None:
-        bj = CampanaBandeja(nombre=bandeja_nombre)
+        bj = CampanaBandeja(nombre=bandeja_nombre, comunicaciones_hoy=0)
         db.session.add(bj)
     if bj.fecha_hoy_lima != fecha_jornada:
         bj.comunicaciones_hoy = 0
@@ -153,17 +164,23 @@ def _update_bandeja(bandeja_nombre: str, fecha_jornada: str) -> None:
 # Sync meta
 # ─────────────────────────────────────────────────────────────────────────────
 
-def get_sync_meta(lote_id: str | None = None) -> CampanaSyncMeta:
+def get_sync_meta(lote_id: Optional[str] = None) -> CampanaSyncMeta:
     """Retorna (o crea) la fila de CampanaSyncMeta para un lote o global."""
     row = CampanaSyncMeta.query.filter_by(lote_id=lote_id).first()
     if row is None:
-        row = CampanaSyncMeta(lote_id=lote_id)
+        row = CampanaSyncMeta(
+            lote_id=lote_id,
+            eventos_recibidos=0,
+            eventos_procesados=0,
+            eventos_duplicados=0,
+            eventos_error=0,
+        )
         db.session.add(row)
     return row
 
 
 def _touch_sync_meta(
-    lote_id: str | None,
+    lote_id: Optional[str],
     *,
     was_duplicate: bool = False,
     was_error: bool = False,
@@ -269,7 +286,7 @@ _PERSISTERS = {
 # API pública
 # ─────────────────────────────────────────────────────────────────────────────
 
-def ingest_evento(evt_raw: dict) -> tuple[str, str | None]:
+def ingest_evento(evt_raw: dict) -> Tuple[str, Optional[str]]:
     """
     Procesa un único evento del worker.
 

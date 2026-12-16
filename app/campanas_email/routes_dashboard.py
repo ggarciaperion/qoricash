@@ -471,3 +471,28 @@ def registrar_control():
             "La orden queda registrada pero no se ejecutará hasta la integración final."
         ),
     }), 200
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Página HTML — /campanas/email
+# ─────────────:campanas_page_bp sirve la SPA del Centro de Campañas.
+# ─────────────────────────────────────────────────────────────────────────────
+
+from flask import render_template, redirect, url_for
+
+campanas_page_bp = Blueprint(
+    "campanas_page",
+    __name__,
+    url_prefix="/campanas",
+)
+
+import os as _os
+
+@campanas_page_bp.route("/email")
+@login_required
+def centro_campanas():
+    """Vista principal del Centro de Campañas Email."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return redirect(url_for("auth.login"))
+    cc_mode = _os.environ.get("CC_MODE", "integration")
+    return render_template("campanas_email/index.html", cc_mode=cc_mode)

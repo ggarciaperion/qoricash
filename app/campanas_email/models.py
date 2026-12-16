@@ -19,6 +19,7 @@ Convenciones:
   - worker_item_id: INTEGER, ID del ec_lote_items en el SQLite del worker.
 """
 from datetime import datetime, timezone
+from typing import Optional
 
 from app.extensions import db
 
@@ -120,13 +121,13 @@ class CampanaLote(db.Model):
     retiros        = db.relationship("CampanaRetiro", backref="lote",
                                      lazy="dynamic", cascade="all, delete-orphan")
 
-    def tasa_rebote_pct(self) -> float | None:
+    def tasa_rebote_pct(self) -> Optional[float]:
         if not self.local_comunicaciones:
             return None
         total_b = self.local_rebotes_hard + self.local_rebotes_soft
         return round(total_b * 100.0 / self.local_comunicaciones, 2)
 
-    def tasa_respuesta_pct(self) -> float | None:
+    def tasa_respuesta_pct(self) -> Optional[float]:
         if not self.local_comunicaciones:
             return None
         return round(self.local_respuestas_pos * 100.0 / self.local_comunicaciones, 2)
@@ -427,7 +428,7 @@ class CampanaSyncMeta(db.Model):
     actualizado_at       = db.Column(db.DateTime(timezone=True), nullable=False,
                                      default=_utcnow, onupdate=_utcnow)
 
-    def antiguedad_minutos(self) -> int | None:
+    def antiguedad_minutos(self) -> Optional[int]:
         if not self.ultimo_evento_at:
             return None
         delta = _utcnow() - self.ultimo_evento_at.replace(tzinfo=timezone.utc

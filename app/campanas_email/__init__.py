@@ -14,6 +14,6 @@ Registro en app/__init__.py (instrucciones en docs/campanas_email_backend/REGIST
   app.register_blueprint(campanas_api_bp)
 """
 from app.campanas_email.routes_ingest import campanas_ingest_bp
-from app.campanas_email.routes_dashboard import campanas_api_bp
+from app.campanas_email.routes_dashboard import campanas_api_bp, campanas_page_bp
 
-__all__ = ["campanas_ingest_bp", "campanas_api_bp"]
+__all__ = ["campanas_ingest_bp", "campanas_api_bp", "campanas_page_bp"]
