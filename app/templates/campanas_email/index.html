@@ -40,12 +40,9 @@
       <div id="cc-status-chip" class="cc-status-chip">
         <span class="cc-dot dot-green"></span>Activa
       </div>
-      {# Controles de escritura deshabilitados en integración hasta autorización (Obj 5) #}
-      {% if cc_mode in ('demo', 'production') or cc_write_enabled %}
       <button id="cc-btn-pause" class="btn-cc btn-cc-secondary">
         <i class="bi bi-pause-fill"></i> Pausar
       </button>
-      {% endif %}
     </div>
   </div>
 
@@ -88,10 +85,8 @@
         {# Métricas mensuales #}
         <div class="cc-panel">
           <div class="cc-panel-header">
-            <span class="cc-panel-title">Rendimiento Comercial · {{ cc_mes | default('Diciembre 2026') }}</span>
-            <span id="cc-metrics-periodo" style="font-size:11px;color:var(--cc-text-4)">
-              {{ cc_jornadas_completadas | default(8) }} de {{ cc_jornadas_totales | default(21) }} jornadas
-            </span>
+            <span class="cc-panel-title" id="cc-metrics-titulo">Rendimiento Comercial</span>
+            <span id="cc-metrics-periodo" style="font-size:11px;color:var(--cc-text-4)">— jornadas</span>
           </div>
           <div id="cc-metrics-body"></div>
         </div>
@@ -341,8 +336,17 @@
     var el = function(id) { return document.getElementById(id); };
     if (!data || !data.tipo_cambio) return;
     var tc = data.tipo_cambio;
-    var c = parseFloat(tc.compra).toFixed(4);
-    var v = parseFloat(tc.venta).toFixed(4);
+    var compraNum = parseFloat(tc.compra);
+    var ventaNum  = parseFloat(tc.venta);
+    if (isNaN(compraNum) || isNaN(ventaNum)) {
+      if (el('cc-tc-compra')) el('cc-tc-compra').textContent = 'No disponible';
+      if (el('cc-tc-venta'))  el('cc-tc-venta').textContent  = 'No disponible';
+      var estEl = el('cc-tc-estado');
+      if (estEl) { estEl.textContent = 'Sin datos'; estEl.className = 'cc-tc-stale'; }
+      return;
+    }
+    var c = compraNum.toFixed(4);
+    var v = ventaNum.toFixed(4);
     if (el('cc-tc-compra')) el('cc-tc-compra').textContent = 'S/ ' + c;
     if (el('cc-tc-venta'))  el('cc-tc-venta').textContent  = 'S/ ' + v;
     if (el('cc-tc-fecha'))  el('cc-tc-fecha').textContent  = tc.fecha || '—';

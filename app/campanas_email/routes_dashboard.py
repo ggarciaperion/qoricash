@@ -5,19 +5,33 @@ Autenticación: sesión Flask-Login + rol Master, Trader u Operador.
 Todos los endpoints son GET o POST de control (sin escritura al worker aún).
 
 Rutas:
+  GET  /api/campanas/status            — estado de jornada + TC + bandejas (Resumen)
+  GET  /api/campanas/metricas          — métricas mensuales (Resumen)
   GET  /api/campanas/resumen           — métricas ejecutivas globales
-  GET  /api/campanas/lotes             — lista de lotes (recientes primero)
-  GET  /api/campanas/lotes/<id>        — detalle de un lote (también en ingest_bp)
+  GET  /api/campanas/lotes             — lotes A/B + lista completa
+  GET  /api/campanas/lotes/<id>        — detalle de un lote
+  GET  /api/campanas/calendario        — calendario mensual con feriados peruanos
   GET  /api/campanas/jornada-actual    — estado de la jornada de hoy
   GET  /api/campanas/bandejas          — estado operativo de cada bandeja
   GET  /api/campanas/rebotes/resumen   — distribución por dominio y tipo
   GET  /api/campanas/respuestas/lista  — respuestas positivas recientes
-  GET  /api/campanas/entregabilidad    — tasas de entrega y rebotes
+  GET  /api/campanas/entregabilidad    — tasas de entrega, rebotes y salud
+  GET  /api/campanas/concentracion     — diversificación de dominios
+  GET  /api/campanas/config            — configuración de bloques
+  GET  /api/campanas/salud             — salud de servicios + log
+  GET  /api/campanas/alertas           — alertas activas
+  GET  /api/campanas/prospectos        — lista paginada de prospectos
+  GET  /api/campanas/prospectos/<id>   — detalle de un prospecto
   GET  /api/campanas/sync/estado       — frescura de la sincronización T1→T3
-  POST /api/campanas/control           — registra orden operativa (sin escritura real)
+  POST /api/campanas/control           — registra orden operativa
+  POST /api/campanas/pausa             — atajo: pausa la campaña
+  POST /api/campanas/reanudar          — atajo: reanuda la campaña
 """
+import calendar
+import json
 import logging
 from datetime import date, datetime, timezone, timedelta
+from typing import Optional
 
 from flask import Blueprint, jsonify, request
 from flask_login import login_required, current_user
@@ -46,16 +60,328 @@ campanas_api_bp = Blueprint(
 _ROLES_LECTURA = {"Master", "Trader", "Operador", "Middle Office"}
 _ROLES_CONTROL = {"Master", "Operador"}
 
-FECHA_HOY_LIMA = date.today().isoformat  # callable — siempre fresco
+# ── Configuración de campaña ──────────────────────────────────────────────────
+_BLOQUES_HORARIOS    = ["09:30", "10:30", "11:30", "12:30"]
+_CUOTA_MAX_BANDEJA   = 500
+_EMAILS_POR_JORNADA  = 300
+_EMPRESAS_OBJETIVO   = 600
+_BANDEJAS_EMAIL      = {
+    "ggarcia":  "ggarcia@qoricash.pe",
+    "gerencia": "gerencia@qoricash.pe",
+    "info":     "info@qoricash.pe",
+}
+
+# Feriados nacionales peruanos para cómputo de días hábiles
+_PERU_HOLIDAYS: dict = {
+    (2026, 1,  1): "Año Nuevo",
+    (2026, 4,  2): "Jueves Santo",
+    (2026, 4,  3): "Viernes Santo",
+    (2026, 5,  1): "Día del Trabajo",
+    (2026, 6,  7): "Batalla de Arica",
+    (2026, 6, 29): "San Pedro y San Pablo",
+    (2026, 7, 28): "Independencia",
+    (2026, 7, 29): "Gran Unidad",
+    (2026, 8, 30): "Santa Rosa",
+    (2026, 10, 8): "Angamos",
+    (2026, 11, 1): "Todos los Santos",
+    (2026, 12, 8): "Inmaculada",
+    (2026, 12, 9): "Ayacucho",
+    (2026, 12, 25): "Navidad",
+    (2027, 1,  1): "Año Nuevo",
+    (2027, 3, 25): "Jueves Santo",
+    (2027, 3, 26): "Viernes Santo",
+    (2027, 5,  1): "Día del Trabajo",
+    (2027, 6,  7): "Batalla de Arica",
+    (2027, 6, 29): "San Pedro y San Pablo",
+    (2027, 7, 28): "Independencia",
+    (2027, 7, 29): "Gran Unidad",
+    (2027, 8, 30): "Santa Rosa",
+    (2027, 10, 8): "Angamos",
+    (2027, 11, 1): "Todos los Santos",
+    (2027, 12, 8): "Inmaculada",
+    (2027, 12, 9): "Ayacucho",
+    (2027, 12, 25): "Navidad",
+}
+
+_MESES_ES = {
+    1: "Enero", 2: "Febrero", 3: "Marzo", 4: "Abril",
+    5: "Mayo", 6: "Junio", 7: "Julio", 8: "Agosto",
+    9: "Septiembre", 10: "Octubre", 11: "Noviembre", 12: "Diciembre",
+}
+
+
+def _peru_holiday(d: date) -> Optional[str]:
+    return _PERU_HOLIDAYS.get((d.year, d.month, d.day))
+
+
+def _get_working_days(year: int, month: int) -> list:
+    """
+    Retorna lista de (date, lote_letra) para días hábiles del mes.
+    Excluye fines de semana y feriados peruanos.
+    Alterna A (impares) / B (pares).
+    """
+    _, days_in_month = calendar.monthrange(year, month)
+    result = []
+    idx = 0
+    for day_num in range(1, days_in_month + 1):
+        d = date(year, month, day_num)
+        if d.weekday() >= 5:
+            continue
+        if _peru_holiday(d):
+            continue
+        idx += 1
+        result.append((d, "A" if idx % 2 == 1 else "B"))
+    return result
+
+
+def _lote_activo_hoy() -> Optional[str]:
+    """Retorna 'A' o 'B' según alternancia del día hábil de hoy, o None."""
+    today = date.today()
+    for d, lote in _get_working_days(today.year, today.month):
+        if d == today:
+            return lote
+    return None
+
+
+def _relative_time(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    now = datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    diff = int((now - dt).total_seconds())
+    if diff < 60:
+        return f"hace {diff}s"
+    if diff < 3600:
+        return f"hace {diff // 60} min"
+    if diff < 86400:
+        return f"hace {diff // 3600}h"
+    return f"hace {diff // 86400}d"
 
 
 def _require_roles(roles: set):
-    """Verifica que el usuario tenga al menos uno de los roles indicados."""
     if not current_user.is_authenticated:
         return jsonify({"ok": False, "error": "Autenticación requerida"}), 401
     if current_user.role not in roles:
         return jsonify({"ok": False, "error": "Sin permisos"}), 403
     return None
+
+
+def _get_tc():
+    """Retorna dict con tipo de cambio actual desde ExchangeRate o stub vacío."""
+    try:
+        from app.models.exchange_rate import ExchangeRate
+        tc = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
+        if tc and tc.updated_at:
+            now = datetime.now(timezone.utc)
+            tc_dt = tc.updated_at
+            if tc_dt.tzinfo is None:
+                tc_dt = tc_dt.replace(tzinfo=timezone.utc)
+            age_min = (now - tc_dt).total_seconds() / 60
+            return {
+                "compra":  float(tc.buy_rate),
+                "venta":   float(tc.sell_rate),
+                "fecha":   tc_dt.strftime("%-d/%-m/%Y"),
+                "vigente": age_min < 120,
+                "ultima":  _relative_time(tc_dt),
+            }
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+    return {"compra": None, "venta": None, "fecha": None, "vigente": False, "ultima": None}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/status  — estado de jornada + TC + bandejas (para Resumen)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/status", methods=["GET"])
+@login_required
+def campana_status():
+    """
+    Estado en tiempo real de la jornada activa.
+    El Resumen view y el polling de TC usan este endpoint.
+    """
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    hoy = date.today().isoformat()
+    now = datetime.now(timezone.utc)
+    # Lima = UTC-5
+    lima_total_min = (now.hour * 60 + now.minute - 300) % 1440
+
+    # Comunicaciones de hoy
+    total_hoy = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.fecha_jornada == hoy
+    ).scalar() or 0
+
+    aceptados_hoy = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.fecha_jornada == hoy,
+        CampanaComunicacion.gmail_message_id.isnot(None),
+    ).scalar() or 0
+
+    # Rebotes recibidos hoy (UTC midnight)
+    today_utc = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    rebotados_hoy = db.session.query(func.count(CampanaRebote.id)).filter(
+        CampanaRebote.recibido_at >= today_utc,
+    ).scalar() or 0
+
+    # Bloques: calcular completados según hora Lima
+    def _bloque_min(t: str) -> int:
+        h, m = map(int, t.split(":"))
+        return h * 60 + m
+
+    bloques_completados = sum(
+        1 for t in _BLOQUES_HORARIOS if _bloque_min(t) < lima_total_min
+    )
+    proximo_bloque = next(
+        (t for t in _BLOQUES_HORARIOS if _bloque_min(t) >= lima_total_min), None
+    )
+
+    # Lote activo hoy
+    lote_activo = _lote_activo_hoy()
+
+    # Bandejas — cuota mensual
+    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    bandejas_data = []
+    for nombre, email in _BANDEJAS_EMAIL.items():
+        enviados_mes = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.bandeja == nombre,
+            CampanaComunicacion.recibido_at >= mes_start,
+        ).scalar() or 0
+        pct = round(enviados_mes * 100.0 / _CUOTA_MAX_BANDEJA, 1)
+        bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
+        estado = (bj.worker_estado or "activo") if bj else "activo"
+        alerta = bj.worker_motivo if bj else None
+        bandejas_data.append({
+            "email":        email,
+            "cuota_pct":    pct,
+            "cuota_enviada": enviados_mes,
+            "cuota_max":    _CUOTA_MAX_BANDEJA,
+            "estado":       estado,
+            "alerta":       alerta,
+        })
+
+    # Pausa mode
+    meta = get_sync_meta(None)
+
+    return jsonify({
+        "ok": True,
+        "hoy": {
+            "fecha":               hoy,
+            "bloques_completados": bloques_completados,
+            "bloques_totales":     len(_BLOQUES_HORARIOS),
+            "bloques_horarios":    _BLOQUES_HORARIOS,
+            "programados_hoy":     total_hoy,
+            "aceptados_hoy":       aceptados_hoy,
+            "pendientes_hoy":      max(0, total_hoy - aceptados_hoy),
+            "rebotados_hoy":       rebotados_hoy,
+            "proximo_bloque":      proximo_bloque,
+        },
+        "config": {
+            "lote_activo": lote_activo,
+        },
+        "bandejas":       bandejas_data,
+        "campaign_paused": bool(meta.worker_pause_mode),
+        "tipo_cambio":    _get_tc(),
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/metricas  — métricas mensuales (Resumen view)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/metricas", methods=["GET"])
+@login_required
+def campana_metricas():
+    """Métricas de alcance, actividad y resultado comercial del mes."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    now = datetime.now(timezone.utc)
+    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+
+    # Enviados totales (mes)
+    emails_enviados = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= mes_start
+    ).scalar() or 0
+
+    # Aceptados (gmail_message_id presente)
+    emails_aceptados = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+        CampanaComunicacion.gmail_message_id.isnot(None),
+    ).scalar() or 0
+
+    # Rebotados
+    emails_rebotados = db.session.query(func.count(CampanaRebote.id)).filter(
+        CampanaRebote.recibido_at >= mes_start
+    ).scalar() or 0
+
+    # Empresas únicas (proxy: distinct worker_item_id)
+    empresas_unicas = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.worker_item_id))
+    ).filter(CampanaComunicacion.recibido_at >= mes_start).scalar() or 0
+
+    # Dominios únicos
+    dominios_unicos = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.email_dominio))
+    ).filter(CampanaComunicacion.recibido_at >= mes_start).scalar() or 0
+
+    # Top-3 dominios para concentración
+    top_dom = (
+        db.session.query(
+            CampanaComunicacion.email_dominio,
+            func.count(CampanaComunicacion.id).label("n"),
+        )
+        .filter(CampanaComunicacion.recibido_at >= mes_start)
+        .group_by(CampanaComunicacion.email_dominio)
+        .order_by(desc("n"))
+        .limit(3)
+        .all()
+    )
+    top3_sum = sum(r.n for r in top_dom) if top_dom else 0
+    conc_top3_pct = round(top3_sum * 100.0 / emails_enviados, 1) if emails_enviados else 0.0
+
+    frecuencia = round(emails_enviados / empresas_unicas, 2) if empresas_unicas else 0.0
+
+    # Respuestas positivas
+    emails_respondidos = db.session.query(func.count(CampanaRespuesta.id)).filter(
+        CampanaRespuesta.clasificacion == "respuesta_positiva",
+        CampanaRespuesta.procesado_en_flask >= mes_start,
+    ).scalar() or 0
+
+    # Jornadas completadas este mes
+    working_days = _get_working_days(now.year, now.month)
+    today = date.today()
+    jornadas_completadas = sum(1 for d, _ in working_days if d < today)
+    jornadas_totales = len(working_days)
+    mes_label = f"{_MESES_ES[now.month]} {now.year}"
+
+    return jsonify({
+        "ok":                     True,
+        "mes_label":              mes_label,
+        "jornadas_completadas":   jornadas_completadas,
+        "jornadas_totales":       jornadas_totales,
+        "empresas_unicas":        empresas_unicas,
+        "dominios_unicos":        dominios_unicos,
+        "concentracion_top3_pct": conc_top3_pct,
+        "frecuencia_promedio":    frecuencia,
+        "emails_enviados":        emails_enviados,
+        "emails_programados":     emails_enviados,  # no contamos planificados por separado
+        "emails_aceptados":       emails_aceptados,
+        "emails_rebotados":       emails_rebotados,
+        "emails_respondidos":     emails_respondidos,
+        "respondidos_disponible": True,
+        "interesados":            0,
+        "interesados_disponible": False,
+        "conversiones":           0,
+        "conversiones_disponible": False,
+        "empresas_objetivo":      _EMPRESAS_OBJETIVO,
+    }), 200
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -70,7 +396,6 @@ def resumen_ejecutivo():
     if err:
         return err
 
-    # Lote más reciente
     lote = (
         CampanaLote.query
         .order_by(desc(CampanaLote.ultima_comunicacion_at),
@@ -100,7 +425,10 @@ def resumen_ejecutivo():
 @campanas_api_bp.route("/lotes", methods=["GET"])
 @login_required
 def listar_lotes():
-    """Lista de lotes ordenados por reciente. Parámetro ?limit=N (default 20)."""
+    """
+    Lista de lotes ordenados por reciente + estructura lote_a/lote_b.
+    El Lotes view usa lote_a/lote_b; otros consumidores usan lotes[].
+    """
     err = _require_roles(_ROLES_LECTURA)
     if err:
         return err
@@ -113,10 +441,65 @@ def listar_lotes():
         .limit(limit)
         .all()
     )
+
+    # Construir lote_a / lote_b para el Lotes view
+    working_days = _get_working_days(date.today().year, date.today().month)
+    jornadas_totales = len(working_days)
+    today = date.today()
+
+    def _lote_view(lote_obj: CampanaLote, letra: str) -> Optional[dict]:
+        if not lote_obj:
+            return None
+        wds_letra = [(d, l) for d, l in working_days if l == letra]
+        dias_ejecutados = sum(
+            1 for d, _ in wds_letra
+            if d < today
+            and lote_obj.primera_comunicacion_at
+            and d >= lote_obj.primera_comunicacion_at.date()
+        )
+        dias_totales = len(wds_letra)
+        proximo = next(
+            (d.strftime("%-d %b") for d, l in wds_letra if d >= today),
+            "Completado",
+        )
+        # Estado del lote
+        estado_map = {
+            "en_progreso": "saludable",
+            "completado":  "saludable",
+            "pendiente":   "sin_datos",
+            "pausado":     "observacion",
+            "error":       "riesgo_elevado",
+            "cancelado":   "suspendida",
+        }
+        estado_ui = estado_map.get(lote_obj.estado or "", "sin_datos")
+        return {
+            "prospectos_activos":   lote_obj.worker_total_elegibles or 0,
+            "emails_enviados":      lote_obj.local_comunicaciones,
+            "interesados":          lote_obj.local_respuestas_pos,
+            "conversiones":         0,
+            "bajas":                lote_obj.local_no_contactar,
+            "rebotes_permanentes":  lote_obj.local_rebotes_hard,
+            "dias_ejecutados":      dias_ejecutados,
+            "dias_totales":         dias_totales,
+            "estado":               estado_ui,
+            "proximo_envio":        proximo,
+        }
+
+    # Encuentra lotes A y B del mes actual
+    lote_a_obj = next(
+        (l for l in lotes if l.es_mensual and l.letra == "A"), None
+    )
+    lote_b_obj = next(
+        (l for l in lotes if l.es_mensual and l.letra == "B"), None
+    )
+
     return jsonify({
-        "ok": True,
-        "lotes": [l.to_dict() for l in lotes],
-        "total": len(lotes),
+        "ok":     True,
+        "lotes":  [l.to_dict() for l in lotes],
+        "total":  len(lotes),
+        "lote_a": _lote_view(lote_a_obj, "A"),
+        "lote_b": _lote_view(lote_b_obj, "B"),
+        "jornadas_totales": jornadas_totales,
     }), 200
 
 
@@ -138,7 +521,7 @@ def detalle_lote(lote_id: str):
 
     sync = get_sync_meta(lote_id)
     return jsonify({
-        "ok": True,
+        "ok":   True,
         "lote": lote.to_dict(),
         "sync": {
             "eventos_recibidos":  sync.eventos_recibidos,
@@ -157,6 +540,121 @@ def detalle_lote(lote_id: str):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/calendario
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/calendario", methods=["GET"])
+@login_required
+def campana_calendario():
+    """
+    Calendario mensual con días hábiles, feriados peruanos y jornadas ejecutadas.
+    Parámetro opcional ?anio=2026&mes=12 (default: mes actual).
+    """
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    today = date.today()
+    anio = int(request.args.get("anio", today.year))
+    mes  = int(request.args.get("mes",  today.month))
+
+    working_days = _get_working_days(anio, mes)
+    jornadas_totales = len(working_days)
+
+    # Comunicaciones del mes por fecha_jornada
+    mes_start_str = f"{anio:04d}-{mes:02d}-01"
+    if mes == 12:
+        mes_end_str = f"{anio+1:04d}-01-01"
+    else:
+        mes_end_str = f"{anio:04d}-{mes+1:02d}-01"
+
+    comms_por_dia = dict(
+        db.session.query(
+            CampanaComunicacion.fecha_jornada,
+            func.count(CampanaComunicacion.id),
+        )
+        .filter(
+            CampanaComunicacion.fecha_jornada >= mes_start_str,
+            CampanaComunicacion.fecha_jornada < mes_end_str,
+        )
+        .group_by(CampanaComunicacion.fecha_jornada)
+        .all()
+    )
+
+    # Día de semana del día 1 (0=Lun, 6=Dom)
+    start_offset = date(anio, mes, 1).weekday()
+    # Si es Domingo (6) → encabezado cambia; usamos L=0…V=4,S=5,D=6
+    # start_offset ya está en 0=Lun listo para el grid
+
+    jornadas_completadas = sum(
+        1 for d, _ in working_days
+        if d < today and comms_por_dia.get(d.isoformat(), 0) > 0
+    )
+
+    _, days_in_month = calendar.monthrange(anio, mes)
+    mes_nombre = _MESES_ES.get(mes, str(mes))
+
+    dias = []
+    for day_num in range(1, days_in_month + 1):
+        d = date(anio, mes, day_num)
+        holiday_name = _peru_holiday(d)
+        is_weekend = d.weekday() >= 5
+        is_today = (d == today)
+
+        if is_weekend:
+            dias.append({"d": day_num, "weekend": True, "mes": mes_nombre, "anio": anio})
+            continue
+        if holiday_name:
+            dias.append({"d": day_num, "holiday": holiday_name, "mes": mes_nombre, "anio": anio})
+            continue
+
+        # Día hábil: determinar lote y bloques
+        lote_letra = next((l for wd, l in working_days if wd == d), None)
+        enviados = comms_por_dia.get(d.isoformat(), 0)
+        bloques_por_dia = []
+        for bloque_t in _BLOQUES_HORARIOS:
+            if enviados == 0:
+                bloque_estado = "programado" if d >= today else "sin_datos"
+            elif d < today:
+                bloque_estado = "completo"
+            elif d == today:
+                h, m = map(int, bloque_t.split(":"))
+                now = datetime.now(timezone.utc)
+                lima_min = (now.hour * 60 + now.minute - 300) % 1440
+                bloque_estado = "completo" if h * 60 + m < lima_min else "programado"
+            else:
+                bloque_estado = "programado"
+            bloques_por_dia.append({
+                "label":    f"Lote {lote_letra}" if lote_letra else bloque_t,
+                "estado":   bloque_estado,
+                "horario":  bloque_t,
+                "enviados": (enviados // len(_BLOQUES_HORARIOS)) if bloque_estado == "completo" else 0,
+            })
+
+        dias.append({
+            "d":       day_num,
+            "weekend": False,
+            "holiday": None,
+            "hoy":     is_today,
+            "lote":    lote_letra,
+            "bloques": bloques_por_dia,
+            "tc":      None,
+            "mes":     mes_nombre,
+            "anio":    anio,
+        })
+
+    return jsonify({
+        "ok":                   True,
+        "mes":                  mes_nombre,
+        "anio":                 anio,
+        "start_offset":         start_offset,
+        "jornadas_completadas": jornadas_completadas,
+        "jornadas_totales":     jornadas_totales,
+        "dias":                 dias,
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # GET /api/campanas/jornada-actual
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -170,14 +668,12 @@ def jornada_actual():
 
     hoy = date.today().isoformat()
 
-    # Total comunicaciones hoy
     total_hoy = (
         db.session.query(func.count(CampanaComunicacion.id))
         .filter(CampanaComunicacion.fecha_jornada == hoy)
         .scalar()
     )
 
-    # Por bandeja
     por_bandeja = (
         db.session.query(
             CampanaComunicacion.bandeja,
@@ -189,10 +685,10 @@ def jornada_actual():
     )
 
     return jsonify({
-        "ok": True,
-        "fecha_jornada": hoy,
+        "ok":                True,
+        "fecha_jornada":     hoy,
         "comunicaciones_hoy": total_hoy,
-        "por_bandeja": {row.bandeja: row.n for row in por_bandeja},
+        "por_bandeja":       {row.bandeja: row.n for row in por_bandeja},
     }), 200
 
 
@@ -203,16 +699,67 @@ def jornada_actual():
 @campanas_api_bp.route("/bandejas", methods=["GET"])
 @login_required
 def estado_bandejas():
-    """Estado operativo actual de todas las bandejas."""
+    """Estado operativo de cada bandeja con métricas de cuota y rebotes."""
     err = _require_roles(_ROLES_LECTURA)
     if err:
         return err
 
-    bandejas = CampanaBandeja.query.order_by(CampanaBandeja.nombre).all()
-    return jsonify({
-        "ok": True,
-        "bandejas": [b.to_dict() for b in bandejas],
-    }), 200
+    now = datetime.now(timezone.utc)
+    hoy = date.today().isoformat()
+    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+
+    bandejas_db = {b.nombre: b for b in CampanaBandeja.query.all()}
+    result = []
+
+    for nombre, email in _BANDEJAS_EMAIL.items():
+        bj = bandejas_db.get(nombre)
+
+        enviados_mes = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.bandeja == nombre,
+            CampanaComunicacion.recibido_at >= mes_start,
+        ).scalar() or 0
+
+        enviados_hoy = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.bandeja == nombre,
+            CampanaComunicacion.fecha_jornada == hoy,
+        ).scalar() or 0
+
+        rebotes_perm = db.session.query(func.count(CampanaRebote.id)).filter(
+            CampanaRebote.bandeja == nombre,
+            CampanaRebote.rebote_tipo == "hard",
+            CampanaRebote.recibido_at >= mes_start,
+        ).scalar() or 0
+
+        cuota_pct = round(enviados_mes * 100.0 / _CUOTA_MAX_BANDEJA, 1)
+
+        # Determinar estado y alerta
+        worker_estado = (bj.worker_estado if bj else None) or "activo"
+        alerta = None
+        if worker_estado == "suspendida":
+            alerta = bj.worker_motivo if bj else "Suspendida por worker"
+        elif cuota_pct >= 90:
+            alerta = f"Cuota al {cuota_pct:.0f}%"
+        elif rebotes_perm >= 20:
+            alerta = f"{rebotes_perm} rebotes permanentes"
+
+        ultima = _relative_time(bj.actualizado_at if bj else None) or "—"
+
+        result.append({
+            "nombre":             nombre,
+            "email":              email,
+            "rol":                "Bandeja de campaña",
+            "estado":             worker_estado,
+            "enviados_mes":       enviados_mes,
+            "enviados_hoy":       enviados_hoy,
+            "rebotes_perm":       rebotes_perm,
+            "cuota_enviada":      enviados_mes,
+            "cuota_max":          _CUOTA_MAX_BANDEJA,
+            "cuota_pct":          cuota_pct,
+            "alerta":             alerta,
+            "ultima_actualizacion": ultima,
+        })
+
+    return jsonify({"ok": True, "bandejas": result}), 200
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -222,10 +769,7 @@ def estado_bandejas():
 @campanas_api_bp.route("/rebotes/resumen", methods=["GET"])
 @login_required
 def rebotes_resumen():
-    """
-    Distribución de rebotes por dominio y tipo.
-    Parámetro opcional ?lote_id=... para filtrar.
-    """
+    """Distribución de rebotes por dominio y tipo."""
     err = _require_roles(_ROLES_LECTURA)
     if err:
         return err
@@ -246,15 +790,14 @@ def rebotes_resumen():
         .all()
     )
 
-    # Totales
     total_hard = sum(r.n for r in rows if r.rebote_tipo == "hard")
     total_soft = sum(r.n for r in rows if r.rebote_tipo == "soft")
 
     return jsonify({
-        "ok": True,
-        "lote_id": lote_id,
-        "total_hard": total_hard,
-        "total_soft": total_soft,
+        "ok":          True,
+        "lote_id":     lote_id,
+        "total_hard":  total_hard,
+        "total_soft":  total_soft,
         "por_dominio": [
             {
                 "dominio":     r.email_dominio or "(sin dominio)",
@@ -273,9 +816,7 @@ def rebotes_resumen():
 @campanas_api_bp.route("/respuestas/lista", methods=["GET"])
 @login_required
 def respuestas_lista():
-    """
-    Respuestas recientes. Parámetros: ?clasificacion=respuesta_positiva&limit=50
-    """
+    """Respuestas recientes. Parámetros: ?clasificacion=respuesta_positiva&limit=50"""
     err = _require_roles(_ROLES_LECTURA)
     if err:
         return err
@@ -293,15 +834,15 @@ def respuestas_lista():
     )
 
     return jsonify({
-        "ok": True,
+        "ok":    True,
         "total": len(respuestas),
         "respuestas": [
             {
-                "event_id":          r.event_id,
-                "lote_id":           r.lote_id,
-                "clasificacion":     r.clasificacion,
-                "bandeja_receptora": r.bandeja_receptora,
-                "email_dominio":     r.email_dominio,
+                "event_id":           r.event_id,
+                "lote_id":            r.lote_id,
+                "clasificacion":      r.clasificacion,
+                "bandeja_receptora":  r.bandeja_receptora,
+                "email_dominio":      r.email_dominio,
                 "correlacion_metodo": r.correlacion_metodo,
                 "recibido_at": (
                     r.recibido_at.isoformat() if r.recibido_at else None
@@ -321,7 +862,7 @@ def respuestas_lista():
 @login_required
 def entregabilidad():
     """
-    Tasas de entrega y rebotes para los últimos N días.
+    Tasas de entrega y rebotes con estructura completa para el Salud view.
     Parámetro ?dias=30 (default 30, max 90).
     """
     err = _require_roles(_ROLES_LECTURA)
@@ -329,63 +870,671 @@ def entregabilidad():
         return err
 
     dias = min(int(request.args.get("dias", 30)), 90)
-    desde = (datetime.now(timezone.utc) - timedelta(days=dias))
+    desde = datetime.now(timezone.utc) - timedelta(days=dias)
 
-    total_enviados = (
-        db.session.query(func.count(CampanaComunicacion.id))
-        .filter(CampanaComunicacion.recibido_at >= desde)
-        .scalar()
-    ) or 0
+    total_enviados = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= desde
+    ).scalar() or 0
 
-    total_rebotes_hard = (
-        db.session.query(func.count(CampanaRebote.id))
-        .filter(
-            CampanaRebote.rebote_tipo == "hard",
-            CampanaRebote.recibido_at >= desde,
+    # Rebotes por tipo
+    rebotes_q = (
+        db.session.query(
+            CampanaRebote.rebote_tipo,
+            func.count(CampanaRebote.id).label("n"),
         )
-        .scalar()
-    ) or 0
+        .filter(CampanaRebote.recibido_at >= desde)
+        .group_by(CampanaRebote.rebote_tipo)
+        .all()
+    )
+    rebotes_por_tipo = {r.rebote_tipo: r.n for r in rebotes_q}
+    total_hard = rebotes_por_tipo.get("hard", 0)
+    total_soft = rebotes_por_tipo.get("soft", 0)
+    total_rep  = rebotes_por_tipo.get("reputacion", 0)
+    total_rebotes = total_hard + total_soft + total_rep
 
-    total_rebotes_soft = (
-        db.session.query(func.count(CampanaRebote.id))
-        .filter(
-            CampanaRebote.rebote_tipo == "soft",
-            CampanaRebote.recibido_at >= desde,
+    total_respuestas_pos = db.session.query(func.count(CampanaRespuesta.id)).filter(
+        CampanaRespuesta.clasificacion == "respuesta_positiva",
+        CampanaRespuesta.procesado_en_flask >= desde,
+    ).scalar() or 0
+
+    def _pct(n, total):
+        return round(n * 100.0 / total, 2) if total else 0.0
+
+    def _nivel(pct, warn=5.0, crit=10.0):
+        if pct >= crit:
+            return "riesgo_elevado"
+        if pct >= warn:
+            return "observacion"
+        return "saludable"
+
+    tasa_rebote    = _pct(total_rebotes, total_enviados)
+    tasa_respuesta = _pct(total_respuestas_pos, total_enviados)
+
+    # Estado global de entregabilidad
+    if tasa_rebote >= 10.0:
+        estado_global  = "suspendida"
+        estado_label   = "Suspendida"
+        estado_detalle = "Tasa de rebote crítica — revisar listas urgente"
+    elif tasa_rebote >= 5.0:
+        estado_global  = "riesgo_elevado"
+        estado_label   = "Riesgo elevado"
+        estado_detalle = f"Tasa de rebote en {tasa_rebote:.1f}% — acción recomendada"
+    elif tasa_rebote >= 2.0:
+        estado_global  = "observacion"
+        estado_label   = "En observación"
+        estado_detalle = f"Tasa de rebote en {tasa_rebote:.1f}% — monitorear"
+    else:
+        estado_global  = "saludable"
+        estado_label   = "Saludable"
+        estado_detalle = "Sin alertas activas de entregabilidad"
+
+    # Bandejas con tasa de aceptación
+    now = datetime.now(timezone.utc)
+    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    bandejas_entrega = []
+    for nombre, email in _BANDEJAS_EMAIL.items():
+        env_b = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.bandeja == nombre,
+            CampanaComunicacion.recibido_at >= desde,
+        ).scalar() or 0
+        ace_b = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.bandeja == nombre,
+            CampanaComunicacion.recibido_at >= desde,
+            CampanaComunicacion.gmail_message_id.isnot(None),
+        ).scalar() or 0
+        tasa_ace = _pct(ace_b, env_b)
+        bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
+        estado_bj = (bj.worker_estado if bj else None) or "activo"
+        alerta_bj = None
+        if tasa_ace < 90 and env_b > 50:
+            alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
+        bandejas_entrega.append({
+            "email":               email,
+            "estado":              estado_bj,
+            "tasa_aceptacion_pct": tasa_ace,
+            "alerta":              alerta_bj,
+        })
+
+    # Dominios con incidencias (rebotes por dominio)
+    dom_inc_rows = (
+        db.session.query(
+            CampanaRebote.email_dominio,
+            CampanaRebote.rebote_tipo,
+            func.count(CampanaRebote.id).label("n"),
         )
-        .scalar()
-    ) or 0
-
-    total_respuestas_pos = (
-        db.session.query(func.count(CampanaRespuesta.id))
-        .filter(
-            CampanaRespuesta.clasificacion == "respuesta_positiva",
-            CampanaRespuesta.procesado_en_flask >= desde,
-        )
-        .scalar()
-    ) or 0
-
-    tasa_rebote = None
-    tasa_respuesta = None
-    if total_enviados:
-        total_b = total_rebotes_hard + total_rebotes_soft
-        tasa_rebote    = round(total_b * 100.0 / total_enviados, 2)
-        tasa_respuesta = round(total_respuestas_pos * 100.0 / total_enviados, 2)
+        .filter(CampanaRebote.recibido_at >= desde)
+        .group_by(CampanaRebote.email_dominio, CampanaRebote.rebote_tipo)
+        .order_by(desc("n"))
+        .limit(10)
+        .all()
+    )
+    dominios_incidencia = [
+        {
+            "dominio": r.email_dominio or "(sin dominio)",
+            "tipo":    r.rebote_tipo,
+            "n":       r.n,
+            "nivel":   "error" if r.rebote_tipo == "hard" else "warn",
+        }
+        for r in dom_inc_rows
+    ]
 
     return jsonify({
-        "ok": True,
-        "periodo_dias":        dias,
+        "ok":          True,
+        "periodo_dias": dias,
         "total_enviados":      total_enviados,
-        "total_rebotes_hard":  total_rebotes_hard,
-        "total_rebotes_soft":  total_rebotes_soft,
+        "total_rebotes_hard":  total_hard,
+        "total_rebotes_soft":  total_soft,
         "total_respuestas_pos": total_respuestas_pos,
         "tasa_rebote_pct":     tasa_rebote,
         "tasa_respuesta_pct":  tasa_respuesta,
-        "alerta_critica":      (
-            tasa_rebote is not None and tasa_rebote >= 10.0
-        ),
-        "alerta_alta":         (
-            tasa_rebote is not None and 5.0 <= tasa_rebote < 10.0
-        ),
+        "alerta_critica":      tasa_rebote >= 10.0,
+        "alerta_alta":         5.0 <= tasa_rebote < 10.0,
+        "estado_global":       estado_global,
+        "estado_label":        estado_label,
+        "estado_detalle":      estado_detalle,
+        "ultima_actualizacion": _relative_time(datetime.now(timezone.utc)),
+        # Estructura detallada para _renderEntregabilidad
+        "rebotes_permanentes": {
+            "categoria":   "Rebotes permanentes",
+            "tasa_pct":    _pct(total_hard, total_enviados),
+            "total":       total_hard,
+            "nivel":       _nivel(_pct(total_hard, total_enviados), 2.0, 5.0),
+            "descripcion": "Destinatarios que no existen o cuentas cerradas (550, 551, etc.).",
+        },
+        "rebotes_temporales": {
+            "categoria":   "Rebotes temporales",
+            "tasa_pct":    _pct(total_soft, total_enviados),
+            "total":       total_soft,
+            "nivel":       _nivel(_pct(total_soft, total_enviados), 5.0, 15.0),
+            "descripcion": "Buzones llenos o servidores temporalmente no disponibles.",
+        },
+        "bloqueos_politica": {
+            "categoria":   "Bloqueos por reputación",
+            "tasa_pct":    _pct(total_rep, total_enviados),
+            "total":       total_rep,
+            "nivel":       _nivel(_pct(total_rep, total_enviados), 1.0, 3.0),
+            "descripcion": "Rechazos por política del servidor destino o listas negras.",
+        },
+        "sin_clasificar": {
+            "categoria":   "Sin clasificar",
+            "tasa_pct":    0.0,
+            "total":       0,
+            "nivel":       "saludable",
+            "descripcion": "Rebotes recibidos pero aún no clasificados por el worker.",
+        },
+        "supresiones": {"total": 0},
+        "bandejas":           bandejas_entrega,
+        "dominios_incidencia": dominios_incidencia,
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/concentracion
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/concentracion", methods=["GET"])
+@login_required
+def campana_concentracion():
+    """Diversificación de dominios por período (mes / semana)."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    now = datetime.now(timezone.utc)
+
+    def _calc_period(desde: datetime) -> dict:
+        total = db.session.query(func.count(CampanaComunicacion.id)).filter(
+            CampanaComunicacion.recibido_at >= desde
+        ).scalar() or 0
+
+        empresas = db.session.query(
+            func.count(func.distinct(CampanaComunicacion.worker_item_id))
+        ).filter(CampanaComunicacion.recibido_at >= desde).scalar() or 0
+
+        dominios = db.session.query(
+            func.count(func.distinct(CampanaComunicacion.email_dominio))
+        ).filter(CampanaComunicacion.recibido_at >= desde).scalar() or 0
+
+        top_rows = (
+            db.session.query(
+                CampanaComunicacion.email_dominio,
+                func.count(CampanaComunicacion.id).label("n"),
+            )
+            .filter(CampanaComunicacion.recibido_at >= desde)
+            .group_by(CampanaComunicacion.email_dominio)
+            .order_by(desc("n"))
+            .limit(10)
+            .all()
+        )
+        top3_sum = sum(r.n for r in top_rows[:3]) if top_rows else 0
+        conc_top3 = round(top3_sum * 100.0 / total, 1) if total else 0.0
+
+        _PERSONAL_DOMAINS = {"gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
+                              "icloud.com", "live.com", "yahoo.es", "hotmail.es",
+                              "me.com", "msn.com"}
+
+        def _dom_tipo(dom):
+            return "Personal" if (dom or "").lower() in _PERSONAL_DOMAINS else "Corporativo"
+
+        if conc_top3 >= 30:
+            estado = "riesgo_elevado"
+        elif conc_top3 >= 15:
+            estado = "observacion"
+        elif total == 0:
+            estado = "sin_datos"
+        else:
+            estado = "saludable"
+
+        if total == 0:
+            return {"concentracion_top3_pct": 0.0, "empresas_contactadas": 0,
+                    "dominios_unicos": 0, "estado": "sin_datos",
+                    "top_dominios": [], "nota": "Sin envíos en el período."}
+
+        return {
+            "concentracion_top3_pct": conc_top3,
+            "empresas_contactadas":   empresas,
+            "dominios_unicos":        dominios,
+            "estado":                 estado,
+            "top_dominios": [
+                {
+                    "dominio": r.email_dominio or "(sin dominio)",
+                    "tipo":    _dom_tipo(r.email_dominio),
+                    "n":       r.n,
+                    "pct":     round(r.n * 100.0 / total, 1),
+                }
+                for r in top_rows
+            ],
+        }
+
+    mes_start  = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    week_start = now - timedelta(days=7)
+
+    return jsonify({
+        "ok":               True,
+        "mes":              _calc_period(mes_start),
+        "semana":           _calc_period(week_start),
+        "umbral_alerta_pct": 15,
+        "umbral_riesgo_pct": 30,
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/config
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/config", methods=["GET"])
+@login_required
+def campana_config():
+    """Configuración estática de bloques de envío y parámetros de campaña."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    today = date.today()
+    working_days = _get_working_days(today.year, today.month)
+    jornadas_mes = len(working_days)
+    emails_por_jornada = _EMAILS_POR_JORNADA
+    total_bloques = len(_BLOQUES_HORARIOS)
+    emails_por_bloque = emails_por_jornada // total_bloques
+
+    # Estado de cada bloque según hora Lima
+    now = datetime.now(timezone.utc)
+    lima_min = (now.hour * 60 + now.minute - 300) % 1440
+
+    def _bloque_min(t: str) -> int:
+        h, m = map(int, t.split(":"))
+        return h * 60 + m
+
+    bloques = []
+    for i, t in enumerate(_BLOQUES_HORARIOS):
+        bm = _bloque_min(t)
+        if i + 1 < len(_BLOQUES_HORARIOS):
+            fin_min = _bloque_min(_BLOQUES_HORARIOS[i + 1])
+        else:
+            fin_min = bm + 60
+        fin_str = f"{fin_min // 60:02d}:{fin_min % 60:02d}"
+        if bm < lima_min:
+            estado = "saludable"
+        elif bm <= lima_min + 15:
+            estado = "observacion"
+        else:
+            estado = "saludable"
+        bloques.append({
+            "inicio":          t,
+            "fin":             fin_str,
+            "bandejas":        list(_BANDEJAS_EMAIL.keys()),
+            "emails_por_bloque": emails_por_bloque,
+            "estado":          estado,
+        })
+
+    return jsonify({
+        "ok":                True,
+        "bloques":           bloques,
+        "tc_fuente":         "QoriCash",
+        "tc_vigencia_min":   120,
+        "total_bloques":     total_bloques,
+        "emails_por_jornada": emails_por_jornada,
+        "jornadas_mes":      jornadas_mes,
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/salud
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/salud", methods=["GET"])
+@login_required
+def campana_salud():
+    """Estado de salud de los servicios del sistema de campañas."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    now = datetime.now(timezone.utc)
+    meta = get_sync_meta(None)
+
+    # Servicio 1: Base de datos
+    try:
+        total_comm = db.session.query(func.count(CampanaComunicacion.id)).scalar() or 0
+        db_estado = "activo"
+        db_metrica = f"{total_comm:,} comunicaciones"
+    except Exception as ex:
+        db.session.rollback()
+        db_estado = "error"
+        db_metrica = str(ex)[:80]
+
+    # Servicio 2: Worker sync
+    sync_estado = "activo"
+    sync_metrica = "Sin datos aún"
+    sync_ultima = None
+    if meta.ultimo_evento_at:
+        age = meta.antiguedad_minutos()
+        sync_ultima = meta.ultimo_evento_at
+        if age is not None and age > 60:
+            sync_estado = "alerta"
+            sync_metrica = f"Último evento hace {age} min"
+        else:
+            sync_metrica = (
+                f"{meta.eventos_procesados} eventos procesados"
+                if meta.eventos_procesados else "Conectado"
+            )
+    else:
+        sync_estado = "alerta"
+
+    # Servicio 3: Tipo de cambio
+    tc = _get_tc()
+    if tc["vigente"]:
+        tc_estado  = "activo"
+        tc_metrica = f"S/ {tc['compra']:.4f} / {tc['venta']:.4f}"
+    elif tc["compra"]:
+        tc_estado  = "alerta"
+        tc_metrica = f"S/ {tc['compra']:.4f} / {tc['venta']:.4f} — desactualizado"
+    else:
+        tc_estado  = "alerta"
+        tc_metrica = "Sin cotización"
+
+    servicios = [
+        {
+            "nombre":  "Base de datos",
+            "estado":  db_estado,
+            "icono":   "bi-database",
+            "metrica": db_metrica,
+            "ultima":  _relative_time(now),
+            "alerta":  None,
+        },
+        {
+            "nombre":  "Worker sync",
+            "estado":  sync_estado,
+            "icono":   "bi-cpu",
+            "metrica": sync_metrica,
+            "ultima":  _relative_time(sync_ultima) or "—",
+            "alerta":  "Sin señal del worker" if sync_estado == "alerta" else None,
+        },
+        {
+            "nombre":  "Tipo de cambio",
+            "estado":  tc_estado,
+            "icono":   "bi-currency-exchange",
+            "metrica": tc_metrica,
+            "ultima":  tc.get("ultima") or "—",
+            "alerta":  "TC desactualizado" if not tc["vigente"] and tc["compra"] else None,
+        },
+    ]
+
+    # Log de eventos recientes (últimas órdenes de control)
+    try:
+        ordenes_recientes = (
+            CampanaControl.query
+            .order_by(desc(CampanaControl.solicitado_at))
+            .limit(10)
+            .all()
+        )
+    except Exception:
+        db.session.rollback()
+        ordenes_recientes = []
+    log_entries = []
+    for o in ordenes_recientes:
+        log_entries.append({
+            "hora":    o.solicitado_at.strftime("%H:%M") if o.solicitado_at else "—",
+            "nivel":   "ok" if o.estado == "confirmada" else "warn",
+            "evento":  f"Orden {o.tipo}",
+            "detalle": f"Estado: {o.estado}",
+        })
+    if meta.ultimo_evento_at:
+        log_entries.insert(0, {
+            "hora":    meta.ultimo_evento_at.strftime("%H:%M"),
+            "nivel":   "ok",
+            "evento":  "Último evento sync",
+            "detalle": f"{meta.eventos_procesados} procesados, {meta.eventos_duplicados} dup.",
+        })
+
+    return jsonify({
+        "ok":       True,
+        "servicios": servicios,
+        "log":      log_entries[:20],
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/alertas
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/alertas", methods=["GET"])
+@login_required
+def campana_alertas():
+    """Alertas activas derivadas del estado actual del sistema."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    alertas = []
+    now = datetime.now(timezone.utc)
+    mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+
+    # Alerta: tasa de rebote elevada
+    total_env = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= mes_start
+    ).scalar() or 0
+    total_hard = db.session.query(func.count(CampanaRebote.id)).filter(
+        CampanaRebote.rebote_tipo == "hard",
+        CampanaRebote.recibido_at >= mes_start,
+    ).scalar() or 0
+    if total_env and total_hard / total_env >= 0.05:
+        alertas.append({
+            "titulo":  "Tasa de rebote elevada",
+            "motivo":  f"Rebotes hard: {total_hard}/{total_env} ({total_hard*100//total_env}%)",
+            "detalle": "Supera el umbral del 5%.",
+            "impacto": "Riesgo de penalización de dominio Gmail.",
+            "accion":  "Limpiar lista de destinatarios y verificar dominios con alta incidencia.",
+            "icono":   "bi-exclamation-triangle-fill",
+            "nivel":   "error" if total_hard / total_env >= 0.10 else "warn",
+            "hora":    now.strftime("%H:%M"),
+        })
+
+    # Alerta: worker sin señal (> 2h)
+    meta = get_sync_meta(None)
+    if meta.ultimo_evento_at:
+        age = meta.antiguedad_minutos()
+        if age is not None and age > 120:
+            alertas.append({
+                "titulo":  "Worker sin señal",
+                "motivo":  f"Último evento hace {age} minutos",
+                "detalle": "No se reciben eventos del worker.",
+                "impacto": "Dashboard desactualizado.",
+                "accion":  "Verificar estado del worker en Render.",
+                "icono":   "bi-cpu",
+                "nivel":   "warn",
+                "hora":    now.strftime("%H:%M"),
+            })
+
+    # Alerta: TC desactualizado
+    tc = _get_tc()
+    if not tc["vigente"] and tc["compra"]:
+        alertas.append({
+            "titulo":  "Tipo de cambio desactualizado",
+            "motivo":  f"Última actualización: {tc['ultima']}",
+            "detalle": "El TC mostrado en campañas puede no reflejar precio actual.",
+            "impacto": "Comunicaciones pueden enviarse con precio incorrecto.",
+            "accion":  "Actualizar TC en el panel principal de QoriCash.",
+            "icono":   "bi-currency-exchange",
+            "nivel":   "warn",
+            "hora":    now.strftime("%H:%M"),
+        })
+
+    # Alerta: pausa activa
+    if meta.worker_pause_mode:
+        alertas.append({
+            "titulo":  "Campaña en pausa",
+            "motivo":  "worker_pause_mode=True en sync meta",
+            "detalle": "El worker confirmó que está pausado.",
+            "impacto": "No se envían comunicaciones hasta reanudar.",
+            "accion":  "Reanudar desde el botón de control.",
+            "icono":   "bi-pause-circle-fill",
+            "nivel":   "warn",
+            "hora":    now.strftime("%H:%M"),
+        })
+
+    return jsonify({"ok": True, "alertas": alertas}), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/prospectos  — lista paginada
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/prospectos", methods=["GET"])
+@login_required
+def prospectos_lista():
+    """Lista paginada de prospectos contactados (agrupada por worker_item_id)."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    page     = max(1, int(request.args.get("page", 1)))
+    per_page = min(int(request.args.get("per_page", 20)), 100)
+    lote_f   = request.args.get("lote", "")
+    q_f      = request.args.get("q", "")
+
+    # Subquery: último registro por item_id (para email_dominio, bandeja, sector, lote_id)
+    sq = (
+        db.session.query(
+            CampanaComunicacion.worker_item_id,
+            func.count(CampanaComunicacion.id).label("n_envios"),
+            func.max(CampanaComunicacion.fecha_jornada).label("ultimo_contacto"),
+            func.max(CampanaComunicacion.email_dominio).label("email_dominio"),
+            func.max(CampanaComunicacion.bandeja).label("bandeja"),
+            func.max(CampanaComunicacion.sector).label("sector"),
+            func.max(CampanaComunicacion.lote_id).label("lote_id"),
+        )
+        .group_by(CampanaComunicacion.worker_item_id)
+    )
+    if lote_f:
+        sq = sq.filter(CampanaComunicacion.lote_id.ilike(f"%{lote_f}%"))
+    if q_f:
+        sq = sq.filter(CampanaComunicacion.email_dominio.ilike(f"%{q_f}%"))
+
+    all_rows = sq.order_by(desc("ultimo_contacto")).all()
+    total = len(all_rows)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, total_pages)
+    offset = (page - 1) * per_page
+    rows = all_rows[offset: offset + per_page]
+
+    # Ids de items con rebotes hard
+    item_ids = [r.worker_item_id for r in rows]
+    rebotes_hard = set()
+    if item_ids:
+        rh_rows = (
+            db.session.query(CampanaRebote.worker_item_id)
+            .filter(
+                CampanaRebote.worker_item_id.in_(item_ids),
+                CampanaRebote.rebote_tipo == "hard",
+            )
+            .distinct()
+            .all()
+        )
+        rebotes_hard = {r.worker_item_id for r in rh_rows}
+
+    items = []
+    for r in rows:
+        letra = (r.lote_id or "")[-1:].upper() if r.lote_id else "—"
+        estado = "riesgo_elevado" if r.worker_item_id in rebotes_hard else "saludable"
+        items.append({
+            "id":             r.worker_item_id,
+            "empresa":        r.email_dominio or f"Item {r.worker_item_id}",
+            "contacto":       "—",
+            "rubro":          r.sector or "—",
+            "bandeja":        r.bandeja or "—",
+            "lote":           letra,
+            "n_envios":       r.n_envios,
+            "ultimo_contacto": r.ultimo_contacto or "—",
+            "estado":         estado,
+        })
+
+    return jsonify({
+        "ok":          True,
+        "items":       items,
+        "total":       total,
+        "page":        page,
+        "total_pages": total_pages,
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/campanas/prospectos/<int:item_id>  — detalle
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/prospectos/<int:item_id>", methods=["GET"])
+@login_required
+def prospecto_detalle(item_id: int):
+    """Detalle de un prospecto con historial de comunicaciones y rebotes."""
+    err = _require_roles(_ROLES_LECTURA)
+    if err:
+        return err
+
+    comms = (
+        CampanaComunicacion.query
+        .filter_by(worker_item_id=item_id)
+        .order_by(desc(CampanaComunicacion.fecha_jornada))
+        .all()
+    )
+    if not comms:
+        return jsonify({"ok": False, "error": f"Item {item_id} no encontrado"}), 404
+
+    latest = comms[0]
+    letra = (latest.lote_id or "")[-1:].upper() if latest.lote_id else "—"
+
+    rebotes = (
+        CampanaRebote.query
+        .filter_by(worker_item_id=item_id)
+        .order_by(desc(CampanaRebote.recibido_at))
+        .all()
+    )
+    respuestas = (
+        CampanaRespuesta.query
+        .filter_by(worker_item_id=item_id)
+        .order_by(desc(CampanaRespuesta.procesado_en_flask))
+        .all()
+    )
+
+    # Construir historial unificado
+    historial = []
+    for c in comms:
+        historial.append({
+            "fecha":   c.fecha_jornada or "—",
+            "evento":  "Comunicación enviada",
+            "detalle": f"Bandeja: {c.bandeja} · Lote: {c.lote_id}",
+        })
+    for rb in rebotes:
+        historial.append({
+            "fecha":   rb.recibido_at.strftime("%Y-%m-%d") if rb.recibido_at else "—",
+            "evento":  f"Rebote {rb.rebote_tipo}",
+            "detalle": (rb.rebote_motivo or "")[:100],
+        })
+    for rsp in respuestas:
+        historial.append({
+            "fecha":   rsp.procesado_en_flask.strftime("%Y-%m-%d") if rsp.procesado_en_flask else "—",
+            "evento":  f"Respuesta: {rsp.clasificacion}",
+            "detalle": rsp.correlacion_metodo or "",
+        })
+    historial.sort(key=lambda x: x["fecha"], reverse=True)
+
+    estado = "riesgo_elevado" if any(r.rebote_tipo == "hard" for r in rebotes) else "saludable"
+    respuesta_cls = respuestas[0].clasificacion if respuestas else None
+
+    return jsonify({
+        "ok":       True,
+        "id":       item_id,
+        "empresa":  latest.email_dominio or f"Item {item_id}",
+        "ruc":      None,
+        "contacto": "—",
+        "cargo":    "—",
+        "email":    latest.email_dominio or "—",
+        "rubro":    latest.sector or "—",
+        "lote":     letra,
+        "bandeja":  latest.bandeja or "—",
+        "n_envios": len(comms),
+        "estado":   estado,
+        "respuesta": respuesta_cls,
+        "historial": historial[:30],
     }), 200
 
 
@@ -403,7 +1552,7 @@ def sync_estado():
 
     meta = get_sync_meta(None)
     return jsonify({
-        "ok": True,
+        "ok":                 True,
         "eventos_recibidos":  meta.eventos_recibidos,
         "eventos_procesados": meta.eventos_procesados,
         "eventos_duplicados": meta.eventos_duplicados,
@@ -429,10 +1578,6 @@ def sync_estado():
 def registrar_control():
     """
     Registra una orden operativa (pausa, reanudación, ajuste_config).
-
-    IMPORTANTE: Las órdenes se persisten pero NO se transmiten al worker.
-    La integración real (escritura al worker) está desactivada en esta versión.
-
     Body: {"tipo": "pausa|reanudacion|ajuste_config", "notas": "...", "parametros": {...}}
     """
     err = _require_roles(_ROLES_CONTROL)
@@ -444,7 +1589,6 @@ def registrar_control():
     if tipo not in {"pausa", "reanudacion", "ajuste_config"}:
         return jsonify({"ok": False, "error": f"tipo inválido: {tipo!r}"}), 422
 
-    import json
     parametros = data.get("parametros")
     orden = CampanaControl(
         tipo=tipo,
@@ -457,27 +1601,72 @@ def registrar_control():
     db.session.commit()
 
     log.info(
-        "[campanas_control] Orden %s registrada por user_id=%s — SIN efecto en worker",
+        "[campanas_control] Orden %s registrada por user_id=%s",
         tipo, current_user.id,
     )
 
     return jsonify({
-        "ok": True,
+        "ok":    True,
         "id":    orden.id,
         "tipo":  orden.tipo,
         "estado": orden.estado,
-        "advertencia": (
-            "Escritura al worker desactivada. "
-            "La orden queda registrada pero no se ejecutará hasta la integración final."
+        "msg": (
+            "Orden registrada. El worker la aplicará en su próximo ciclo "
+            "y confirmará via /api/sync/campana/control/<id>/ejecutado."
         ),
     }), 200
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /api/campanas/pausa  y  POST /api/campanas/reanudar  — atajos
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_api_bp.route("/pausa", methods=["POST"])
+@login_required
+def campana_pausa():
+    """Atajo: registra orden de pausa. Usado por el botón Pausar del dashboard."""
+    err = _require_roles(_ROLES_CONTROL)
+    if err:
+        return err
+
+    orden = CampanaControl(
+        tipo="pausa",
+        estado="pendiente",
+        solicitado_por_id=current_user.id,
+        notas="Pausa solicitada desde dashboard",
+    )
+    db.session.add(orden)
+    db.session.commit()
+    log.info("[campanas_control] Pausa registrada por user_id=%s", current_user.id)
+    return jsonify({"ok": True, "id": orden.id, "tipo": "pausa", "estado": "pendiente"}), 200
+
+
+@campanas_api_bp.route("/reanudar", methods=["POST"])
+@login_required
+def campana_reanudar():
+    """Atajo: registra orden de reanudación. Usado por el botón Reanudar del dashboard."""
+    err = _require_roles(_ROLES_CONTROL)
+    if err:
+        return err
+
+    orden = CampanaControl(
+        tipo="reanudacion",
+        estado="pendiente",
+        solicitado_por_id=current_user.id,
+        notas="Reanudación solicitada desde dashboard",
+    )
+    db.session.add(orden)
+    db.session.commit()
+    log.info("[campanas_control] Reanudación registrada por user_id=%s", current_user.id)
+    return jsonify({"ok": True, "id": orden.id, "tipo": "reanudacion", "estado": "pendiente"}), 200
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Página HTML — /campanas/email
-# ─────────────:campanas_page_bp sirve la SPA del Centro de Campañas.
 # ─────────────────────────────────────────────────────────────────────────────
 
 from flask import render_template, redirect, url_for
+import os as _os
 
 campanas_page_bp = Blueprint(
     "campanas_page",
@@ -485,7 +1674,6 @@ campanas_page_bp = Blueprint(
     url_prefix="/campanas",
 )
 
-import os as _os
 
 @campanas_page_bp.route("/email")
 @login_required
