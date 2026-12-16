@@ -400,6 +400,19 @@ def campana_metricas():
     jornadas_totales = len(working_days)
     mes_label = f"{_MESES_ES[now.month]} {now.year}"
 
+    # RC-03: programados = total elegibles (o items) según el worker; no emails_enviados
+    anio_mes_actual = f"{now.year}-{now.month:02d}"
+    programados_total = db.session.query(
+        func.coalesce(func.sum(
+            func.coalesce(CampanaLote.worker_total_elegibles, CampanaLote.worker_total_items)
+        ), 0)
+    ).filter(CampanaLote.anio_mes == anio_mes_actual).scalar() or 0
+
+    # RC-03b: interesados = respuestas positivas acumuladas en contadores de lote
+    interesados_total = db.session.query(
+        func.coalesce(func.sum(CampanaLote.local_respuestas_pos), 0)
+    ).filter(CampanaLote.anio_mes == anio_mes_actual).scalar() or 0
+
     return jsonify({
         "ok":                     True,
         "mes_label":              mes_label,
@@ -410,13 +423,13 @@ def campana_metricas():
         "concentracion_top3_pct": conc_top3_pct,
         "frecuencia_promedio":    frecuencia,
         "emails_enviados":        emails_enviados,
-        "emails_programados":     emails_enviados,
+        "emails_programados":     programados_total,
         "emails_aceptados":       emails_aceptados,
         "emails_rebotados":       emails_rebotados,
         "emails_respondidos":     emails_respondidos,
         "respondidos_disponible": True,
-        # Interesados = empresas con al menos una respuesta positiva (de DB)
-        "interesados":            emails_respondidos,
+        # Interesados = respuestas positivas acumuladas en lotes del mes
+        "interesados":            interesados_total,
         "interesados_disponible": True,
         # Conversiones: requiere integración con CRM — no disponible en esta fase
         "conversiones":           0,
@@ -546,42 +559,6 @@ def listar_lotes():
         "lote_a": _lote_view(lote_a_obj, "A"),
         "lote_b": _lote_view(lote_b_obj, "B"),
         "jornadas_totales": jornadas_totales,
-    }), 200
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GET /api/campanas/lotes/<lote_id>
-# ─────────────────────────────────────────────────────────────────────────────
-
-@campanas_api_bp.route("/lotes/<lote_id>", methods=["GET"])
-@login_required
-def detalle_lote(lote_id: str):
-    """Detalle completo de un lote + métricas de sync."""
-    err = _require_roles(_ROLES_LECTURA)
-    if err:
-        return err
-
-    lote = CampanaLote.query.filter_by(lote_id=lote_id).first()
-    if lote is None:
-        return jsonify({"ok": False, "error": f"Lote {lote_id!r} no encontrado"}), 404
-
-    sync = get_sync_meta(lote_id)
-    return jsonify({
-        "ok":   True,
-        "lote": lote.to_dict(),
-        "sync": {
-            "eventos_recibidos":  sync.eventos_recibidos,
-            "eventos_procesados": sync.eventos_procesados,
-            "eventos_duplicados": sync.eventos_duplicados,
-            "ultimo_evento_at": (
-                sync.ultimo_evento_at.isoformat()
-                if sync.ultimo_evento_at else None
-            ),
-            "ultimo_estado_lote_at": (
-                sync.ultimo_estado_lote_at.isoformat()
-                if sync.ultimo_estado_lote_at else None
-            ),
-        },
     }), 200
 
 
