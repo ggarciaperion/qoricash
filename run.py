@@ -527,44 +527,7 @@ def backfill_bank_names():
         traceback.print_exc()
 
 
-def start_operation_expiry_scheduler():
-    """
-    Tarea periódica para expirar operaciones automáticamente
-    Se ejecuta cada 60 segundos en un greenlet separado
-    """
-    while True:
-        try:
-            with app.app_context():
-                from app.services.operation_expiry_service import OperationExpiryService
-                expired_count = OperationExpiryService.expire_old_operations()
-                if expired_count > 0:
-                    print(f"[SCHEDULER] ⏱️ {expired_count} operaciones expiradas automáticamente")
-        except Exception as e:
-            print(f"[SCHEDULER] Error en scheduler de expiración: {str(e)}")
-
-        # Esperar 60 segundos antes de la próxima verificación
-        eventlet.sleep(60)
-
-
-def start_all_schedulers():
-    """Inicia todos los schedulers en greenlets separados."""
-    print("[RUN.PY] Iniciando scheduler de expiración de operaciones...")
-    eventlet.spawn(start_operation_expiry_scheduler)
-
-
-
-# Iniciar schedulers cuando el worker esté listo.
-# eventlet.spawn_after asegura que el hub esté activo antes de lanzar los greenlets.
-# En gunicorn+eventlet: corre en cada worker (preload_app=False, módulo se importa por worker).
-# En flask run / python run.py: se llama explícitamente en __main__.
-# FLASK_CLI_ONLY=true → no iniciar schedulers (herramientas de diagnóstico/recuperación).
-if not os.environ.get('FLASK_CLI_ONLY'):
-    eventlet.spawn_after(2, start_all_schedulers)
-
-
 if __name__ == '__main__':
-    start_all_schedulers()
-
     # Solo para desarrollo local
     socketio.run(
         app,
