@@ -1503,10 +1503,7 @@ class MailAgent(BaseAgent):
             plain = _re.sub(r'&nbsp;', ' ', plain)
             plain = _re.sub(r'&[a-z]+;', '', plain)
             plain = _re.sub(r' {2,}', ' ', plain)
-            plain = _re.sub(r'
-{3,}', '
-
-', plain).strip()
+            plain = _re.sub(r'\n{3,}', '\n\n', plain).strip()
 
             msg = MIMEMultipart('alternative')
             msg['From']                  = f'Qoricash <{sender}>'
@@ -1574,10 +1571,7 @@ class MailAgent(BaseAgent):
             plain = _re.sub(r'&nbsp;', ' ', plain)
             plain = _re.sub(r'&[a-z]+;', '', plain)
             plain = _re.sub(r' {2,}', ' ', plain)
-            plain = _re.sub(r'
-{3,}', '
-
-', plain).strip()
+            plain = _re.sub(r'\n{3,}', '\n\n', plain).strip()
 
             msg = MIMEMultipart('alternative')
             msg['From']                  = f'Qoricash <{sender}>'
