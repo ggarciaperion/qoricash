@@ -154,6 +154,13 @@
             </a>
 
             {% endif %}
+            {% if current_user.role in ['Master', 'Presidente de Negocios', 'Operador'] %}
+            <a class="sidebar-link {% if request.endpoint and request.endpoint.startswith('campanas_page') %}active{% endif %}"
+               href="{{ url_for('campanas_page.centro_campanas') }}">
+                <i class="bi bi-envelope-at-fill"></i>
+                <span class="sidebar-link-text">Campañas Email</span>
+            </a>
+            {% endif %}
 
 
 

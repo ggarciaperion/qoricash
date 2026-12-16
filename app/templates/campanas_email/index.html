@@ -1,0 +1,371 @@
+{% extends "base.html" %}
+{% block title %}Centro de Campañas Email — QoriCash{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='campanas_email/campanas.css') }}?v=1">
+{% endblock %}
+
+{% block content %}
+{# ═══════════════════════════════════════════════════════════
+   CENTRO DE CAMPAÑAS EMAIL — QoriCash
+   Fase 14C · feature/campanas-frontend
+
+   data-mode: 'demo' | 'integration' | 'production'
+     → inyectado por Flask (ver routes_dashboard.py)
+   data-user: rol del usuario autenticado
+     → usado por JS para controles de escritura (Obj 5)
+   ═══════════════════════════════════════════════════════════ #}
+<div id="cc-app"
+     data-mode="{{ cc_mode | default('demo') }}"
+     data-user="{{ current_user.role | default('') }}">
+
+  {# ── Cabecera ─────────────────────────────────────────── #}
+  <div class="cc-header">
+    <div class="cc-header-left">
+      <div class="cc-header-icon"><i class="bi bi-envelope-at-fill"></i></div>
+      <div>
+        <div class="cc-header-title">
+          Centro de Campañas
+          {% if cc_mode == 'demo' %}
+          <span class="cc-demo-badge" style="vertical-align:middle;margin-left:6px">DEMO</span>
+          {% endif %}
+        </div>
+        <div class="cc-header-sub">
+          {{ cc_mes | default('Diciembre 2026') }} · Campaña de prospección email
+        </div>
+      </div>
+    </div>
+    <div class="cc-header-right">
+      <div id="cc-exec-alert-wrap"></div>
+      <div id="cc-status-chip" class="cc-status-chip">
+        <span class="cc-dot dot-green"></span>Activa
+      </div>
+      <button id="cc-btn-pause" class="btn-cc btn-cc-secondary">
+        <i class="bi bi-pause-fill"></i> Pausar
+      </button>
+    </div>
+  </div>
+
+  {# ── Navegación de pestañas ───────────────────────────── #}
+  <nav class="cc-nav" role="tablist" aria-label="Vistas del centro de campañas">
+    <button class="cc-nav-btn active" data-cc-nav="resumen" role="tab">
+      <i class="bi bi-speedometer2"></i> Resumen
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="lotes" role="tab">
+      <i class="bi bi-collection"></i> Lotes
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="calendario" role="tab">
+      <i class="bi bi-calendar3"></i> Calendario
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="bandejas" role="tab">
+      <i class="bi bi-envelope-at"></i> Bandejas
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="prospectos" role="tab">
+      <i class="bi bi-people"></i> Prospectos
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="config" role="tab">
+      <i class="bi bi-sliders"></i> Configuración
+    </button>
+    <button class="cc-nav-btn" data-cc-nav="salud" role="tab">
+      <i class="bi bi-activity"></i> Salud
+    </button>
+  </nav>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 1: RESUMEN
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-resumen" class="cc-view active">
+    <div class="cc-resumen-layout">
+      <div class="cc-resumen-main">
+        {# Jornada de hoy: JS llena #cc-today-body #}
+        <div class="cc-today-bar" id="cc-today-panel">
+          <div id="cc-today-body"></div>
+        </div>
+
+        {# Métricas mensuales #}
+        <div class="cc-panel">
+          <div class="cc-panel-header">
+            <span class="cc-panel-title" id="cc-metrics-titulo">Rendimiento Comercial</span>
+            <span id="cc-metrics-periodo" style="font-size:11px;color:var(--cc-text-4)">— jornadas</span>
+          </div>
+          <div id="cc-metrics-body"></div>
+        </div>
+
+        {# Estado de bandejas mini #}
+        <div class="cc-panel">
+          <div class="cc-panel-header">
+            <span class="cc-panel-title">Estado de Bandejas · Hoy</span>
+            <a href="#" onclick="CC.Router.go('bandejas');return false"
+               style="font-size:11px;color:var(--cc-q)">Ver detalle →</a>
+          </div>
+          <div id="cc-bandejas-mini-body" style="padding:0 4px"></div>
+        </div>
+      </div>
+
+      {# Columna derecha: TC #}
+      <div>
+        <div class="cc-tc-panel cc-panel" style="padding:14px 16px">
+          <div class="cc-tc-label">Tipo de Cambio</div>
+          {# cc-tc-data: visible cuando hay cotización; cc-tc-nodata: visible cuando no #}
+          <div id="cc-tc-data">
+            <div class="cc-tc-row">
+              <div class="cc-tc-col">
+                <div class="cc-tc-col-label">Compra</div>
+                <div class="cc-tc-val" id="cc-tc-compra">S/ —</div>
+              </div>
+              <div class="cc-tc-col">
+                <div class="cc-tc-col-label">Venta</div>
+                <div class="cc-tc-val" id="cc-tc-venta">S/ —</div>
+              </div>
+            </div>
+          </div>
+          <div id="cc-tc-nodata" style="display:none;padding:8px 0 4px;font-size:13px;color:var(--cc-text-3);text-align:center">
+            Tipo de cambio no disponible.
+          </div>
+          <div class="cc-tc-meta">
+            Fuente: QoriCash ·
+            <span id="cc-tc-fecha">—</span>
+            <br>
+            <span id="cc-tc-estado" class="cc-tc-vigente">Vigente</span> ·
+            <span id="cc-tc-ultima">—</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>{# /resumen #}
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 2: LOTES
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-lotes" class="cc-view">
+    <div id="cc-lotes-body">
+      {# Filled by JS #}
+    </div>
+  </div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 3: CALENDARIO
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-calendario" class="cc-view">
+    <div class="cc-panel">
+      <div class="cc-panel-header"><span class="cc-panel-title">Calendario de Jornadas</span></div>
+      <div class="cc-panel-body">
+        <div id="cc-cal-body"></div>
+      </div>
+    </div>
+  </div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 4: BANDEJAS
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-bandejas" class="cc-view">
+    <div id="cc-bandejas-body"></div>
+  </div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 5: PROSPECTOS
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-prospectos" class="cc-view">
+    <div class="cc-panel">
+      <div class="cc-filter-bar">
+        <span class="cc-filter-label">Filtrar</span>
+        <select class="cc-select" id="cc-f-estado">
+          <option value="">Todos los estados</option>
+          <option value="activo">Activo</option>
+          <option value="respondido">Respondió</option>
+          <option value="interesado">Interesado</option>
+          <option value="cliente">Cliente</option>
+          <option value="rebotado">Rebotado</option>
+          <option value="baja">Baja</option>
+        </select>
+        <select class="cc-select" id="cc-f-lote">
+          <option value="">Lotes A y B</option>
+          <option value="A">Lote A</option>
+          <option value="B">Lote B</option>
+        </select>
+        <input class="cc-input" id="cc-f-q" type="text" placeholder="Buscar empresa o contacto...">
+        <div style="flex:1"></div>
+        <span id="cc-prospectos-count" style="font-size:11px;color:var(--cc-text-4)"></span>
+      </div>
+
+      <div style="overflow-x:auto">
+        <table class="cc-table" style="min-width:700px">
+          <thead>
+            <tr>
+              <th>Empresa</th><th>Contacto</th><th>Rubro</th>
+              <th>Bandeja</th><th>Lote</th><th class="td-num">Envíos</th>
+              <th>Último contacto</th><th>Estado</th>
+            </tr>
+          </thead>
+          <tbody id="cc-prospectos-table-body">
+            <tr><td colspan="8" style="text-align:center;padding:20px;color:var(--cc-text-3)">Cargando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="cc-prospectos-pagination" class="cc-pagination-row"></div>
+    </div>
+  </div>{# /prospectos #}
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 6: CONFIGURACIÓN
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-config" class="cc-view">
+    <div id="cc-config-body"></div>
+  </div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 7: SALUD OPERATIVA
+     ══════════════════════════════════════════════════════ #}
+  <div id="ccv-salud" class="cc-view">
+    <div class="cc-salud-layout">
+
+      {# Columna principal #}
+      <div>
+        {# Tarjetas de servicios #}
+        <div class="cc-panel">
+          <div class="cc-panel-header"><span class="cc-panel-title">Estado de Servicios</span></div>
+          <div class="cc-panel-body">
+            <div id="cc-health-cards" class="cc-health-cards"></div>
+          </div>
+        </div>
+
+        {# Diversificación de campaña (Obj 2) #}
+        <div class="cc-panel">
+          <div class="cc-panel-header">
+            <span class="cc-panel-title">Diversificación de Campaña</span>
+            <div class="cc-period-toggle" id="cc-conc-toggle">
+              <button class="cc-period-btn active" data-cc-conc-period="mes">Mes</button>
+              <button class="cc-period-btn" data-cc-conc-period="hoy">Hoy</button>
+              <button class="cc-period-btn" data-cc-conc-period="historico">Histórico</button>
+            </div>
+          </div>
+          <div class="cc-panel-body" id="cc-conc-body"></div>
+        </div>
+
+        {# Entregabilidad #}
+        <div class="cc-panel">
+          <div class="cc-panel-header">
+            <span class="cc-panel-title">Entregabilidad</span>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span id="cc-entrega-estado-badge"></span>
+              <span id="cc-entrega-ultima" style="font-size:11px;color:var(--cc-text-4)"></span>
+            </div>
+          </div>
+          <div class="cc-panel-body" id="cc-entrega-body"></div>
+        </div>
+
+        {# Registro de actividad #}
+        <div class="cc-panel">
+          <div class="cc-panel-header"><span class="cc-panel-title">Registro de Actividad</span></div>
+          <div id="cc-log-body"></div>
+        </div>
+      </div>
+
+      {# Columna derecha: alertas activas #}
+      <div>
+        <div class="cc-panel" style="position:sticky;top:20px">
+          <div class="cc-panel-header"><span class="cc-panel-title">Alertas Activas</span></div>
+          <div id="cc-alertas-body"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>{# /salud #}
+
+</div>{# /cc-app #}
+
+{# ════════════════════════════════════════════════════════
+   MODALES Y PANELES FLOTANTES
+   ════════════════════════════════════════════════════════ #}
+
+{# Modal: detalle de día del calendario #}
+<div class="cc-modal-overlay" id="cc-modal-day">
+  <div class="cc-modal-box">
+    <div class="cc-modal-header">
+      <span class="cc-modal-title" id="cc-modal-day-title">—</span>
+      <button class="cc-modal-close" id="cc-modal-day-close"><i class="bi bi-x"></i></button>
+    </div>
+    <div class="cc-modal-body" id="cc-modal-day-body"></div>
+  </div>
+</div>
+
+{# Modal: confirmación de acción (pausa / reanudación) #}
+<div class="cc-modal-overlay" id="cc-modal-confirm">
+  <div class="cc-modal-box cc-confirm-box">
+    <div class="cc-modal-body" style="text-align:center;padding:24px 20px 8px">
+      <div class="cc-confirm-icon"><i class="bi bi-exclamation-triangle"></i></div>
+      <div class="cc-confirm-title" id="cc-confirm-title"></div>
+      <div class="cc-confirm-body" id="cc-confirm-body" style="margin-top:8px"></div>
+    </div>
+    <div class="cc-modal-footer">
+      <button class="btn-cc btn-cc-secondary" id="cc-confirm-cancel">Cancelar</button>
+      <button class="btn-cc btn-cc-primary" id="cc-confirm-ok">Confirmar</button>
+    </div>
+  </div>
+</div>
+
+{# Panel lateral: detalle de prospecto #}
+<div class="cc-side-panel" id="cc-side-panel">
+  <div class="cc-side-panel-header">
+    <span class="cc-modal-title">Detalle de prospecto</span>
+    <button class="cc-modal-close" id="cc-side-panel-close"><i class="bi bi-x"></i></button>
+  </div>
+  <div class="cc-side-panel-body" id="cc-side-panel-body"></div>
+</div>
+
+{# Toast container #}
+<div id="cc-toast"></div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='campanas_email/campanas-api.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='campanas_email/campanas.js') }}?v=1"></script>
+
+{# Polling del TC en tiempo real (cada 60 s en integration/production) #}
+<script>
+(function() {
+  'use strict';
+  var mode = document.getElementById('cc-app').dataset.mode;
+  if (mode === 'demo') return; /* TC viene de /api/campanas/status en DEMO */
+
+  function updateTC(data) {
+    var el = function(id) { return document.getElementById(id); };
+    if (!data || !data.tipo_cambio) return;
+    var tc = data.tipo_cambio;
+    var compraNum = parseFloat(tc.compra);
+    var ventaNum  = parseFloat(tc.venta);
+    var nodata = el('cc-tc-nodata'), tcdata = el('cc-tc-data');
+    if (isNaN(compraNum) || isNaN(ventaNum)) {
+      if (nodata) nodata.style.display = 'block';
+      if (tcdata) tcdata.style.display = 'none';
+      var estEl = el('cc-tc-estado');
+      if (estEl) { estEl.textContent = 'Sin datos'; estEl.className = 'cc-tc-stale'; }
+      return;
+    }
+    if (nodata) nodata.style.display = 'none';
+    if (tcdata) tcdata.style.display = '';
+    var c = compraNum.toFixed(4);
+    var v = ventaNum.toFixed(4);
+    if (el('cc-tc-compra')) el('cc-tc-compra').textContent = 'S/ ' + c;
+    if (el('cc-tc-venta'))  el('cc-tc-venta').textContent  = 'S/ ' + v;
+    if (el('cc-tc-fecha'))  el('cc-tc-fecha').textContent  = tc.fecha || '—';
+    if (el('cc-tc-ultima')) el('cc-tc-ultima').textContent = tc.ultima || '—';
+    var estadoEl = el('cc-tc-estado');
+    if (estadoEl) {
+      estadoEl.textContent = tc.vigente ? 'Vigente' : 'Desactualizado';
+      estadoEl.className   = tc.vigente ? 'cc-tc-vigente' : 'cc-tc-stale';
+    }
+  }
+
+  /* Poll cada 60 s */
+  var cleanup = CCAPI.poll('status', function(result) {
+    if (result.state === 'ok') updateTC(result.data);
+  }, 60000);
+
+  /* Cleanup al salir de página */
+  window.addEventListener('beforeunload', cleanup);
+})();
+</script>
+{% endblock %}
