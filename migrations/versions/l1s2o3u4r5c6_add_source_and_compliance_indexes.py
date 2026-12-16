@@ -19,25 +19,22 @@ branch_labels = None
 depends_on = None
 
 
+def _idx(conn, sql):
+    conn.execute(text('SAVEPOINT _idx_sp'))
+    try:
+        conn.execute(text(sql))
+        conn.execute(text('RELEASE SAVEPOINT _idx_sp'))
+    except Exception:
+        conn.execute(text('ROLLBACK TO SAVEPOINT _idx_sp'))
+
+
 def upgrade():
     conn = op.get_bind()
 
-    conn.execute(text(
-        'CREATE INDEX IF NOT EXISTS idx_je_source '
-        'ON journal_entries(source_type, source_id)'
-    ))
-    conn.execute(text(
-        'CREATE INDEX IF NOT EXISTS idx_rlc_client_id '
-        'ON restrictive_list_checks(client_id)'
-    ))
-    conn.execute(text(
-        'CREATE INDEX IF NOT EXISTS idx_tm_operation_id '
-        'ON transaction_monitoring(operation_id)'
-    ))
-    conn.execute(text(
-        'CREATE INDEX IF NOT EXISTS idx_tm_client_id '
-        'ON transaction_monitoring(client_id)'
-    ))
+    _idx(conn, 'CREATE INDEX IF NOT EXISTS idx_je_source ON journal_entries(source_type, source_id)')
+    _idx(conn, 'CREATE INDEX IF NOT EXISTS idx_rlc_client_id ON restrictive_list_checks(client_id)')
+    _idx(conn, 'CREATE INDEX IF NOT EXISTS idx_tm_operation_id ON transaction_monitoring(operation_id)')
+    _idx(conn, 'CREATE INDEX IF NOT EXISTS idx_tm_client_id ON transaction_monitoring(client_id)')
 
 
 def downgrade():

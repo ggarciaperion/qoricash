@@ -57,6 +57,7 @@ def app():
         "SECRET_KEY":        "test-campanas-secret",
         "SYNC_SECRET":       "test-sync-secret-abc123",
         "LOGIN_DISABLED":    False,
+        "CC_WRITE_ENABLED":  True,   # habilitar escritura en tests
     })
 
     with _app.app_context():
@@ -91,16 +92,21 @@ def master_user(app):
     """Crea un usuario Master para tests de dashboard."""
     from app.extensions import db
     from app.models.user import User
+    from werkzeug.security import generate_password_hash
 
     with app.app_context():
         u = User.query.filter_by(email="master@test.com").first()
         if u is None:
             u = User(
+                username="test_master",
                 email="master@test.com",
-                nombre="Test Master",
+                dni="00000000",
                 role="Master",
             )
-            u.set_password("test-pass-123")
+            # Use pbkdf2 — macOS Python 3.9 (LibreSSL) lacks hashlib.scrypt
+            u.password_hash = generate_password_hash(
+                "test-pass-123", method="pbkdf2:sha256"
+            )
             db.session.add(u)
             db.session.commit()
         return u.id

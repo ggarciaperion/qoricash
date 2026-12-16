@@ -355,6 +355,10 @@ const CCViews = {
     if (result.state === 'noperm') return CCState.noperm(el);
 
     const m = result.data;
+    if (m.mes_label) CCUtils.set('cc-metrics-titulo', 'Rendimiento Comercial · ' + m.mes_label);
+    if (m.jornadas_completadas !== undefined) {
+      CCUtils.set('cc-metrics-periodo', m.jornadas_completadas + ' de ' + (m.jornadas_totales || '—') + ' jornadas');
+    }
     const top3_pct = m.concentracion_top3_pct || 0;
     const top3_color = top3_pct >= 30 ? 'var(--cc-red)' : top3_pct >= 15 ? 'var(--cc-amber)' : 'var(--cc-green)';
     const acept_pct = CCUtils.pctInt(m.emails_aceptados||0, m.emails_enviados||1);

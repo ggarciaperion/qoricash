@@ -49,8 +49,11 @@ def upgrade():
 
     # ── fixed_assets ──────────────────────────────────────────────────────────
     if not _table_exists(conn, 'fixed_assets'):
-        op.create_table(
-            'fixed_assets',
+        # On fresh installs expense_records/users may not exist yet (parallel branch);
+        # omit FK constraints in that case — they won't be enforced anyway without the tables.
+        expense_exists = _table_exists(conn, 'expense_records')
+        users_exists   = _table_exists(conn, 'users')
+        cols = [
             sa.Column('id',                     sa.Integer(),      primary_key=True),
             sa.Column('asset_code',              sa.String(20),     nullable=False),
             sa.Column('name',                    sa.String(200),    nullable=False),
@@ -74,10 +77,13 @@ def upgrade():
             sa.Column('expense_record_id',       sa.Integer(),      nullable=True),
             sa.Column('created_by',              sa.Integer(),      nullable=True),
             sa.Column('created_at',              sa.DateTime(),     nullable=True),
-            sa.ForeignKeyConstraint(['expense_record_id'], ['expense_records.id'], ),
-            sa.ForeignKeyConstraint(['created_by'], ['users.id'], ),
             sa.UniqueConstraint('asset_code'),
-        )
+        ]
+        if expense_exists:
+            cols.append(sa.ForeignKeyConstraint(['expense_record_id'], ['expense_records.id']))
+        if users_exists:
+            cols.append(sa.ForeignKeyConstraint(['created_by'], ['users.id']))
+        op.create_table('fixed_assets', *cols)
         op.create_index('ix_fixed_assets_asset_code', 'fixed_assets', ['asset_code'])
 
 

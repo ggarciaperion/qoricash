@@ -17,12 +17,21 @@ branch_labels = None
 depends_on = None
 
 
+def _idx(conn, sql):
+    conn.execute(text('SAVEPOINT _idx_sp'))
+    try:
+        conn.execute(text(sql))
+        conn.execute(text('RELEASE SAVEPOINT _idx_sp'))
+    except Exception:
+        conn.execute(text('ROLLBACK TO SAVEPOINT _idx_sp'))
+
+
 def upgrade():
     conn = op.get_bind()
-    conn.execute(text(
+    _idx(conn,
         'CREATE INDEX IF NOT EXISTS idx_jel_journal_entry_id '
         'ON journal_entry_lines(journal_entry_id)'
-    ))
+    )
 
 
 def downgrade():

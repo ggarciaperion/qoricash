@@ -21,6 +21,8 @@ depends_on = None
 def upgrade():
     bind = op.get_bind()
     inspector = inspect(bind)
+    if 'accounting_matches' not in inspector.get_table_names():
+        return  # Table not present on fresh installs; created later via db.create_all
     columns = [c['name'] for c in inspector.get_columns('accounting_matches')]
 
     with op.batch_alter_table('accounting_matches') as batch_op:

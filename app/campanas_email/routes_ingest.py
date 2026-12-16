@@ -19,10 +19,11 @@ import hmac
 import logging
 import os
 
+from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify, current_app
 
 from app.extensions import csrf
-from app.campanas_email.models import CampanaLote
+from app.campanas_email.models import CampanaLote, CampanaControl
 from app.campanas_email.schemas import validate_batch, validate_rebote, validate_respuesta
 from app.campanas_email.services import ingest_evento, process_batch, get_sync_meta
 
@@ -195,17 +196,26 @@ def campanas_lote_estado(lote_id: str):
     """
     Retorna el estado actual del lote (para pull del worker o dashboard).
 
+    Acepta Bearer <SYNC_SECRET> (worker) o sesión Flask-Login (dashboard).
     Response 200: {"ok": true, "lote": {...}}
     Response 404: lote no encontrado.
     """
-    if not _check_bearer():
-        return _auth_error()
+    from flask_login import current_user
+    is_worker = _check_bearer()
+    if not is_worker:
+        if not current_user.is_authenticated:
+            return _auth_error()
+        # Session users must have an authorized role
+        _ROLES_LECTURA = {"Master", "Presidente de Negocios", "Operador"}
+        if getattr(current_user, "role", None) not in _ROLES_LECTURA:
+            return jsonify({"ok": False, "error": "Rol no autorizado"}), 403
 
     lote = CampanaLote.query.filter_by(lote_id=lote_id).first()
     if lote is None:
         return jsonify({"ok": False, "error": f"lote {lote_id!r} no encontrado"}), 404
 
     sync_meta = get_sync_meta(lote_id)
+    global_meta = get_sync_meta(None)
     return jsonify({
         "ok": True,
         "lote": lote.to_dict(),
@@ -218,6 +228,7 @@ def campanas_lote_estado(lote_id: str):
                 sync_meta.ultimo_evento_at.isoformat()
                 if sync_meta.ultimo_evento_at else None
             ),
+            "pause_mode": global_meta.worker_pause_mode,
         },
     }), 200
 
@@ -245,4 +256,110 @@ def sync_campana_confirmados():
             meta.ultimo_evento_at.isoformat() if meta.ultimo_evento_at else None
         ),
         "antiguedad_minutos": meta.antiguedad_minutos(),
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GET /api/sync/campana/control/pendiente  — worker polls for pending orders
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_ingest_bp.route("/api/sync/campana/control/pendiente", methods=["GET"])
+@csrf.exempt
+def sync_campana_control_pendiente():
+    """
+    Retorna la orden de control más reciente con estado 'pendiente'.
+    El worker consulta este endpoint en cada ciclo para aplicar pausas/reanudaciones.
+
+    Response: {"ok": true, "orden": {id, tipo, estado, parametros} | null}
+    """
+    if not _check_bearer():
+        return _auth_error()
+
+    orden = (
+        CampanaControl.query
+        .filter_by(estado="pendiente")
+        .order_by(CampanaControl.id.desc())
+        .first()
+    )
+
+    if orden is None:
+        return jsonify({"ok": True, "orden": None}), 200
+
+    import json as _json
+    parametros = None
+    if orden.parametros_json:
+        try:
+            parametros = _json.loads(orden.parametros_json)
+        except Exception:
+            pass
+
+    return jsonify({
+        "ok": True,
+        "orden": {
+            "id":          orden.id,
+            "tipo":        orden.tipo,
+            "estado":      orden.estado,
+            "parametros":  parametros,
+            "notas":       orden.notas,
+            "solicitado_at": (
+                orden.solicitado_at.isoformat() if orden.solicitado_at else None
+            ),
+        },
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /api/sync/campana/control/<id>/ejecutado  — worker confirms order
+# ─────────────────────────────────────────────────────────────────────────────
+
+@campanas_ingest_bp.route("/api/sync/campana/control/<int:orden_id>/ejecutado",
+                           methods=["POST"])
+@csrf.exempt
+def sync_campana_control_ejecutado(orden_id: int):
+    """
+    El worker confirma que aplicó la orden de control.
+    Actualiza campana_control.estado='confirmada' y worker_pause_mode en sync_meta.
+
+    Body: {"worker_estado": "pausado|activo", "aplicado": true}
+    """
+    if not _check_bearer():
+        return _auth_error()
+
+    orden = CampanaControl.query.get(orden_id)
+    if orden is None:
+        return jsonify({"ok": False, "error": f"orden {orden_id} no encontrada"}), 404
+
+    data = request.get_json(silent=True) or {}
+    aplicado = bool(data.get("aplicado", True))
+    worker_estado = str(data.get("worker_estado", "")).strip()
+
+    now = datetime.now(timezone.utc)
+    orden.estado = "confirmada" if aplicado else "rechazada"
+    orden.worker_confirmado = aplicado
+    orden.worker_confirmado_at = now
+    if worker_estado:
+        orden.worker_estado_actual = worker_estado[:100]
+
+    # Reflect pause mode in sync_meta global
+    meta = get_sync_meta(None)
+    if orden.tipo == "pausa":
+        meta.worker_pause_mode = True
+    elif orden.tipo == "reanudacion":
+        meta.worker_pause_mode = False
+    meta.worker_heartbeat_at = now
+
+    from app.extensions import db
+    db.session.commit()
+
+    log.info(
+        "[campanas_control] Orden %d (%s) confirmada por worker — estado=%s pause_mode=%s",
+        orden_id, orden.tipo, orden.estado, meta.worker_pause_mode,
+    )
+
+    return jsonify({
+        "ok": True,
+        "id":           orden.id,
+        "tipo":         orden.tipo,
+        "estado":       orden.estado,
+        "pause_mode":   meta.worker_pause_mode,
     }), 200

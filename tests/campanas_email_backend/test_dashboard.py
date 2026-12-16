@@ -138,7 +138,9 @@ def test_D07_bandejas(client, app, master_user, auth_headers):
     if d["bandejas"]:
         bj = d["bandejas"][0]
         assert "nombre" in bj
-        assert "comunicaciones_hoy" in bj
+        assert "enviados_hoy" in bj
+        assert "cuota_pct" in bj
+        assert "email" in bj
 
 
 # ── D08: /rebotes/resumen ─────────────────────────────────────────────────────
@@ -220,8 +222,8 @@ def test_D13_control_pausa(client, app, master_user):
     assert d["ok"] is True
     assert d["tipo"] == "pausa"
     assert d["estado"] == "pendiente"
-    assert "advertencia" in d
-    assert "desactivada" in d["advertencia"].lower()
+    assert "msg" in d
+    assert "worker" in d["msg"].lower()
 
 
 # ── D14: POST /control tipo inválido ─────────────────────────────────────────

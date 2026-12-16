@@ -33,7 +33,7 @@ import logging
 from datetime import date, datetime, timezone, timedelta
 from typing import Optional
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, current_app
 from flask_login import login_required, current_user
 from sqlalchemy import func, desc
 
@@ -164,6 +164,22 @@ def _require_roles(roles: set):
         return jsonify({"ok": False, "error": "Autenticación requerida"}), 401
     if current_user.role not in roles:
         return jsonify({"ok": False, "error": "Sin permisos"}), 403
+    return None
+
+
+def _require_write_enabled():
+    """Bloquea operaciones de escritura cuando CC_WRITE_ENABLED no está activo.
+
+    Por defecto (primer despliegue, modo solo-lectura) todas las operaciones
+    POST que modifiquen estado retornan 503.  Activar con:
+      CC_WRITE_ENABLED=true  en las variables de entorno del servidor.
+    """
+    if not current_app.config.get("CC_WRITE_ENABLED", False):
+        return jsonify({
+            "ok": False,
+            "error": "Dashboard en modo solo-lectura. Escritura desactivada (CC_WRITE_ENABLED=false).",
+            "code": "READ_ONLY_MODE",
+        }), 503
     return None
 
 
@@ -1580,6 +1596,9 @@ def registrar_control():
     Registra una orden operativa (pausa, reanudación, ajuste_config).
     Body: {"tipo": "pausa|reanudacion|ajuste_config", "notas": "...", "parametros": {...}}
     """
+    err = _require_write_enabled()
+    if err:
+        return err
     err = _require_roles(_ROLES_CONTROL)
     if err:
         return err
@@ -1625,6 +1644,9 @@ def registrar_control():
 @login_required
 def campana_pausa():
     """Atajo: registra orden de pausa. Usado por el botón Pausar del dashboard."""
+    err = _require_write_enabled()
+    if err:
+        return err
     err = _require_roles(_ROLES_CONTROL)
     if err:
         return err
@@ -1645,6 +1667,9 @@ def campana_pausa():
 @login_required
 def campana_reanudar():
     """Atajo: registra orden de reanudación. Usado por el botón Reanudar del dashboard."""
+    err = _require_write_enabled()
+    if err:
+        return err
     err = _require_roles(_ROLES_CONTROL)
     if err:
         return err
