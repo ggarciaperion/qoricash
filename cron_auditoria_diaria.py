@@ -55,10 +55,10 @@ def _now_lima() -> datetime:
 
 def main():
     now = _now_lima()
-    logger.info(f'{'='*60}')
+    logger.info("=" * 60)
     logger.info(f'AGENTE CONTABLE IA — AUDITORÍA DIARIA')
     logger.info(f'Inicio: {now.strftime("%Y-%m-%d %H:%M:%S")} (Lima)')
-    logger.info(f'{'='*60}')
+    logger.info("=" * 60)
 
     year  = int(os.environ.get('AUDIT_YEAR',  now.year))
     month = int(os.environ.get('AUDIT_MONTH', now.month))
