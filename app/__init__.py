@@ -49,7 +49,15 @@ def create_app(config_name=None):
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     # Cargar configuración
-    if config_name:
+    if isinstance(config_name, dict):
+        # Modo test: config_name es un dict de overrides
+        app.config.from_object(get_config())
+        app.config.update(config_name)
+        # Strip PostgreSQL-specific pool options when using SQLite
+        db_url = str(app.config.get('SQLALCHEMY_DATABASE_URI', ''))
+        if db_url.startswith('sqlite'):
+            app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {}
+    elif config_name:
         from app.config import config
         app.config.from_object(config[config_name])
     else:
