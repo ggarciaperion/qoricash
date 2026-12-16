@@ -263,14 +263,15 @@ def campana_status():
         (t for t in _BLOQUES_HORARIOS if _bloque_min(t) >= lima_total_min), None
     )
 
-    # Programados jornada: derivar de bloques completados (dinámico, no hardcodeado)
-    # Si hay bloques completados: proyectar ritmo. Si no: usar config.
+    # Programados jornada: usar el plan configurado, no una proyección del ritmo.
+    # La proyección (total_hoy / bloques_completados * bloques_totales) altera el plan
+    # original cuando hay exclusiones previas al envío — eso es incorrecto.
+    # El plan autorizado es _EMAILS_POR_JORNADA (capacidad diaria configurada).
+    # En el futuro podrá obtenerse del lote activo si éste define una meta_diaria.
     bloques_totales = len(_BLOQUES_HORARIOS)
-    if bloques_completados > 0:
-        emails_por_bloque = total_hoy // bloques_completados
-        programados_jornada = bloques_totales * emails_por_bloque
-    else:
-        programados_jornada = _EMAILS_POR_JORNADA
+    programados_jornada = _EMAILS_POR_JORNADA
+    # Pendientes ejecutables = plan - enviados hasta ahora (no negativo).
+    # No confundir con rebotes post-envío: rebotados_hoy son posteriores a la aceptación.
     pendientes_jornada = max(0, programados_jornada - total_hoy)
 
     # Lote activo hoy
@@ -309,13 +310,14 @@ def campana_status():
             "bloques_completados": bloques_completados,
             "bloques_totales":     bloques_totales,
             "bloques_horarios":    _BLOQUES_HORARIOS,
-            "programados_jornada": programados_jornada,
-            "programados_hoy":     programados_jornada,  # alias para compatibilidad
-            "realizados_hoy":      total_hoy,
-            "aceptados_hoy":       aceptados_hoy,
-            "pendientes_hoy":      pendientes_jornada,
-            "rebotados_hoy":       rebotados_hoy,
-            "proximo_bloque":      proximo_bloque,
+            "programados_jornada":  programados_jornada,
+            "programados_hoy":      programados_jornada,  # alias compatibilidad
+            "realizados_hoy":       total_hoy,            # comunicaciones enviadas
+            "aceptados_hoy":        aceptados_hoy,        # con gmail_message_id
+            "pendientes_hoy":       pendientes_jornada,   # plan - realizados
+            "rebotados_hoy":        rebotados_hoy,        # post-envío (≠ exclusión previa)
+            "excluidos_disponible": False,                # no hay campo pre-send en DB
+            "proximo_bloque":       proximo_bloque,
         },
         "config": {
             "lote_activo": lote_activo,

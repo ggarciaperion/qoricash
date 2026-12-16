@@ -80,6 +80,26 @@ def test_N01_status(client, app, master_user):
     assert "vigente" in d["tipo_cambio"]
 
 
+def test_N01b_programados_invariant(client, app, master_user):
+    """programados_jornada es el plan configurado; pendientes = max(0, plan - realizados)."""
+    _login(client, app, master_user)
+    r = client.get("/api/campanas/status")
+    assert r.status_code == 200
+    hoy = r.get_json()["hoy"]
+    pj = hoy["programados_jornada"]
+    rh = hoy["realizados_hoy"]
+    ph = hoy["pendientes_hoy"]
+    # El plan debe ser positivo (constante configurada)
+    assert pj > 0, "programados_jornada debe ser > 0 (plan configurado, no proyección)"
+    # Invariante: pendientes = plan - realizados (no negativo)
+    assert ph == max(0, pj - rh), (
+        f"pendientes={ph} ≠ max(0, {pj}-{rh})={max(0,pj-rh)} — verificar fórmula"
+    )
+    # Con 0 realizados: programados debe ser el plan completo
+    if rh == 0:
+        assert pj >= 300, "sin datos: programados_jornada debe ser ≥ 300 (_EMAILS_POR_JORNADA)"
+
+
 # ── N02: /metricas ────────────────────────────────────────────────────────────
 
 def test_N02_metricas(client, app, master_user, auth_headers):
