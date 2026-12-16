@@ -88,6 +88,10 @@ class Config:
     NUBEFACT_RUC = os.environ.get('NUBEFACT_RUC', '20615113698')
     NUBEFACT_ENABLED = os.environ.get('NUBEFACT_ENABLED', 'False') == 'True'
 
+    # Campañas Email — modo solo lectura por defecto
+    # Activar escritura (pausa/reanudar/control) con CC_WRITE_ENABLED=true en Render.
+    CC_WRITE_ENABLED = os.environ.get('CC_WRITE_ENABLED', 'false').lower() == 'true'
+
     # Company Information (Emisor)
     COMPANY_RUC = os.environ.get('COMPANY_RUC', '20615113698')
     COMPANY_NAME = os.environ.get('COMPANY_NAME', 'QORICASH SAC')
