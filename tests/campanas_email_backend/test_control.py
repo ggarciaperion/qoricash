@@ -214,6 +214,36 @@ def test_C12_control_requiere_rol(client, app, master_user):
     assert r.get_json()["tipo"] == "reanudacion"
 
 
+# ── C14: CC_WRITE_ENABLED=false bloquea POST endpoints con 503 ───────────────
+
+def test_C14_write_disabled_blocks_posts():
+    """Con CC_WRITE_ENABLED=False, /pausa /reanudar /control retornan 503."""
+    from app import create_app as _create_app
+    from app.extensions import db as _db
+
+    _app = _create_app({
+        "TESTING": True,
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "WTF_CSRF_ENABLED": False,
+        "SECRET_KEY": "test-write-guard",
+        "LOGIN_DISABLED": True,   # saltear login para enfocarse en write guard
+        "CC_WRITE_ENABLED": False,
+    })
+    with _app.app_context():
+        _db.create_all()
+        c = _app.test_client()
+        for path in ("/api/campanas/pausa", "/api/campanas/reanudar"):
+            r = c.post(path, content_type="application/json")
+            assert r.status_code == 503, (
+                f"{path} devolvió {r.status_code}, esperado 503 (READ_ONLY_MODE)"
+            )
+            body = r.get_json()
+            assert body["code"] == "READ_ONLY_MODE"
+        # /control también bloqueado
+        r = c.post("/api/campanas/control", json={"tipo": "pausa"})
+        assert r.status_code == 503
+
+
 # ── C13: /lotes con ?limit ────────────────────────────────────────────────────
 
 def test_C13_lotes_limit(client, app, master_user):
