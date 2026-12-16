@@ -102,19 +102,25 @@
         </div>
       </div>
 
-      {# Columna derecha: TC + TC-vigencia #}
+      {# Columna derecha: TC #}
       <div>
         <div class="cc-tc-panel cc-panel" style="padding:14px 16px">
           <div class="cc-tc-label">Tipo de Cambio</div>
-          <div class="cc-tc-row">
-            <div class="cc-tc-col">
-              <div class="cc-tc-col-label">Compra</div>
-              <div class="cc-tc-val" id="cc-tc-compra">S/ —</div>
+          {# cc-tc-data: visible cuando hay cotización; cc-tc-nodata: visible cuando no #}
+          <div id="cc-tc-data">
+            <div class="cc-tc-row">
+              <div class="cc-tc-col">
+                <div class="cc-tc-col-label">Compra</div>
+                <div class="cc-tc-val" id="cc-tc-compra">S/ —</div>
+              </div>
+              <div class="cc-tc-col">
+                <div class="cc-tc-col-label">Venta</div>
+                <div class="cc-tc-val" id="cc-tc-venta">S/ —</div>
+              </div>
             </div>
-            <div class="cc-tc-col">
-              <div class="cc-tc-col-label">Venta</div>
-              <div class="cc-tc-val" id="cc-tc-venta">S/ —</div>
-            </div>
+          </div>
+          <div id="cc-tc-nodata" style="display:none;padding:8px 0 4px;font-size:13px;color:var(--cc-text-3);text-align:center">
+            Tipo de cambio no disponible.
           </div>
           <div class="cc-tc-meta">
             Fuente: QoriCash ·
@@ -122,14 +128,6 @@
             <br>
             <span id="cc-tc-estado" class="cc-tc-vigente">Vigente</span> ·
             <span id="cc-tc-ultima">—</span>
-          </div>
-        </div>
-
-        {# KPIs rápidos de hoy #}
-        <div class="cc-panel">
-          <div class="cc-panel-header"><span class="cc-panel-title">Hoy — rápido</span></div>
-          <div id="cc-kpi-hoy-body" style="display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--cc-border-2)">
-            {# Filled by JS polling #}
           </div>
         </div>
       </div>
@@ -257,9 +255,9 @@
           <div class="cc-panel-body" id="cc-entrega-body"></div>
         </div>
 
-        {# Log de eventos #}
+        {# Registro de actividad #}
         <div class="cc-panel">
-          <div class="cc-panel-header"><span class="cc-panel-title">Log de Eventos</span></div>
+          <div class="cc-panel-header"><span class="cc-panel-title">Registro de Actividad</span></div>
           <div id="cc-log-body"></div>
         </div>
       </div>
@@ -338,13 +336,16 @@
     var tc = data.tipo_cambio;
     var compraNum = parseFloat(tc.compra);
     var ventaNum  = parseFloat(tc.venta);
+    var nodata = el('cc-tc-nodata'), tcdata = el('cc-tc-data');
     if (isNaN(compraNum) || isNaN(ventaNum)) {
-      if (el('cc-tc-compra')) el('cc-tc-compra').textContent = 'No disponible';
-      if (el('cc-tc-venta'))  el('cc-tc-venta').textContent  = 'No disponible';
+      if (nodata) nodata.style.display = 'block';
+      if (tcdata) tcdata.style.display = 'none';
       var estEl = el('cc-tc-estado');
       if (estEl) { estEl.textContent = 'Sin datos'; estEl.className = 'cc-tc-stale'; }
       return;
     }
+    if (nodata) nodata.style.display = 'none';
+    if (tcdata) tcdata.style.display = '';
     var c = compraNum.toFixed(4);
     var v = ventaNum.toFixed(4);
     if (el('cc-tc-compra')) el('cc-tc-compra').textContent = 'S/ ' + c;

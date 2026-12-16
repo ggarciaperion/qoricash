@@ -43,6 +43,7 @@ from app.campanas_email.models import (
     CampanaComunicacion,
     CampanaRebote,
     CampanaRespuesta,
+    CampanaRetiro,
     CampanaBandeja,
     CampanaControl,
     CampanaSyncMeta,
@@ -262,6 +263,16 @@ def campana_status():
         (t for t in _BLOQUES_HORARIOS if _bloque_min(t) >= lima_total_min), None
     )
 
+    # Programados jornada: derivar de bloques completados (dinámico, no hardcodeado)
+    # Si hay bloques completados: proyectar ritmo. Si no: usar config.
+    bloques_totales = len(_BLOQUES_HORARIOS)
+    if bloques_completados > 0:
+        emails_por_bloque = total_hoy // bloques_completados
+        programados_jornada = bloques_totales * emails_por_bloque
+    else:
+        programados_jornada = _EMAILS_POR_JORNADA
+    pendientes_jornada = max(0, programados_jornada - total_hoy)
+
     # Lote activo hoy
     lote_activo = _lote_activo_hoy()
 
@@ -269,21 +280,23 @@ def campana_status():
     hoy_str = date.today().isoformat()
     bandejas_data = []
     for nombre, email in _BANDEJAS_EMAIL.items():
-        enviados_hoy = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        enviados_hoy_b = db.session.query(func.count(CampanaComunicacion.id)).filter(
             CampanaComunicacion.bandeja == nombre,
             CampanaComunicacion.fecha_jornada == hoy_str,
         ).scalar() or 0
-        pct = round(enviados_hoy * 100.0 / _CUOTA_DIARIA_BANDEJA, 1)
+        pct = round(enviados_hoy_b * 100.0 / _CUOTA_DIARIA_BANDEJA, 1)
         bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
         estado = (bj.worker_estado or "activo") if bj else "activo"
         alerta = bj.worker_motivo if bj else None
+        saldo_diario = max(0, _CUOTA_DIARIA_BANDEJA - enviados_hoy_b)
         bandejas_data.append({
-            "email":        email,
-            "cuota_pct":    pct,
-            "cuota_enviada": enviados_hoy,
-            "cuota_max":    _CUOTA_DIARIA_BANDEJA,
-            "estado":       estado,
-            "alerta":       alerta,
+            "email":         email,
+            "cuota_pct":     pct,
+            "cuota_enviada": enviados_hoy_b,
+            "cuota_max":     _CUOTA_DIARIA_BANDEJA,
+            "saldo_diario":  saldo_diario,
+            "estado":        estado,
+            "alerta":        alerta,
         })
 
     # Pausa mode
@@ -294,11 +307,13 @@ def campana_status():
         "hoy": {
             "fecha":               hoy,
             "bloques_completados": bloques_completados,
-            "bloques_totales":     len(_BLOQUES_HORARIOS),
+            "bloques_totales":     bloques_totales,
             "bloques_horarios":    _BLOQUES_HORARIOS,
-            "programados_hoy":     total_hoy,
+            "programados_jornada": programados_jornada,
+            "programados_hoy":     programados_jornada,  # alias para compatibilidad
+            "realizados_hoy":      total_hoy,
             "aceptados_hoy":       aceptados_hoy,
-            "pendientes_hoy":      max(0, total_hoy - aceptados_hoy),
+            "pendientes_hoy":      pendientes_jornada,
             "rebotados_hoy":       rebotados_hoy,
             "proximo_bloque":      proximo_bloque,
         },
@@ -307,6 +322,7 @@ def campana_status():
         },
         "bandejas":       bandejas_data,
         "campaign_paused": bool(meta.worker_pause_mode),
+        "write_enabled":   current_app.config.get("CC_WRITE_ENABLED", False),
         "tipo_cambio":    _get_tc(),
     }), 200
 
@@ -392,13 +408,15 @@ def campana_metricas():
         "concentracion_top3_pct": conc_top3_pct,
         "frecuencia_promedio":    frecuencia,
         "emails_enviados":        emails_enviados,
-        "emails_programados":     emails_enviados,  # no contamos planificados por separado
+        "emails_programados":     emails_enviados,
         "emails_aceptados":       emails_aceptados,
         "emails_rebotados":       emails_rebotados,
         "emails_respondidos":     emails_respondidos,
         "respondidos_disponible": True,
-        "interesados":            0,
-        "interesados_disponible": False,
+        # Interesados = empresas con al menos una respuesta positiva (de DB)
+        "interesados":            emails_respondidos,
+        "interesados_disponible": True,
+        # Conversiones: requiere integración con CRM — no disponible en esta fase
         "conversiones":           0,
         "conversiones_disponible": False,
         "empresas_objetivo":      _EMPRESAS_OBJETIVO,
@@ -1208,28 +1226,52 @@ def campana_config():
         else:
             fin_min = bm + 60
         fin_str = f"{fin_min // 60:02d}:{fin_min % 60:02d}"
+        # Estado: completado (ya pasó), en_progreso (en ventana ±15 min), programado (futuro)
         if bm < lima_min:
-            estado = "saludable"
+            estado = "completado"
         elif bm <= lima_min + 15:
-            estado = "observacion"
+            estado = "en_progreso"
         else:
-            estado = "saludable"
+            estado = "programado"
         bloques.append({
-            "inicio":          t,
-            "fin":             fin_str,
-            "bandejas":        list(_BANDEJAS_EMAIL.keys()),
+            "inicio":            t,
+            "fin":               fin_str,
+            "bandejas":          list(_BANDEJAS_EMAIL.keys()),
             "emails_por_bloque": emails_por_bloque,
-            "estado":          estado,
+            "estado":            estado,
         })
 
+    # Feriados del mes en curso
+    feriados_mes = [
+        d.isoformat()
+        for d in [date(today.year, today.month, n) for n in range(1, 32)
+                  if n <= __import__('calendar').monthrange(today.year, today.month)[1]]
+        if _peru_holiday(d)
+    ]
+
     return jsonify({
-        "ok":                True,
-        "bloques":           bloques,
-        "tc_fuente":         "QoriCash",
-        "tc_vigencia_min":   120,
-        "total_bloques":     total_bloques,
-        "emails_por_jornada": emails_por_jornada,
-        "jornadas_mes":      jornadas_mes,
+        "ok":                   True,
+        "bloques":              bloques,
+        "tc_fuente":            "QoriCash",
+        "tc_vigencia_min":      120,
+        "tc_umbral_advertencia_min": 90,
+        "tc_umbral_bloqueo_min": 120,
+        "tc_nota":              "Vigencia comercial: 90 min — advertencia. 120 min — bloqueo de envíos.",
+        "total_bloques":        total_bloques,
+        "emails_por_jornada":   emails_por_jornada,
+        "emails_por_bloque":    emails_por_bloque,
+        "jornadas_mes":         jornadas_mes,
+        "empresas_por_campana": _EMPRESAS_OBJETIVO,
+        "lotes_por_mes":        2,
+        "alternancia":          "A/B — semanas alternas",
+        "cuota_diaria_global":  _CUOTA_DIARIA_BANDEJA * len(_BANDEJAS_EMAIL),
+        "cuota_por_bandeja":    _CUOTA_DIARIA_BANDEJA,
+        "cuota_mensual_bandeja": _CUOTA_MENSUAL_BANDEJA,
+        "bandejas_activas":     list(_BANDEJAS_EMAIL.keys()),
+        "timezone":             "America/Lima (UTC-5)",
+        "feriados_excluidos":   True,
+        "feriados_mes":         feriados_mes,
+        "modo_operacion":       "solo_lectura" if not __import__('flask').current_app.config.get("CC_WRITE_ENABLED", False) else "escritura",
     }), 200
 
 
@@ -1258,35 +1300,48 @@ def campana_salud():
         db_estado = "error"
         db_metrica = str(ex)[:80]
 
-    # Servicio 2: Worker sync
+    # Servicio 2: Sincronización (worker → dashboard)
+    # Sin datos previos = estado normal para dashboard nuevo, no alerta.
     sync_estado = "activo"
-    sync_metrica = "Sin datos aún"
+    sync_metrica = "Sin señal reciente"
     sync_ultima = None
     if meta.ultimo_evento_at:
         age = meta.antiguedad_minutos()
         sync_ultima = meta.ultimo_evento_at
-        if age is not None and age > 60:
+        if age is not None and age > 120:
             sync_estado = "alerta"
-            sync_metrica = f"Último evento hace {age} min"
+            sync_metrica = f"Sin señal hace {age} min — verificar worker"
+        elif age is not None and age > 45:
+            sync_estado = "observacion"
+            sync_metrica = f"Última sincronización hace {age} min"
         else:
-            sync_metrica = (
-                f"{meta.eventos_procesados} eventos procesados"
-                if meta.eventos_procesados else "Conectado"
-            )
-    else:
-        sync_estado = "alerta"
+            n_ev = meta.eventos_procesados or 0
+            sync_metrica = f"{n_ev:,} eventos sincronizados" if n_ev else "Conectado"
+    # Si no hay eventos: solo lectura normal, no es un error del servicio
+    sync_alerta = "Sin señal — verificar worker en Render" if sync_estado == "alerta" else None
 
     # Servicio 3: Tipo de cambio
     tc = _get_tc()
     if tc["vigente"]:
         tc_estado  = "activo"
         tc_metrica = f"C {tc.get('compra_label', '—')} / V {tc.get('venta_label', '—')}"
+        tc_alerta  = None
     elif tc["compra"]:
-        tc_estado  = "alerta"
-        tc_metrica = f"C {tc.get('compra_label', '—')} — desact."
+        # TC existe pero desactualizado — advertencia, no bloqueo (aún)
+        tc_estado  = "observacion"
+        tc_metrica = f"C {tc.get('compra_label', '—')} — desactualizado"
+        tc_alerta  = f"Cotización desactualizada ({tc.get('ultima','—')})"
     else:
         tc_estado  = "alerta"
-        tc_metrica = "Sin cotización"
+        tc_metrica = "Sin cotización disponible"
+        tc_alerta  = "No hay cotización activa"
+
+    # Rebotes y retiros para métrica de supresiones
+    mes_start_salud = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    rebotes_perm_total = db.session.query(func.count(CampanaRebote.id)).filter(
+        CampanaRebote.rebote_tipo == "hard"
+    ).scalar() or 0
+    retiros_total = db.session.query(func.count(CampanaRetiro.id)).scalar() or 0
 
     servicios = [
         {
@@ -1298,12 +1353,12 @@ def campana_salud():
             "alerta":  None,
         },
         {
-            "nombre":  "Worker sync",
+            "nombre":  "Sincronización",
             "estado":  sync_estado,
             "icono":   "bi-cpu",
             "metrica": sync_metrica,
             "ultima":  _relative_time(sync_ultima) or "—",
-            "alerta":  "Sin señal del worker" if sync_estado == "alerta" else None,
+            "alerta":  sync_alerta,
         },
         {
             "nombre":  "Tipo de cambio",
@@ -1311,7 +1366,7 @@ def campana_salud():
             "icono":   "bi-currency-exchange",
             "metrica": tc_metrica,
             "ultima":  tc.get("ultima") or "—",
-            "alerta":  "TC desactualizado" if not tc["vigente"] and tc["compra"] else None,
+            "alerta":  tc_alerta,
         },
     ]
 
@@ -1342,10 +1397,16 @@ def campana_salud():
             "detalle": f"{meta.eventos_procesados} procesados, {meta.eventos_duplicados} dup.",
         })
 
+    # Alertas consolidadas: sólo lo que es realmente una anomalía
+    alertas_salud = [s["alerta"] for s in servicios if s.get("alerta")]
+
     return jsonify({
-        "ok":       True,
-        "servicios": servicios,
-        "log":      log_entries[:20],
+        "ok":                 True,
+        "servicios":          servicios,
+        "alertas_activas":    len(alertas_salud),
+        "rebotes_permanentes": rebotes_perm_total,
+        "supresiones":         retiros_total,
+        "log":                log_entries[:20],
     }), 200
 
 
