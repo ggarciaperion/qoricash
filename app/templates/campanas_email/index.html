@@ -354,8 +354,13 @@
     if (el('cc-tc-ultima')) el('cc-tc-ultima').textContent = tc.ultima || '—';
     var estadoEl = el('cc-tc-estado');
     if (estadoEl) {
-      estadoEl.textContent = tc.vigente ? 'Vigente' : 'Desactualizado';
-      estadoEl.className   = tc.vigente ? 'cc-tc-vigente' : 'cc-tc-stale';
+      // estado_tc: 'vigente'|'desactualizado'|'stale'|'no_disponible' (alineado con worker 45 min)
+      var estado  = tc.estado_tc || (tc.vigente ? 'vigente' : 'desactualizado');
+      var lbl     = {vigente:'Vigente', desactualizado:'Desactualizado', stale:'Muy desactualizado', no_disponible:'Sin datos'}[estado] || estado;
+      var cls     = estado === 'vigente' ? 'cc-tc-vigente' : 'cc-tc-stale';
+      var ageText = (typeof tc.age_minutes === 'number') ? ' (' + Math.round(tc.age_minutes) + ' min)' : '';
+      estadoEl.textContent = lbl + ageText;
+      estadoEl.className   = cls;
     }
   }
 

@@ -185,26 +185,43 @@ def _require_write_enabled():
     return None
 
 
+_TC_FRESHNESS_MIN = 45          # Alineado con worker: TC_FRESHNESS_HOURS=0.75
+_LIMA_OFFSET      = timedelta(hours=-5)
+
+
 def _get_tc():
-    """Retorna dict con tipo de cambio actual desde ExchangeRate o stub vacío."""
+    """Retorna dict con tipo de cambio actual desde ExchangeRate.
+
+    Umbral de vigencia: 45 min — alineado con el worker (TC_FRESHNESS_HOURS=0.75).
+    Fecha mostrada en hora Lima para evitar confusión UTC vs Lima.
+    """
     try:
         from app.models.exchange_rate import ExchangeRate
         tc = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
         if tc and tc.updated_at:
-            now = datetime.now(timezone.utc)
-            tc_dt = tc.updated_at
+            now    = datetime.now(timezone.utc)
+            tc_dt  = tc.updated_at
             if tc_dt.tzinfo is None:
                 tc_dt = tc_dt.replace(tzinfo=timezone.utc)
-            age_min = (now - tc_dt).total_seconds() / 60
-            buy = float(tc.buy_rate)
+            age_min     = (now - tc_dt).total_seconds() / 60
+            tc_dt_lima  = tc_dt + _LIMA_OFFSET          # fecha correcta para Lima
+            buy  = float(tc.buy_rate)
             sell = float(tc.sell_rate)
+            if age_min < _TC_FRESHNESS_MIN:
+                estado_tc = "vigente"
+            elif age_min < 120:
+                estado_tc = "desactualizado"
+            else:
+                estado_tc = "stale"
             return {
                 "compra":       buy,
                 "venta":        sell,
                 "compra_label": f"{buy:.4f}",
                 "venta_label":  f"{sell:.4f}",
-                "fecha":        tc_dt.strftime("%-d/%-m/%Y"),
-                "vigente":      age_min < 120,
+                "fecha":        tc_dt_lima.strftime("%-d/%-m/%Y"),
+                "vigente":      estado_tc == "vigente",
+                "estado_tc":    estado_tc,
+                "age_minutes":  round(age_min, 1),
                 "ultima":       _relative_time(tc_dt),
             }
     except Exception:
@@ -212,7 +229,11 @@ def _get_tc():
             db.session.rollback()
         except Exception:
             pass
-    return {"compra": None, "venta": None, "fecha": None, "vigente": False, "ultima": None}
+    return {
+        "compra": None, "venta": None, "fecha": None,
+        "vigente": False, "estado_tc": "no_disponible",
+        "age_minutes": None, "ultima": None,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -274,6 +295,19 @@ def campana_status():
     # No confundir con rebotes post-envío: rebotados_hoy son posteriores a la aceptación.
     pendientes_jornada = max(0, programados_jornada - total_hoy)
 
+    # Estado de la jornada: distingue progreso temporal de ejecución real
+    horario_cerrado = bloques_completados >= bloques_totales
+    if total_hoy == 0 and not horario_cerrado:
+        jornada_estado = "pendiente"
+    elif total_hoy >= programados_jornada:
+        jornada_estado = "completada"
+    elif horario_cerrado and total_hoy < programados_jornada:
+        jornada_estado = "incompleta_horario_cerrado"
+    else:
+        jornada_estado = "en_progreso"
+    # Porcentaje basado en ejecución real (no en bloques horarios)
+    ejecucion_pct = round(total_hoy * 100.0 / programados_jornada, 1) if programados_jornada else 0
+
     # Lote activo hoy
     lote_activo = _lote_activo_hoy()
 
@@ -318,6 +352,9 @@ def campana_status():
             "rebotados_hoy":        rebotados_hoy,        # post-envío (≠ exclusión previa)
             "excluidos_disponible": False,                # no hay campo pre-send en DB
             "proximo_bloque":       proximo_bloque,
+            # Estado de ejecución: separado del progreso temporal de bloques
+            "jornada_estado":       jornada_estado,       # pendiente|en_progreso|completada|incompleta_horario_cerrado
+            "ejecucion_pct":        ejecucion_pct,        # % basado en realizados/programados
         },
         "config": {
             "lote_activo": lote_activo,
@@ -393,11 +430,20 @@ def campana_metricas():
         CampanaRespuesta.procesado_en_flask >= mes_start,
     ).scalar() or 0
 
-    # Jornadas completadas este mes
+    # Calendario del mes
     working_days = _get_working_days(now.year, now.month)
     today = date.today()
-    jornadas_completadas = sum(1 for d, _ in working_days if d < today)
-    jornadas_totales = len(working_days)
+    jornadas_habiles_mes         = len(working_days)
+    jornadas_habiles_transcurridas = sum(1 for d, _ in working_days if d < today)
+    # Jornadas ejecutadas: días distintos con al menos una comunicación (fuente operativa)
+    jornadas_ejecutadas = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.fecha_jornada))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+    ).scalar() or 0
+    # Compatibilidad: jornadas_completadas = jornadas realmente ejecutadas
+    jornadas_completadas = jornadas_ejecutadas
+    jornadas_totales     = jornadas_habiles_mes
     mes_label = f"{_MESES_ES[now.month]} {now.year}"
 
     # RC-03: programados = total elegibles (o items) según el worker; no emails_enviados
@@ -413,28 +459,36 @@ def campana_metricas():
         func.coalesce(func.sum(CampanaLote.local_respuestas_pos), 0)
     ).filter(CampanaLote.anio_mes == anio_mes_actual).scalar() or 0
 
+    emails_pendientes = max(0, programados_total - emails_enviados)
     return jsonify({
-        "ok":                     True,
-        "mes_label":              mes_label,
-        "jornadas_completadas":   jornadas_completadas,
-        "jornadas_totales":       jornadas_totales,
-        "empresas_unicas":        empresas_unicas,
-        "dominios_unicos":        dominios_unicos,
-        "concentracion_top3_pct": conc_top3_pct,
-        "frecuencia_promedio":    frecuencia,
-        "emails_enviados":        emails_enviados,
-        "emails_programados":     programados_total,
-        "emails_aceptados":       emails_aceptados,
-        "emails_rebotados":       emails_rebotados,
-        "emails_respondidos":     emails_respondidos,
-        "respondidos_disponible": True,
+        "ok":                          True,
+        "mes_label":                   mes_label,
+        # Jornadas — separadas semánticamente
+        "jornadas_completadas":        jornadas_completadas,        # días con envíos reales
+        "jornadas_ejecutadas":         jornadas_ejecutadas,         # alias explícito
+        "jornadas_habiles_mes":        jornadas_habiles_mes,        # días hábiles del mes
+        "jornadas_habiles_transcurridas": jornadas_habiles_transcurridas,  # días hábiles pasados
+        "jornadas_totales":            jornadas_totales,            # = jornadas_habiles_mes
+        # Empresas / dominios
+        "empresas_unicas":             empresas_unicas,
+        "dominios_unicos":             dominios_unicos,
+        "concentracion_top3_pct":      conc_top3_pct,
+        "frecuencia_promedio":         frecuencia,
+        "empresas_objetivo":           _EMPRESAS_OBJETIVO,
+        # Comunicaciones
+        "emails_enviados":             emails_enviados,
+        "emails_programados":          programados_total,
+        "emails_pendientes":           emails_pendientes,
+        "emails_aceptados":            emails_aceptados,
+        "emails_rebotados":            emails_rebotados,
+        "emails_respondidos":          emails_respondidos,
+        "respondidos_disponible":      True,
         # Interesados = respuestas positivas acumuladas en lotes del mes
-        "interesados":            interesados_total,
-        "interesados_disponible": True,
+        "interesados":                 interesados_total,
+        "interesados_disponible":      True,
         # Conversiones: requiere integración con CRM — no disponible en esta fase
-        "conversiones":           0,
-        "conversiones_disponible": False,
-        "empresas_objetivo":      _EMPRESAS_OBJETIVO,
+        "conversiones":                0,
+        "conversiones_disponible":     False,
     }), 200
 
 
@@ -1232,10 +1286,10 @@ def campana_config():
         "ok":                   True,
         "bloques":              bloques,
         "tc_fuente":            "QoriCash",
-        "tc_vigencia_min":      120,
-        "tc_umbral_advertencia_min": 90,
+        "tc_vigencia_min":      _TC_FRESHNESS_MIN,
+        "tc_umbral_advertencia_min": _TC_FRESHNESS_MIN,
         "tc_umbral_bloqueo_min": 120,
-        "tc_nota":              "Vigencia comercial: 90 min — advertencia. 120 min — bloqueo de envíos.",
+        "tc_nota":              f"Vigencia comercial: {_TC_FRESHNESS_MIN} min — worker bloquea envíos. 120 min — stale.",
         "total_bloques":        total_bloques,
         "emails_por_jornada":   emails_por_jornada,
         "emails_por_bloque":    emails_por_bloque,

@@ -220,7 +220,7 @@ def test_N05_config(client, app, master_user):
     assert isinstance(bloque["bandejas"], list)
 
     assert d["tc_fuente"] == "QoriCash"
-    assert d["tc_vigencia_min"] == 120
+    assert d["tc_vigencia_min"] == 45  # Alineado con worker: TC_FRESHNESS_HOURS=0.75
     assert d["emails_por_jornada"] == 300
     assert d["total_bloques"] == 4
     assert isinstance(d["jornadas_mes"], int)
