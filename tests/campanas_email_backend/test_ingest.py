@@ -241,6 +241,48 @@ def test_I14_batch_desordenado(client, auth_headers):
     assert d["errores"] == 0
 
 
+# ── I16: estado_lote sin total_items → worker_total_items derivado de resumen ─
+
+def test_I16_estado_lote_worker_total_items_desde_resumen(client, app, auth_headers):
+    """
+    Cuando el worker no transmite total_items (campo ausente),
+    worker_total_items debe derivarse de resumen excluyendo 'omitido'.
+    Escenario: lote diario con 48 enviados + 27 pendientes = 75 seleccionados.
+    """
+    from app.campanas_email.models import CampanaLote
+
+    lote_id = "2026-12-17-TEST"
+    evt = {
+        "event_type":  "estado_lote",
+        "event_id":    "lote_estado_2026-12-17-TEST_en_progreso",
+        "lote_id":     lote_id,
+        "estado":      "en_progreso",
+        # total_items AUSENTE — el worker actual no lo envía
+        "emitido_en":  "2026-12-17T15:30:00Z",
+        "resumen": {
+            "enviado":   48,
+            "pendiente": 27,
+            "omitido":   1913,  # elegibles no seleccionados + excluidos
+        },
+    }
+    r = client.post(
+        "/api/sync/campana/eventos",
+        json={"eventos": [evt]},
+        headers=auth_headers,
+    )
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["procesados"] == 1
+
+    with app.app_context():
+        lote = CampanaLote.query.filter_by(lote_id=lote_id).first()
+        assert lote is not None
+        # 48 + 27 = 75 (no 1913 omitidos, no 1913+75 total_elegibles)
+        assert lote.worker_total_items == 75, (
+            f"esperado 75, obtenido {lote.worker_total_items}"
+        )
+        assert lote.estado == "en_progreso"
+
+
 # ── I15: GET confirmados ───────────────────────────────────────────────────────
 
 def test_I15_confirmados(client, auth_headers):

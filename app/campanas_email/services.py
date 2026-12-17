@@ -146,6 +146,18 @@ def _update_lote_metrics(lote: CampanaLote, event_type: str, payload: dict) -> N
         total_items = payload.get("total_items")
         if total_items is not None:
             lote.worker_total_items = total_items
+        elif payload.get("resumen"):
+            # El worker envía `resumen` con conteos por estado_envio.
+            # Derivar seleccionados = todo lo que NO está en omitido
+            # (aceptado + en_proceso + enviado + pendiente + rebotado).
+            # Esto equivale al plan diario real, sin confundir con total_elegibles.
+            _OMITIDO = {"omitido"}
+            derived = sum(
+                v for k, v in payload["resumen"].items()
+                if k not in _OMITIDO
+            )
+            if derived > 0:
+                lote.worker_total_items = derived
         total_jornadas = payload.get("total_jornadas")
         if total_jornadas is not None:
             lote.local_jornadas = total_jornadas

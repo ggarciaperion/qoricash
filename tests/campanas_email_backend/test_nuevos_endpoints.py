@@ -95,9 +95,9 @@ def test_N01b_programados_invariant(client, app, master_user):
     assert ph == max(0, pj - rh), (
         f"pendientes={ph} ≠ max(0, {pj}-{rh})={max(0,pj-rh)} — verificar fórmula"
     )
-    # Con 0 realizados: programados debe ser el plan completo
+    # Con 0 realizados: programados debe ser el plan completo (default 75 = 25/bandeja × 3)
     if rh == 0:
-        assert pj >= 300, "sin datos: programados_jornada debe ser ≥ 300 (_EMAILS_POR_JORNADA)"
+        assert pj >= 75, "sin datos: programados_jornada debe ser ≥ 75 (_EMAILS_POR_JORNADA)"
 
 
 # ── N02: /metricas ────────────────────────────────────────────────────────────
@@ -221,7 +221,7 @@ def test_N05_config(client, app, master_user):
 
     assert d["tc_fuente"] == "QoriCash"
     assert d["tc_vigencia_min"] == 45  # Alineado con worker: TC_FRESHNESS_HOURS=0.75
-    assert d["emails_por_jornada"] == 300
+    assert d["emails_por_jornada"] == 75  # 25/bandeja × 3 bandejas (CAMPANA_EMAILS_POR_JORNADA)
     assert d["total_bloques"] == 4
     assert isinstance(d["jornadas_mes"], int)
     assert d["jornadas_mes"] > 0
