@@ -30,6 +30,7 @@ Rutas:
 import calendar
 import json
 import logging
+import os
 from datetime import date, datetime, timezone, timedelta
 from typing import Optional
 
@@ -63,9 +64,9 @@ _ROLES_CONTROL = {"Master", "Operador"}
 
 # ── Configuración de campaña ──────────────────────────────────────────────────
 _BLOQUES_HORARIOS       = ["09:30", "10:30", "11:30", "12:30"]
-_CUOTA_DIARIA_BANDEJA   = 100   # 100 comms/bandeja/día
-_CUOTA_MENSUAL_BANDEJA  = 2000  # ~20 jornadas × 100
-_EMAILS_POR_JORNADA     = 300
+_CUOTA_DIARIA_BANDEJA   = int(os.environ.get('CAMPANA_CUOTA_DIARIA_BANDEJA',  '25'))   # worker: EMAIL_MAX_POR_BANDEJA_DIA=25
+_CUOTA_MENSUAL_BANDEJA  = int(os.environ.get('CAMPANA_CUOTA_MENSUAL_BANDEJA', '500'))  # 25 × 20 jornadas
+_EMAILS_POR_JORNADA     = int(os.environ.get('CAMPANA_EMAILS_POR_JORNADA',    '75'))   # 25 × 3 bandejas
 _EMPRESAS_OBJETIVO      = 600
 _BANDEJAS_EMAIL      = {
     "ggarcia":  "ggarcia@qoricash.pe",
@@ -185,26 +186,47 @@ def _require_write_enabled():
     return None
 
 
+_TC_FRESHNESS_MIN = 45          # Alineado con worker: TC_FRESHNESS_HOURS=0.75
+_LIMA_OFFSET      = timedelta(hours=-5)
+
+
 def _get_tc():
-    """Retorna dict con tipo de cambio actual desde ExchangeRate o stub vacío."""
+    """Retorna dict con tipo de cambio actual desde ExchangeRate.
+
+    Umbral de vigencia: 45 min — alineado con el worker (TC_FRESHNESS_HOURS=0.75).
+    Fecha mostrada en hora Lima para evitar confusión UTC vs Lima.
+    """
     try:
         from app.models.exchange_rate import ExchangeRate
         tc = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
         if tc and tc.updated_at:
-            now = datetime.now(timezone.utc)
-            tc_dt = tc.updated_at
+            now    = datetime.now(timezone.utc)
+            tc_dt  = tc.updated_at
             if tc_dt.tzinfo is None:
-                tc_dt = tc_dt.replace(tzinfo=timezone.utc)
-            age_min = (now - tc_dt).total_seconds() / 60
-            buy = float(tc.buy_rate)
+                # ExchangeRate.updated_at usa now_peru() → naive Lima (UTC−5), no UTC
+                tc_dt = tc_dt.replace(tzinfo=timezone(timedelta(hours=-5)))
+            age_min    = (now - tc_dt).total_seconds() / 60
+            tc_dt_lima = tc_dt   # Lima-aware; sin resta adicional
+            buy  = float(tc.buy_rate)
             sell = float(tc.sell_rate)
+            if age_min < 0:
+                # Timestamp en el futuro — dato inválido, tratar como stale
+                estado_tc = "stale"
+            elif age_min < _TC_FRESHNESS_MIN:
+                estado_tc = "vigente"
+            elif age_min < 120:
+                estado_tc = "desactualizado"
+            else:
+                estado_tc = "stale"
             return {
                 "compra":       buy,
                 "venta":        sell,
                 "compra_label": f"{buy:.4f}",
                 "venta_label":  f"{sell:.4f}",
-                "fecha":        tc_dt.strftime("%-d/%-m/%Y"),
-                "vigente":      age_min < 120,
+                "fecha":        tc_dt_lima.strftime("%-d/%-m/%Y"),
+                "vigente":      estado_tc == "vigente",
+                "estado_tc":    estado_tc,
+                "age_minutes":  round(age_min, 1),
                 "ultima":       _relative_time(tc_dt),
             }
     except Exception:
@@ -212,7 +234,11 @@ def _get_tc():
             db.session.rollback()
         except Exception:
             pass
-    return {"compra": None, "venta": None, "fecha": None, "vigente": False, "ultima": None}
+    return {
+        "compra": None, "venta": None, "fecha": None,
+        "vigente": False, "estado_tc": "no_disponible",
+        "age_minutes": None, "ultima": None,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -274,6 +300,19 @@ def campana_status():
     # No confundir con rebotes post-envío: rebotados_hoy son posteriores a la aceptación.
     pendientes_jornada = max(0, programados_jornada - total_hoy)
 
+    # Estado de la jornada: distingue progreso temporal de ejecución real
+    horario_cerrado = bloques_completados >= bloques_totales
+    if total_hoy == 0 and not horario_cerrado:
+        jornada_estado = "pendiente"
+    elif total_hoy >= programados_jornada:
+        jornada_estado = "completada"
+    elif horario_cerrado and total_hoy < programados_jornada:
+        jornada_estado = "incompleta_horario_cerrado"
+    else:
+        jornada_estado = "en_progreso"
+    # Porcentaje basado en ejecución real (no en bloques horarios)
+    ejecucion_pct = round(total_hoy * 100.0 / programados_jornada, 1) if programados_jornada else 0
+
     # Lote activo hoy
     lote_activo = _lote_activo_hoy()
 
@@ -300,8 +339,22 @@ def campana_status():
             "alerta":        alerta,
         })
 
-    # Pausa mode
+    # Pausa mode: check CampanaControl for the most recent pause/reanudacion order,
+    # then fall back to meta.worker_pause_mode (set by the worker after applying the order).
     meta = get_sync_meta(None)
+    ultima_orden = (
+        CampanaControl.query
+        .filter(
+            CampanaControl.tipo.in_(["pausa", "reanudacion"]),
+            CampanaControl.estado.in_(["pendiente", "confirmada"]),
+        )
+        .order_by(desc(CampanaControl.solicitado_at))
+        .first()
+    )
+    if ultima_orden is not None:
+        campaign_paused = ultima_orden.tipo == "pausa"
+    else:
+        campaign_paused = bool(meta.worker_pause_mode)
 
     return jsonify({
         "ok": True,
@@ -318,12 +371,15 @@ def campana_status():
             "rebotados_hoy":        rebotados_hoy,        # post-envío (≠ exclusión previa)
             "excluidos_disponible": False,                # no hay campo pre-send en DB
             "proximo_bloque":       proximo_bloque,
+            # Estado de ejecución: separado del progreso temporal de bloques
+            "jornada_estado":       jornada_estado,       # pendiente|en_progreso|completada|incompleta_horario_cerrado
+            "ejecucion_pct":        ejecucion_pct,        # % basado en realizados/programados
         },
         "config": {
             "lote_activo": lote_activo,
         },
         "bandejas":       bandejas_data,
-        "campaign_paused": bool(meta.worker_pause_mode),
+        "campaign_paused": campaign_paused,
         "write_enabled":   current_app.config.get("CC_WRITE_ENABLED", False),
         "tipo_cambio":    _get_tc(),
     }), 200
@@ -393,11 +449,33 @@ def campana_metricas():
         CampanaRespuesta.procesado_en_flask >= mes_start,
     ).scalar() or 0
 
-    # Jornadas completadas este mes
+    # Calendario del mes
     working_days = _get_working_days(now.year, now.month)
     today = date.today()
-    jornadas_completadas = sum(1 for d, _ in working_days if d < today)
-    jornadas_totales = len(working_days)
+    jornadas_habiles_mes         = len(working_days)
+    jornadas_habiles_transcurridas = sum(1 for d, _ in working_days if d < today)
+    # Jornadas con actividad: días distintos con al menos una comunicación
+    jornadas_con_actividad = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.fecha_jornada))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+    ).scalar() or 0
+    # Jornadas completadas: días que alcanzaron la cuota configurada (_EMAILS_POR_JORNADA)
+    _sub = db.session.query(
+        CampanaComunicacion.fecha_jornada,
+        func.count(CampanaComunicacion.id).label('dia_total')
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+    ).group_by(CampanaComunicacion.fecha_jornada).subquery()
+    jornadas_completadas = db.session.query(
+        func.count()
+    ).select_from(_sub).filter(_sub.c.dia_total >= _EMAILS_POR_JORNADA).scalar() or 0
+    jornadas_incompletas = jornadas_con_actividad - jornadas_completadas
+    # Capacidad teórica del mes: jornadas_habiles_mes × emails_por_jornada
+    emails_capacidad_mes = jornadas_habiles_mes * _EMAILS_POR_JORNADA
+    # Alias de compatibilidad
+    jornadas_ejecutadas  = jornadas_con_actividad
+    jornadas_totales     = jornadas_habiles_mes
     mes_label = f"{_MESES_ES[now.month]} {now.year}"
 
     # RC-03: programados = total elegibles (o items) según el worker; no emails_enviados
@@ -413,28 +491,40 @@ def campana_metricas():
         func.coalesce(func.sum(CampanaLote.local_respuestas_pos), 0)
     ).filter(CampanaLote.anio_mes == anio_mes_actual).scalar() or 0
 
+    emails_pendientes = max(0, programados_total - emails_enviados)
     return jsonify({
-        "ok":                     True,
-        "mes_label":              mes_label,
-        "jornadas_completadas":   jornadas_completadas,
-        "jornadas_totales":       jornadas_totales,
-        "empresas_unicas":        empresas_unicas,
-        "dominios_unicos":        dominios_unicos,
-        "concentracion_top3_pct": conc_top3_pct,
-        "frecuencia_promedio":    frecuencia,
-        "emails_enviados":        emails_enviados,
-        "emails_programados":     programados_total,
-        "emails_aceptados":       emails_aceptados,
-        "emails_rebotados":       emails_rebotados,
-        "emails_respondidos":     emails_respondidos,
-        "respondidos_disponible": True,
+        "ok":                          True,
+        "mes_label":                   mes_label,
+        # Jornadas — 5 métricas distintas, no intercambiables
+        "jornadas_habiles_mes":           jornadas_habiles_mes,           # días hábiles en el mes (calendario)
+        "jornadas_habiles_transcurridas": jornadas_habiles_transcurridas, # días hábiles pasados (calendario)
+        "jornadas_con_actividad":         jornadas_con_actividad,         # días con al menos 1 envío real
+        "jornadas_completadas":           jornadas_completadas,           # días que alcanzaron la cuota
+        "jornadas_incompletas":           jornadas_incompletas,           # jornadas_con_actividad - completadas
+        "jornadas_ejecutadas":            jornadas_ejecutadas,            # alias = jornadas_con_actividad
+        "jornadas_totales":               jornadas_totales,               # alias = jornadas_habiles_mes
+        # Capacidad mensual teórica (no confundir con emails_programados del worker)
+        "emails_capacidad_mes":           emails_capacidad_mes,           # jornadas_habiles_mes × emails_por_jornada
+        # Empresas / dominios
+        "empresas_unicas":             empresas_unicas,
+        "dominios_unicos":             dominios_unicos,
+        "concentracion_top3_pct":      conc_top3_pct,
+        "frecuencia_promedio":         frecuencia,
+        "empresas_objetivo":           _EMPRESAS_OBJETIVO,
+        # Comunicaciones
+        "emails_enviados":             emails_enviados,
+        "emails_programados":          programados_total,
+        "emails_pendientes":           emails_pendientes,
+        "emails_aceptados":            emails_aceptados,
+        "emails_rebotados":            emails_rebotados,
+        "emails_respondidos":          emails_respondidos,
+        "respondidos_disponible":      True,
         # Interesados = respuestas positivas acumuladas en lotes del mes
-        "interesados":            interesados_total,
-        "interesados_disponible": True,
+        "interesados":                 interesados_total,
+        "interesados_disponible":      True,
         # Conversiones: requiere integración con CRM — no disponible en esta fase
-        "conversiones":           0,
-        "conversiones_disponible": False,
-        "empresas_objetivo":      _EMPRESAS_OBJETIVO,
+        "conversiones":                0,
+        "conversiones_disponible":     False,
     }), 200
 
 
@@ -1232,10 +1322,10 @@ def campana_config():
         "ok":                   True,
         "bloques":              bloques,
         "tc_fuente":            "QoriCash",
-        "tc_vigencia_min":      120,
-        "tc_umbral_advertencia_min": 90,
+        "tc_vigencia_min":      _TC_FRESHNESS_MIN,
+        "tc_umbral_advertencia_min": _TC_FRESHNESS_MIN,
         "tc_umbral_bloqueo_min": 120,
-        "tc_nota":              "Vigencia comercial: 90 min — advertencia. 120 min — bloqueo de envíos.",
+        "tc_nota":              f"Vigencia comercial: {_TC_FRESHNESS_MIN} min — worker bloquea envíos. 120 min — stale.",
         "total_bloques":        total_bloques,
         "emails_por_jornada":   emails_por_jornada,
         "emails_por_bloque":    emails_por_bloque,

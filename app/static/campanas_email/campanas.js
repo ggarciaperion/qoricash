@@ -183,6 +183,7 @@ const CCControls = {
     const btn = CCUtils.el('cc-btn-pause');
     if (btn) btn.style.display = this._writeEnabled ? '' : 'none';
     this._renderBtn();
+    this._renderStatusChip();
     if (!btn) return;
     btn.addEventListener('click', () => {
       if (this._pendingAction) return; /* Acción en curso */
@@ -299,8 +300,21 @@ const CCViews = {
 
     const d = result.data;
     const h = d.hoy || {};
-    const prog_pct = CCUtils.pctInt(h.bloques_completados || 0, h.bloques_totales || 4);
-    const lote_label = d.config && d.config.lote_activo ? `Lote ${d.config.lote_activo} activo` : '';
+    // Progreso temporal (bloques horarios) — separado del progreso de ejecución
+    const bloque_pct  = CCUtils.pctInt(h.bloques_completados || 0, h.bloques_totales || 4);
+    // Progreso de ejecución (realizados / programados) — fuente operativa
+    const ejec_pct    = (typeof h.ejecucion_pct === 'number') ? h.ejecucion_pct
+                        : CCUtils.pctInt(h.realizados_hoy || 0, h.programados_jornada || 1);
+    const lote_label  = d.config && d.config.lote_activo ? `Lote ${d.config.lote_activo} activo` : '';
+    const jornada_est = h.jornada_estado || 'pendiente';
+    const jornada_lbl = {
+      pendiente:                   '',
+      en_progreso:                 '',
+      completada:                  '<span style="color:var(--cc-green);font-size:11px;font-weight:600;margin-left:6px">✓ Jornada completa</span>',
+      incompleta_horario_cerrado:  '<span style="color:var(--cc-amber);font-size:11px;font-weight:600;margin-left:6px">⚠ Jornada cerrada con pendientes</span>',
+    }[jornada_est] || '';
+    const proximo_txt = jornada_est === 'incompleta_horario_cerrado' || jornada_est === 'completada'
+      ? 'Horario cerrado' : `Próx: ${CCUtils.esc(h.proximo_bloque || '—')}`;
 
     el.innerHTML = `
       <div class="cc-today-bar-top">
@@ -308,15 +322,21 @@ const CCViews = {
         <span style="font-weight:600;color:var(--cc-text-2)">
           Bloque ${h.bloques_completados||0} de ${h.bloques_totales||4}
         </span>
-        <span>${prog_pct}% · Próx: ${CCUtils.esc(h.proximo_bloque||'—')}</span>
+        <span>${proximo_txt}</span>
       </div>
       <div class="cc-today-progress-wrap">
-        <div class="cc-progress-track"><div class="cc-progress-fill" style="width:${prog_pct}%"></div></div>
+        <div class="cc-progress-track" title="Progreso de ejecución: ${ejec_pct}% de comunicaciones realizadas">
+          <div class="cc-progress-fill" style="width:${ejec_pct}%"></div>
+        </div>
         <div class="cc-bloque-markers">
           ${(h.bloques_horarios || ['09:30','10:30','11:30','12:30']).map((t, i) => `
             <div class="cc-bloque-marker ${i < (h.bloques_completados||0) ? 'done' : i === (h.bloques_completados||0) ? 'active' : ''}">
               <div class="mk-dot"></div><span>${CCUtils.esc(t)}</span>
             </div>`).join('')}
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--cc-text-3);margin-top:4px">
+          <span>Ejecución: ${ejec_pct}%</span>
+          <span>Tiempo: ${bloque_pct}%${jornada_lbl}</span>
         </div>
       </div>
       <div class="cc-today-stats">
@@ -353,8 +373,14 @@ const CCViews = {
 
     const m = result.data;
     if (m.mes_label) CCUtils.set('cc-metrics-titulo', 'Rendimiento Comercial · ' + m.mes_label);
-    if (m.jornadas_completadas !== undefined) {
-      CCUtils.set('cc-metrics-periodo', m.jornadas_completadas + ' de ' + (m.jornadas_totales || '—') + ' jornadas');
+    if (m.jornadas_ejecutadas !== undefined || m.jornadas_completadas !== undefined) {
+      const ejecutadas = m.jornadas_ejecutadas ?? m.jornadas_completadas ?? 0;
+      const habiles    = m.jornadas_habiles_mes ?? m.jornadas_totales ?? '—';
+      const transcurr  = m.jornadas_habiles_transcurridas;
+      const sub = (typeof transcurr === 'number' && transcurr > ejecutadas)
+        ? ` (${transcurr} hábiles transcurridas)`
+        : '';
+      CCUtils.set('cc-metrics-periodo', ejecutadas + ' ejecutadas de ' + habiles + ' hábiles' + sub);
     }
     const top3_pct = m.concentracion_top3_pct || 0;
     const top3_color = top3_pct >= 30 ? 'var(--cc-red)' : top3_pct >= 15 ? 'var(--cc-amber)' : 'var(--cc-green)';

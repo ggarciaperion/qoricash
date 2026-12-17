@@ -207,6 +207,7 @@ def validate_estado_lote(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
         "evaluado_en":        _parse_dt(evt.get("evaluado_en")),
         "fecha_inicio":       str(evt.get("fecha_inicio", ""))[:10] or None,
         "fecha_fin":          str(evt.get("fecha_fin", ""))[:10] or None,
+        "resumen":            resumen,  # dict crudo para derivación en services
         "resumen_enviados":        resumen.get("enviados"),
         "resumen_rebotes_hard":    resumen.get("rebotes_hard"),
         "resumen_rebotes_soft":    resumen.get("rebotes_soft"),

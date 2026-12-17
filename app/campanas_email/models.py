@@ -170,7 +170,7 @@ class CampanaComunicacion(db.Model):
     """
     Registro de una comunicación enviada.
 
-    event_id: "comm_{worker_item_id}_{fecha_jornada}" — estable entre reintentos.
+    event_id: "comm_{lote_id}_{worker_item_id}_{fecha_jornada}" — estable entre reintentos.
     worker_item_id: ID del ec_lote_items en el SQLite del worker.
     fecha_jornada: 'YYYY-MM-DD' en hora Lima.
     email_dominio: solo el dominio (no email completo) para análisis de entregabilidad.
