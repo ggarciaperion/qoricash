@@ -207,7 +207,10 @@ def _get_tc():
             tc_dt_lima  = tc_dt + _LIMA_OFFSET          # fecha correcta para Lima
             buy  = float(tc.buy_rate)
             sell = float(tc.sell_rate)
-            if age_min < _TC_FRESHNESS_MIN:
+            if age_min < 0:
+                # Timestamp en el futuro — dato inválido, tratar como stale
+                estado_tc = "stale"
+            elif age_min < _TC_FRESHNESS_MIN:
                 estado_tc = "vigente"
             elif age_min < 120:
                 estado_tc = "desactualizado"
@@ -334,8 +337,22 @@ def campana_status():
             "alerta":        alerta,
         })
 
-    # Pausa mode
+    # Pausa mode: check CampanaControl for the most recent pause/reanudacion order,
+    # then fall back to meta.worker_pause_mode (set by the worker after applying the order).
     meta = get_sync_meta(None)
+    ultima_orden = (
+        CampanaControl.query
+        .filter(
+            CampanaControl.tipo.in_(["pausa", "reanudacion"]),
+            CampanaControl.estado.in_(["pendiente", "confirmada"]),
+        )
+        .order_by(desc(CampanaControl.solicitado_at))
+        .first()
+    )
+    if ultima_orden is not None:
+        campaign_paused = ultima_orden.tipo == "pausa"
+    else:
+        campaign_paused = bool(meta.worker_pause_mode)
 
     return jsonify({
         "ok": True,
@@ -360,7 +377,7 @@ def campana_status():
             "lote_activo": lote_activo,
         },
         "bandejas":       bandejas_data,
-        "campaign_paused": bool(meta.worker_pause_mode),
+        "campaign_paused": campaign_paused,
         "write_enabled":   current_app.config.get("CC_WRITE_ENABLED", False),
         "tipo_cambio":    _get_tc(),
     }), 200
@@ -435,14 +452,27 @@ def campana_metricas():
     today = date.today()
     jornadas_habiles_mes         = len(working_days)
     jornadas_habiles_transcurridas = sum(1 for d, _ in working_days if d < today)
-    # Jornadas ejecutadas: días distintos con al menos una comunicación (fuente operativa)
-    jornadas_ejecutadas = db.session.query(
+    # Jornadas con actividad: días distintos con al menos una comunicación
+    jornadas_con_actividad = db.session.query(
         func.count(func.distinct(CampanaComunicacion.fecha_jornada))
     ).filter(
         CampanaComunicacion.recibido_at >= mes_start,
     ).scalar() or 0
-    # Compatibilidad: jornadas_completadas = jornadas realmente ejecutadas
-    jornadas_completadas = jornadas_ejecutadas
+    # Jornadas completadas: días que alcanzaron la cuota configurada (_EMAILS_POR_JORNADA)
+    _sub = db.session.query(
+        CampanaComunicacion.fecha_jornada,
+        func.count(CampanaComunicacion.id).label('dia_total')
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+    ).group_by(CampanaComunicacion.fecha_jornada).subquery()
+    jornadas_completadas = db.session.query(
+        func.count()
+    ).select_from(_sub).filter(_sub.c.dia_total >= _EMAILS_POR_JORNADA).scalar() or 0
+    jornadas_incompletas = jornadas_con_actividad - jornadas_completadas
+    # Capacidad teórica del mes: jornadas_habiles_mes × emails_por_jornada
+    emails_capacidad_mes = jornadas_habiles_mes * _EMAILS_POR_JORNADA
+    # Alias de compatibilidad
+    jornadas_ejecutadas  = jornadas_con_actividad
     jornadas_totales     = jornadas_habiles_mes
     mes_label = f"{_MESES_ES[now.month]} {now.year}"
 
@@ -463,12 +493,16 @@ def campana_metricas():
     return jsonify({
         "ok":                          True,
         "mes_label":                   mes_label,
-        # Jornadas — separadas semánticamente
-        "jornadas_completadas":        jornadas_completadas,        # días con envíos reales
-        "jornadas_ejecutadas":         jornadas_ejecutadas,         # alias explícito
-        "jornadas_habiles_mes":        jornadas_habiles_mes,        # días hábiles del mes
-        "jornadas_habiles_transcurridas": jornadas_habiles_transcurridas,  # días hábiles pasados
-        "jornadas_totales":            jornadas_totales,            # = jornadas_habiles_mes
+        # Jornadas — 5 métricas distintas, no intercambiables
+        "jornadas_habiles_mes":           jornadas_habiles_mes,           # días hábiles en el mes (calendario)
+        "jornadas_habiles_transcurridas": jornadas_habiles_transcurridas, # días hábiles pasados (calendario)
+        "jornadas_con_actividad":         jornadas_con_actividad,         # días con al menos 1 envío real
+        "jornadas_completadas":           jornadas_completadas,           # días que alcanzaron la cuota
+        "jornadas_incompletas":           jornadas_incompletas,           # jornadas_con_actividad - completadas
+        "jornadas_ejecutadas":            jornadas_ejecutadas,            # alias = jornadas_con_actividad
+        "jornadas_totales":               jornadas_totales,               # alias = jornadas_habiles_mes
+        # Capacidad mensual teórica (no confundir con emails_programados del worker)
+        "emails_capacidad_mes":           emails_capacidad_mes,           # jornadas_habiles_mes × emails_por_jornada
         # Empresas / dominios
         "empresas_unicas":             empresas_unicas,
         "dominios_unicos":             dominios_unicos,

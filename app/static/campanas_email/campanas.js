@@ -183,6 +183,7 @@ const CCControls = {
     const btn = CCUtils.el('cc-btn-pause');
     if (btn) btn.style.display = this._writeEnabled ? '' : 'none';
     this._renderBtn();
+    this._renderStatusChip();
     if (!btn) return;
     btn.addEventListener('click', () => {
       if (this._pendingAction) return; /* Acción en curso */
