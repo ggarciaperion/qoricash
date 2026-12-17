@@ -30,6 +30,7 @@ Rutas:
 import calendar
 import json
 import logging
+import os
 from datetime import date, datetime, timezone, timedelta
 from typing import Optional
 
@@ -63,9 +64,9 @@ _ROLES_CONTROL = {"Master", "Operador"}
 
 # ── Configuración de campaña ──────────────────────────────────────────────────
 _BLOQUES_HORARIOS       = ["09:30", "10:30", "11:30", "12:30"]
-_CUOTA_DIARIA_BANDEJA   = 100   # 100 comms/bandeja/día
-_CUOTA_MENSUAL_BANDEJA  = 2000  # ~20 jornadas × 100
-_EMAILS_POR_JORNADA     = 300
+_CUOTA_DIARIA_BANDEJA   = int(os.environ.get('CAMPANA_CUOTA_DIARIA_BANDEJA',  '25'))   # worker: EMAIL_MAX_POR_BANDEJA_DIA=25
+_CUOTA_MENSUAL_BANDEJA  = int(os.environ.get('CAMPANA_CUOTA_MENSUAL_BANDEJA', '500'))  # 25 × 20 jornadas
+_EMAILS_POR_JORNADA     = int(os.environ.get('CAMPANA_EMAILS_POR_JORNADA',    '75'))   # 25 × 3 bandejas
 _EMPRESAS_OBJETIVO      = 600
 _BANDEJAS_EMAIL      = {
     "ggarcia":  "ggarcia@qoricash.pe",
@@ -202,9 +203,10 @@ def _get_tc():
             now    = datetime.now(timezone.utc)
             tc_dt  = tc.updated_at
             if tc_dt.tzinfo is None:
-                tc_dt = tc_dt.replace(tzinfo=timezone.utc)
-            age_min     = (now - tc_dt).total_seconds() / 60
-            tc_dt_lima  = tc_dt + _LIMA_OFFSET          # fecha correcta para Lima
+                # ExchangeRate.updated_at usa now_peru() → naive Lima (UTC−5), no UTC
+                tc_dt = tc_dt.replace(tzinfo=timezone(timedelta(hours=-5)))
+            age_min    = (now - tc_dt).total_seconds() / 60
+            tc_dt_lima = tc_dt   # Lima-aware; sin resta adicional
             buy  = float(tc.buy_rate)
             sell = float(tc.sell_rate)
             if age_min < 0:
