@@ -74,6 +74,69 @@ _BANDEJAS_EMAIL      = {
     "info":     "info@qoricash.pe",
 }
 
+# Dominios de correo público — no identifican empresa, se excluyen del conteo RUC+dominio.
+# Fuente única para todos los endpoints (metricas, concentracion, entregabilidad).
+_DOMINIOS_PUBLICOS_SET = {
+    "gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
+    "icloud.com", "live.com", "yahoo.es", "hotmail.es",
+    "me.com", "msn.com", "googlemail.com",
+}
+
+
+def _empresas_periodo(desde: datetime) -> dict:
+    """
+    Calcula empresas únicas para un período con criterio uniforme:
+      - RUC únicos (identificación directa)
+      - Dominios corporativos únicos sin RUC (fallback), excluyendo dominios ya
+        representados por algún RUC para evitar doble-conteo.
+      - Destinatarios en dominios públicos: comunicaciones individuales (no dominios).
+
+    Retorna: {rucs, corp_dominios, empresas_unicas, destinatarios_publicos}
+    Usar este helper en TODOS los endpoints para garantizar coherencia.
+    """
+    rucs = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.ruc))
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.isnot(None),
+    ).scalar() or 0
+
+    # Dominios ya cubiertos por al menos un RUC → no contar otra vez vía dominio
+    _doms_con_ruc = {d for (d,) in db.session.query(
+        func.distinct(CampanaComunicacion.email_dominio)
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.isnot(None),
+        CampanaComunicacion.email_dominio.isnot(None),
+    ).all() if d}
+
+    # Dominios únicos sin RUC → corporativos que no estén ya cubiertos por RUC
+    _doms_sin_ruc = db.session.query(
+        func.distinct(CampanaComunicacion.email_dominio)
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.is_(None),
+        CampanaComunicacion.email_dominio.isnot(None),
+    ).all()
+    corp_dominios = sum(
+        1 for (d,) in _doms_sin_ruc
+        if d and d.lower() not in _DOMINIOS_PUBLICOS_SET and d not in _doms_con_ruc
+    )
+
+    # Comunicaciones individuales a dominios públicos (gmail/hotmail/etc.) sin RUC
+    dest_publicos = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.is_(None),
+        CampanaComunicacion.email_dominio.in_(list(_DOMINIOS_PUBLICOS_SET)),
+    ).scalar() or 0
+
+    return {
+        "rucs":                   rucs,
+        "corp_dominios":          corp_dominios,
+        "empresas_unicas":        rucs + corp_dominios,
+        "destinatarios_publicos": dest_publicos,
+    }
+
 # Feriados nacionales peruanos para cómputo de días hábiles
 _PERU_HOLIDAYS: dict = {
     (2026, 1,  1): "Año Nuevo",
@@ -472,56 +535,13 @@ def campana_metricas():
         CampanaRebote.recibido_at >= mes_start
     ).scalar() or 0
 
-    # Empresas únicas: RUC cuando disponible (post-migración r1u2c3c4o5m6),
-    # dominio corporativo como fallback para registros sin RUC.
-    # Dominios públicos (gmail, hotmail, etc.) se excluyen del fallback por dominio
-    # porque no identifican una empresa — cuentan como "sin identificación empresarial".
-    _DOMINIOS_PUBLICOS = {
-        "gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
-        "icloud.com", "live.com", "yahoo.es", "hotmail.es",
-        "me.com", "msn.com", "googlemail.com",
-    }
-    _rucs_identificados = db.session.query(
-        func.count(func.distinct(CampanaComunicacion.ruc))
-    ).filter(
-        CampanaComunicacion.recibido_at >= mes_start,
-        CampanaComunicacion.ruc.isnot(None),
-    ).scalar() or 0
-
-    # Dominios que ya están representados por al menos un RUC conocido en el mes.
-    # Excluirlos del fallback por dominio evita doble-conteo:
-    # empresa con RUC=20xxx y registros adicionales sin RUC en acme.com.pe → 1 empresa, no 2.
-    _doms_con_ruc_rows = db.session.query(
-        func.distinct(CampanaComunicacion.email_dominio)
-    ).filter(
-        CampanaComunicacion.recibido_at >= mes_start,
-        CampanaComunicacion.ruc.isnot(None),
-        CampanaComunicacion.email_dominio.isnot(None),
-    ).all()
-    _doms_ya_identificados = {d for (d,) in _doms_con_ruc_rows if d}
-
-    # Registros sin RUC con dominio corporativo (fallback, excluyendo dominios ya con RUC)
-    _doms_sin_ruc_rows = db.session.query(
-        func.distinct(CampanaComunicacion.email_dominio)
-    ).filter(
-        CampanaComunicacion.recibido_at >= mes_start,
-        CampanaComunicacion.ruc.is_(None),
-        CampanaComunicacion.email_dominio.isnot(None),
-    ).all()
-    _doms_corporativos = sum(
-        1 for (d,) in _doms_sin_ruc_rows
-        if d and d.lower() not in _DOMINIOS_PUBLICOS and d not in _doms_ya_identificados
-    )
-
-    # destinatarios_dominio_publico = COMUNICACIONES individuales con dominio público y sin RUC.
-    # (no dominios distintos — 6 gmail.com = 6 destinatarios, no 1 dominio)
-    _destinatarios_dom_pub = db.session.query(func.count(CampanaComunicacion.id)).filter(
-        CampanaComunicacion.recibido_at >= mes_start,
-        CampanaComunicacion.ruc.is_(None),
-        CampanaComunicacion.email_dominio.in_(list(_DOMINIOS_PUBLICOS)),
-    ).scalar() or 0
-
-    empresas_unicas = _rucs_identificados + _doms_corporativos
+    # Empresas únicas: criterio uniforme via _empresas_periodo (evita doble-conteo RUC+dominio).
+    # Ver _DOMINIOS_PUBLICOS_SET para dominios excluidos del fallback.
+    _emp = _empresas_periodo(mes_start)
+    _rucs_identificados    = _emp["rucs"]
+    _doms_corporativos     = _emp["corp_dominios"]
+    empresas_unicas        = _emp["empresas_unicas"]
+    _destinatarios_dom_pub = _emp["destinatarios_publicos"]
 
     # Cobertura de identificación
     _total_registros_mes = emails_enviados  # mismo conjunto
@@ -869,11 +889,16 @@ def campana_calendario():
         CampanaLote.es_mensual == False,  # noqa: E712
     ).all()
     _fechas_con_lote = set()
+    _letras_confirmadas: dict = {}   # date_str → letra real del lote en DB (p.ej. 'A')
     import re as _re_cal
     for (lid,) in _lotes_del_mes:
         _m = _re_cal.match(r'^(\d{4}-\d{2}-\d{2})', lid)
         if _m:
             _fechas_con_lote.add(_m.group(1))
+        # Extraer letra del sufijo: '2026-12-18-A' → 'A'
+        _m2 = _re_cal.match(r'^(\d{4}-\d{2}-\d{2})-([A-Za-z])$', lid)
+        if _m2:
+            _letras_confirmadas[_m2.group(1)] = _m2.group(2).upper()
 
     # Conteos reales por bloque para hoy (usando enviado_en Lima).
     # Solo se calculan para el día actual dentro del mes consultado.
@@ -944,8 +969,14 @@ def campana_calendario():
             dias.append({"d": day_num, "holiday": holiday_name, "mes": mes_nombre, "anio": anio})
             continue
 
-        # Día hábil: determinar lote y estado del día
-        lote_letra = next((l for wd, l in working_days if wd == d), None)
+        # Día hábil: letra real del lote (DB si existe, teórica si no hay confirmación).
+        # Prioridad DB: si '2026-12-18-A' está registrado, usar 'A' aunque el calendario
+        # alternante predijera 'B'.
+        d_str = d.isoformat()
+        if d_str in _letras_confirmadas:
+            lote_letra = _letras_confirmadas[d_str]
+        else:
+            lote_letra = next((l for wd, l in working_days if wd == d), None)
         enviados = comms_por_dia.get(d.isoformat(), 0)
 
         # Determinar estado del día con semántica precisa:
@@ -1349,18 +1380,28 @@ def entregabilidad():
         bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
         estado_bj = (bj.worker_estado if bj else None) or "activo"
         alerta_bj = None
-        # Solo alertar si hay evidencia real de aceptación (ace_b > 0 implica gmail_message_id presente)
-        # Sin ace_b > 0, tasa_ace=0 no significa rechazo — puede ser ausencia de gmail_message_id histórico.
+        # Solo alertar si hay evidencia real de aceptación (ace_b > 0).
+        # Sin gmail_message_id histórico, tasa=0 no significa rechazo.
         if tasa_ace < 90 and env_b > 50 and ace_b > 0:
             alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
-        # gmail_id_disponible: True si hay evidencia de gmail_message_id en el período
+        # gmail_id_disponible: True si hay al menos un gmail_message_id en el período
         gmail_id_disponible_b = ace_b > 0
+        # Cobertura documental: fracción de comunicaciones con gmail_message_id.
+        # Escenario mixto productivo (18/12): 21 con ID + 75 sin ID histórico = parcial.
+        sin_evidencia_b = env_b - ace_b
+        cobertura_doc_b = _pct(ace_b, env_b)
         bandejas_entrega.append({
-            "email":                email,
-            "estado":               estado_bj,
-            "tasa_aceptacion_pct":  tasa_ace,
-            "gmail_id_disponible":  gmail_id_disponible_b,
-            "alerta":               alerta_bj,
+            "email":                     email,
+            "estado":                    estado_bj,
+            # Desglose de cobertura documental
+            "comunicaciones":            env_b,
+            "aceptaciones_documentadas": ace_b,
+            "sin_evidencia_historica":   sin_evidencia_b,
+            "cobertura_documental_pct":  cobertura_doc_b,
+            # Métricas derivadas
+            "tasa_aceptacion_pct":       tasa_ace,
+            "gmail_id_disponible":       gmail_id_disponible_b,
+            "alerta":                    alerta_bj,
         })
 
     # Dominios con incidencias (rebotes por dominio)
@@ -1433,6 +1474,14 @@ def entregabilidad():
         "supresiones": {"total": 0},
         "bandejas":           bandejas_entrega,
         "dominios_incidencia": dominios_incidencia,
+        # Cobertura documental global (agregado de todas las bandejas)
+        # Escenario mixto: total_enviados incluye comunicaciones con y sin gmail_message_id.
+        # aceptaciones_documentadas ≠ total_enviados cuando hay periodos sin cobertura histórica.
+        "aceptaciones_documentadas_total": sum(b["aceptaciones_documentadas"] for b in bandejas_entrega),
+        "sin_evidencia_historica_total":   sum(b["sin_evidencia_historica"]   for b in bandejas_entrega),
+        "cobertura_documental_global_pct": round(
+            sum(b["aceptaciones_documentadas"] for b in bandejas_entrega) * 100.0 / total_enviados, 1
+        ) if total_enviados else 0.0,
     }), 200
 
 
@@ -1455,27 +1504,10 @@ def campana_concentracion():
             CampanaComunicacion.recibido_at >= desde
         ).scalar() or 0
 
-        _PERSONAL_DOMAINS = {"gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
-                              "icloud.com", "live.com", "yahoo.es", "hotmail.es",
-                              "me.com", "msn.com", "googlemail.com"}
-
-        # Empresas contactadas: mismo criterio que metricas (RUC + dominio corporativo)
-        # No usar worker_item_id que equivale al total de comunicaciones.
-        _ec_ruc = db.session.query(
-            func.count(func.distinct(CampanaComunicacion.ruc))
-        ).filter(
-            CampanaComunicacion.recibido_at >= desde,
-            CampanaComunicacion.ruc.isnot(None),
-        ).scalar() or 0
-        _ec_dom_rows = db.session.query(
-            func.distinct(CampanaComunicacion.email_dominio)
-        ).filter(
-            CampanaComunicacion.recibido_at >= desde,
-            CampanaComunicacion.ruc.is_(None),
-            CampanaComunicacion.email_dominio.isnot(None),
-        ).all()
-        _ec_dom_corp = sum(1 for (d,) in _ec_dom_rows if d and d.lower() not in _PERSONAL_DOMAINS)
-        empresas = _ec_ruc + _ec_dom_corp
+        # Empresas contactadas: mismo criterio que metricas — _empresas_periodo garantiza coherencia.
+        # Evita doble-conteo RUC+dominio y usa _DOMINIOS_PUBLICOS_SET consistente.
+        _emp_c = _empresas_periodo(desde)
+        empresas = _emp_c["empresas_unicas"]
 
         # Total de destinatarios (comunicaciones individuales)
         destinatarios = db.session.query(
@@ -1501,7 +1533,7 @@ def campana_concentracion():
         conc_top3 = round(top3_sum * 100.0 / total, 1) if total else 0.0
 
         def _dom_tipo(dom):
-            return "Personal" if (dom or "").lower() in _PERSONAL_DOMAINS else "Corporativo"
+            return "Personal" if (dom or "").lower() in _DOMINIOS_PUBLICOS_SET else "Corporativo"
 
         if conc_top3 >= 30:
             estado = "riesgo_elevado"

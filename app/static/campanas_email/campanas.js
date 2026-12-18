@@ -676,7 +676,7 @@ const CCViews = {
       <div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--cc-border-2)">
         ${CCUtils.dot(b.estado)}
         <span style="font-size:12px;font-weight:600;color:var(--cc-text);flex:1">${CCUtils.esc(b.horario||'')} · ${CCUtils.esc(b.label||'')}</span>
-        <span style="font-size:12px;color:var(--cc-text-3)">${CCUtils.num(b.enviados||0)} enviados</span>
+        <span style="font-size:12px;color:var(--cc-text-3)">${b.enviados != null ? CCUtils.num(b.enviados) + ' enviados' : 'Sin desglose disponible'}</span>
       </div>`).join('');
     body.innerHTML = bloques || '<div style="color:var(--cc-text-3);font-size:12px">Sin datos de bloques.</div>';
     if (day.tc) {
@@ -852,7 +852,7 @@ const CCViews = {
         : cfg.motor_mensual_activo
           ? 'Mensual A/B activo'
           : cfg.motor_diario_activo
-            ? 'Diario (confirmado por actividad en DB)'
+            ? 'Actividad diaria detectada (últimos 30d)'
             : 'Sin actividad reciente (últimos 30d)';
       const params = [
         ['Motor activo',          motorLbl],
@@ -1099,13 +1099,27 @@ const CCViews = {
         </div>`;
     }).join('');
 
-    const bandejas = (e.bandejas||[]).map(b => `
+    const bandejas = (e.bandejas||[]).map(b => {
+      let pctTxt, pctTitle;
+      if (!b.gmail_id_disponible) {
+        pctTxt   = '—';
+        pctTitle = 'Sin gmail_message_id en el período — valor no disponible';
+      } else if (b.cobertura_documental_pct != null && b.cobertura_documental_pct < 99.9) {
+        // Cobertura parcial: mostrar conteos, no porcentaje que induzca a error
+        pctTxt   = `${CCUtils.num(b.aceptaciones_documentadas)} acept. · ${CCUtils.num(b.sin_evidencia_historica)} sin evidencia`;
+        pctTitle = `Cobertura parcial: ${b.aceptaciones_documentadas} con gmail_message_id, ${b.sin_evidencia_historica} sin información histórica (${(b.cobertura_documental_pct||0).toFixed(1)}% cobertura documental)`;
+      } else {
+        pctTxt   = (b.tasa_aceptacion_pct||0).toFixed(1) + '%';
+        pctTitle = 'Basado en gmail_message_id — cobertura completa';
+      }
+      return `
       <div class="cc-ebr">
         ${CCUtils.dot(b.estado)}
         <span class="cc-ebr-email">${CCUtils.esc(b.email)}</span>
-        <span class="cc-ebr-pct" title="${b.gmail_id_disponible ? 'Basado en gmail_message_id' : 'Sin gmail_message_id en el período — valor no disponible'}">${b.gmail_id_disponible ? (b.tasa_aceptacion_pct||0).toFixed(1) + '%' : '—'}</span>
+        <span class="cc-ebr-pct" title="${pctTitle}">${pctTxt}</span>
         ${b.alerta ? `<span class="cc-ebr-alerta">${CCUtils.esc(b.alerta)}</span>` : ''}
-      </div>`).join('');
+      </div>`;
+    }).join('');
 
     const dominios = (e.dominios_incidencia||[]).map(d =>
       `<span class="cc-badge badge-${d.nivel==='warn'?'amber':'blue'}" style="font-size:11px;padding:3px 7px;margin:2px 2px 0 0"><i class="bi bi-globe2" style="font-size:10px"></i> ${CCUtils.esc(d.dominio)} · ${CCUtils.esc(d.tipo)} (${d.n})</span>`
@@ -1126,7 +1140,7 @@ const CCViews = {
       <div class="cc-entrega-bottom">
         <div>
           <div class="cc-entrega-col-label">Aceptación por bandeja</div>
-          <div style="font-size:11px;color:var(--cc-text-4);margin-bottom:6px">Porcentaje de mensajes aceptados por los servidores de Google por bandeja de salida.</div>
+          <div style="font-size:11px;color:var(--cc-text-4);margin-bottom:6px">Mensajes aceptados por Gmail por bandeja. Si la cobertura es parcial se muestran conteos (aceptadas · sin evidencia histórica) en lugar de porcentaje.</div>
           ${bandejas}
         </div>
         <div>
