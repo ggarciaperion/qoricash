@@ -195,6 +195,7 @@ class CampanaComunicacion(db.Model):
     sector           = db.Column(db.String(80), nullable=True)
     email_dominio    = db.Column(db.String(150), nullable=True, index=True)
     razon_social     = db.Column(db.String(200), nullable=True)
+    ruc              = db.Column(db.String(20),  nullable=True, index=True)
     # Dominio del destinatario para análisis (no email completo)
     gmail_message_id = db.Column(db.String(100), nullable=True)
     recibido_at      = db.Column(db.DateTime(timezone=True), nullable=False, default=_utcnow)

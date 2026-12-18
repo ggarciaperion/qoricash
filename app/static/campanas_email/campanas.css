@@ -118,6 +118,9 @@
   display: flex; align-items: center; gap: 5px;
 }
 .cc-nav-btn:hover { color: var(--cc-text-2); }
+/* Suppress browser-default click outline; keep keyboard-nav outline */
+.cc-nav-btn:focus          { outline: none; }
+.cc-nav-btn:focus-visible  { outline: 2px solid var(--cc-q); outline-offset: -2px; border-radius: 4px; }
 .cc-nav-btn.active {
   color: var(--cc-q);
   border-bottom-color: var(--cc-q);

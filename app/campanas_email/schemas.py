@@ -89,8 +89,9 @@ def validate_comunicacion(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
         "bandeja":         bandeja,
         "sector":          str(evt.get("sector", ""))[:80] or None,
         "email_dominio":   _extract_domain(str(evt.get("email", ""))),
-        "gmail_message_id": str(evt.get("gmail_message_id", ""))[:100] or None,
+        "gmail_message_id": str(evt.get("gmail_message_id") or evt.get("gmail_msg_id") or "")[:100] or None,
         "razon_social":    str(evt.get("razon_social", ""))[:200] or None,
+        "ruc":             str(evt.get("ruc", ""))[:20] or None,
     }, None
 
 

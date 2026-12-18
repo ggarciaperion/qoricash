@@ -416,10 +416,20 @@ def campana_metricas():
         CampanaRebote.recibido_at >= mes_start
     ).scalar() or 0
 
-    # Empresas únicas (proxy: distinct worker_item_id)
-    empresas_unicas = db.session.query(
-        func.count(func.distinct(CampanaComunicacion.worker_item_id))
-    ).filter(CampanaComunicacion.recibido_at >= mes_start).scalar() or 0
+    # Empresas únicas: RUC cuando disponible (post-migración), dominio como fallback
+    _rucs_con_datos = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.ruc))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+        CampanaComunicacion.ruc.isnot(None),
+    ).scalar() or 0
+    _doms_sin_ruc = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.email_dominio))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+        CampanaComunicacion.ruc.is_(None),
+    ).scalar() or 0
+    empresas_unicas = _rucs_con_datos + _doms_sin_ruc
 
     # Dominios únicos
     dominios_unicos = db.session.query(
@@ -478,9 +488,12 @@ def campana_metricas():
     jornadas_totales     = jornadas_habiles_mes
     mes_label = f"{_MESES_ES[now.month]} {now.year}"
 
-    # RC-03: programados = total elegibles (o items) según el worker; no emails_enviados
+    # RC-03: programados = planificación real del worker para lotes del mes.
+    # Solo lotes mensuales (anio_mes IS NOT NULL) tienen planning declarado.
+    # Lotes diarios (anio_mes=NULL) no tienen cuota mensual programada.
+    # Si no hay planificación declarada → None para evitar porcentajes engañosos.
     anio_mes_actual = f"{now.year}-{now.month:02d}"
-    programados_total = db.session.query(
+    _programados_worker = db.session.query(
         func.coalesce(func.sum(
             func.coalesce(CampanaLote.worker_total_elegibles, CampanaLote.worker_total_items)
         ), 0)
@@ -491,7 +504,11 @@ def campana_metricas():
         func.coalesce(func.sum(CampanaLote.local_respuestas_pos), 0)
     ).filter(CampanaLote.anio_mes == anio_mes_actual).scalar() or 0
 
-    emails_pendientes = max(0, programados_total - emails_enviados)
+    # Exponer planificación solo si hay lotes mensuales con datos reales.
+    # La capacidad mensual (emails_capacidad_mes) se mantiene separada.
+    _tiene_plan = _programados_worker > 0
+    programados_total = _programados_worker if _tiene_plan else None
+    emails_pendientes = max(0, _programados_worker - emails_enviados) if _tiene_plan else None
     return jsonify({
         "ok":                          True,
         "mes_label":                   mes_label,
@@ -699,9 +716,11 @@ def campana_calendario():
     # Si es Domingo (6) → encabezado cambia; usamos L=0…V=4,S=5,D=6
     # start_offset ya está en 0=Lun listo para el grid
 
+    # Jornada completada = alcanzó la cuota declarada (_EMAILS_POR_JORNADA).
+    # Una jornada con 15 enviados sobre 75 no es "completada" aunque haya cerrado el horario.
     jornadas_completadas = sum(
         1 for d, _ in working_days
-        if d < today and comms_por_dia.get(d.isoformat(), 0) > 0
+        if d < today and comms_por_dia.get(d.isoformat(), 0) >= _EMAILS_POR_JORNADA
     )
 
     _, days_in_month = calendar.monthrange(anio, mes)
@@ -725,10 +744,40 @@ def campana_calendario():
         lote_letra = next((l for wd, l in working_days if wd == d), None)
         enviados = comms_por_dia.get(d.isoformat(), 0)
 
+        # Determinar estado del día con semántica precisa:
+        #   completada      → alcanzó la cuota (_EMAILS_POR_JORNADA)
+        #   incompleta      → día pasado/cerrado con actividad pero bajo cuota
+        #   sin_datos       → día pasado sin ningún envío registrado
+        #   en_curso        → hoy, horario abierto, ya hay envíos
+        #   actual          → hoy, horario abierto, sin envíos aún (o sin confirmar)
+        #   cerrada_sin_info→ hoy, horario cerrado, sin envíos (no sabemos si hubo fallo)
+        #   programada      → día futuro hábil
+        _now_snap_dia = datetime.now(timezone.utc)
+        _lima_min_dia = (_now_snap_dia.hour * 60 + _now_snap_dia.minute - 300) % 1440
+        _ultimo_bloque_min = max(
+            int(bt.split(":")[0]) * 60 + int(bt.split(":")[1])
+            for bt in _BLOQUES_HORARIOS
+        ) + 60  # +60 min de gracia tras el último bloque
+        _horario_cerrado = _lima_min_dia >= _ultimo_bloque_min
+
         if d < today:
-            estado_dia = "completada" if enviados > 0 else "sin_datos"
+            if enviados >= _EMAILS_POR_JORNADA:
+                estado_dia = "completada"
+            elif enviados > 0:
+                estado_dia = "incompleta"
+            else:
+                estado_dia = "sin_datos"
         elif d == today:
-            estado_dia = "actual"
+            if enviados >= _EMAILS_POR_JORNADA:
+                estado_dia = "completada"
+            elif _horario_cerrado and enviados > 0:
+                estado_dia = "incompleta"
+            elif _horario_cerrado:
+                estado_dia = "cerrada_sin_info"
+            elif enviados > 0:
+                estado_dia = "en_curso"
+            else:
+                estado_dia = "actual"
         else:
             estado_dia = "programada"
         if _peru_holiday(d):
@@ -1370,24 +1419,41 @@ def campana_salud():
         db_metrica = str(ex)[:80]
 
     # Servicio 2: Sincronización (worker → dashboard)
-    # Sin datos previos = estado normal para dashboard nuevo, no alerta.
-    sync_estado = "activo"
-    sync_metrica = "Sin señal reciente"
+    # La antigüedad del último evento NO es suficiente para declarar al worker caído:
+    #   - Puede estar fuera del horario comercial (09:30-17:00 Lima lun-vie)
+    #   - Puede ser un dashboard nuevo sin historial
+    # Diferenciamos: última sincronización (meta) vs. último evento comercial (comunicación real).
+    sync_estado = "sin_datos"
+    sync_metrica = "Sin señal registrada aún"
     sync_ultima = None
     if meta.ultimo_evento_at:
         age = meta.antiguedad_minutos()
         sync_ultima = meta.ultimo_evento_at
-        if age is not None and age > 120:
-            sync_estado = "alerta"
-            sync_metrica = f"Sin señal hace {age} min — verificar worker"
-        elif age is not None and age > 45:
+        n_ev = meta.eventos_procesados or 0
+        if age is None:
+            sync_estado = "activo"
+            sync_metrica = f"{n_ev:,} eventos sincronizados" if n_ev else "Conectado"
+        elif age > 1440:
+            # > 24 h sin señal: posiblemente detenido; informar sin declarar caído
+            sync_estado = "observacion"
+            sync_metrica = f"Última señal hace {age // 60}h {age % 60}min"
+        elif age > 120:
+            # > 2h: fuera del rango normal pero no necesariamente fallo
             sync_estado = "observacion"
             sync_metrica = f"Última sincronización hace {age} min"
+        elif age > 45:
+            sync_estado = "activo"
+            sync_metrica = f"Última sincronización hace {age} min"
         else:
-            n_ev = meta.eventos_procesados or 0
+            sync_estado = "activo"
             sync_metrica = f"{n_ev:,} eventos sincronizados" if n_ev else "Conectado"
-    # Si no hay eventos: solo lectura normal, no es un error del servicio
-    sync_alerta = "Sin señal — verificar worker en Render" if sync_estado == "alerta" else None
+    # Solo generar alerta si hay evidencia positiva de fallo (> 24h con historial reciente)
+    _sync_sin_signal_larga = (
+        sync_ultima is not None and
+        meta.antiguedad_minutos() is not None and
+        meta.antiguedad_minutos() > 1440
+    )
+    sync_alerta = "Revisar worker — sin señal por más de 24h" if _sync_sin_signal_larga else None
 
     # Servicio 3: Tipo de cambio
     tc = _get_tc()
@@ -1459,8 +1525,11 @@ def campana_salud():
             "detalle": f"Estado: {o.estado}",
         })
     if meta.ultimo_evento_at:
+        from datetime import timedelta as _td
+        _LIMA_SALUD = timezone(timedelta(hours=-5))
+        _ultimo_lima_log = meta.ultimo_evento_at.astimezone(_LIMA_SALUD)
         log_entries.insert(0, {
-            "hora":    meta.ultimo_evento_at.strftime("%H:%M"),
+            "hora":    _ultimo_lima_log.strftime("%H:%M"),
             "nivel":   "ok",
             "evento":  "Último evento sync",
             "detalle": f"{meta.eventos_procesados} procesados, {meta.eventos_duplicados} dup.",
@@ -1515,16 +1584,18 @@ def campana_alertas():
             "hora":    now.strftime("%H:%M"),
         })
 
-    # Alerta: worker sin señal (> 2h)
+    # Alerta: worker sin señal (> 24h con historial reciente)
+    # Umbral elevado: 2h es normal fuera de horario comercial.
+    # Solo alertar si hay más de 24h sin señal con historial previo.
     meta = get_sync_meta(None)
     if meta.ultimo_evento_at:
         age = meta.antiguedad_minutos()
-        if age is not None and age > 120:
+        if age is not None and age > 1440:
             alertas.append({
                 "titulo":  "Worker sin señal",
-                "motivo":  f"Último evento hace {age} minutos",
-                "detalle": "No se reciben eventos del worker.",
-                "impacto": "Dashboard desactualizado.",
+                "motivo":  f"Último evento hace {age // 60}h {age % 60}min",
+                "detalle": "No se reciben eventos del worker en más de 24h.",
+                "impacto": "Dashboard desactualizado. Puede indicar worker detenido.",
                 "accion":  "Verificar estado del worker en Render.",
                 "icono":   "bi-cpu",
                 "nivel":   "warn",
@@ -1750,7 +1821,7 @@ def prospecto_detalle(item_id: int):
         "id":             item_id,
         "empresa":        latest.razon_social or latest.email_dominio or f"Empresa {item_id}",
         "email_dominio":  latest.email_dominio or "—",
-        "ruc":            None,
+        "ruc":            latest.ruc,
         "contacto":       "—",
         "cargo":          "—",
         "rubro":          latest.sector or "—",

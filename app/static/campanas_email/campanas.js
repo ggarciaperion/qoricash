@@ -411,7 +411,7 @@ const CCViews = {
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Comunicaciones</div>
           <div class="cc-mm-val">${CCUtils.num(m.emails_enviados||0)}</div>
-          <div class="cc-mm-sub">de ${CCUtils.num(m.emails_programados||0)} programadas</div>
+          <div class="cc-mm-sub">${m.emails_programados!=null ? 'de '+CCUtils.num(m.emails_programados)+' programadas' : m.emails_capacidad_mes ? 'capacidad: '+CCUtils.num(m.emails_capacidad_mes) : 'programación no disponible'}</div>
         </div>
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Aceptadas Gmail <span title="Gmail procesó el mensaje. La entrega en bandeja del destinatario no está confirmada." style="cursor:help;color:var(--cc-text-4);font-size:11px">ⓘ</span></div>
@@ -556,12 +556,15 @@ const CCViews = {
         const lote = day.lote ? `Lote ${day.lote}` : '';
         let estadoCls = '', estadoTxt = '';
         switch (day.estado) {
-          case 'completada': estadoCls = 'cc-cal-pill-ok';   estadoTxt = 'Completo'; break;
-          case 'actual':     estadoCls = 'cc-cal-pill-warn'; estadoTxt = 'En curso'; break;
-          case 'programada': estadoCls = 'cc-cal-pill-plan'; estadoTxt = 'Programado'; break;
-          case 'parcial':    estadoCls = 'cc-cal-pill-warn'; estadoTxt = 'Parcial'; break;
-          case 'suspendida': estadoCls = 'cc-cal-pill-pause';estadoTxt = 'Suspendido'; break;
-          default:           estadoCls = 'cc-cal-pill-plan'; estadoTxt = '';
+          case 'completada':       estadoCls = 'cc-cal-pill-ok';    estadoTxt = 'Completo'; break;
+          case 'incompleta':       estadoCls = 'cc-cal-pill-warn';  estadoTxt = 'Incompleto'; break;
+          case 'en_curso':         estadoCls = 'cc-cal-pill-warn';  estadoTxt = 'En curso'; break;
+          case 'actual':           estadoCls = 'cc-cal-pill-warn';  estadoTxt = 'Hoy'; break;
+          case 'cerrada_sin_info': estadoCls = 'cc-cal-pill-plan';  estadoTxt = 'Sin datos'; break;
+          case 'programada':       estadoCls = 'cc-cal-pill-plan';  estadoTxt = 'Programado'; break;
+          case 'sin_datos':        estadoCls = '';                  estadoTxt = ''; break;
+          case 'suspendida':       estadoCls = 'cc-cal-pill-pause'; estadoTxt = 'Suspendido'; break;
+          default:                 estadoCls = 'cc-cal-pill-plan';  estadoTxt = '';
         }
         const enviados = day.enviados || 0;
         const prog = day.bloques_totales ? Math.round(enviados / (day.bloques_totales * 75) * 100) : 0;
