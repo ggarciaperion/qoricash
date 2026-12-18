@@ -305,7 +305,11 @@ const CCViews = {
     // Progreso de ejecución (realizados / programados) — fuente operativa
     const ejec_pct    = (typeof h.ejecucion_pct === 'number') ? h.ejecucion_pct
                         : CCUtils.pctInt(h.realizados_hoy || 0, h.programados_jornada || 1);
-    const lote_label  = d.config && d.config.lote_activo ? `Lote ${d.config.lote_activo} activo` : '';
+    const _la = d.config && d.config.lote_activo;
+    const _la_conf = d.config && d.config.lote_activo_confirmado;
+    const lote_label = _la
+      ? `Lote ${_la} ${_la_conf ? '<span title="Lote confirmado en DB" style="color:var(--cc-green)">✓</span>' : '<span title="Lote previsto (sin confirmación DB)" style="color:var(--cc-text-3);font-size:10px">previsto</span>'} activo`
+      : '';
     const jornada_est = h.jornada_estado || 'pendiente';
     const jornada_lbl = {
       pendiente:                   '',
@@ -617,7 +621,13 @@ const CCViews = {
         if (day.weekend) return `<div class="cc-cal-day weekend"><div class="cc-cal-day-num">${day.d}</div></div>`;
         if (day.holiday) return `<div class="cc-cal-day holiday"><div class="cc-cal-day-num">${day.d}</div><div class="cc-cal-day-lote" style="font-size:9px;color:var(--cc-text-3)">${CCUtils.esc(day.holiday)}</div></div>`;
         const isToday = day.hoy;
-        const lote = day.lote ? `Lote ${day.lote}` : '';
+        // lote_en_db=true → lote confirmado (existe en DB), false → solo previsto en calendario
+        const lote = day.lote
+          ? (day.lote_en_db ? `Lote ${day.lote} ✓` : `Lote ${day.lote}`)
+          : '';
+        const loteCls = day.lote
+          ? (day.lote_en_db ? '' : ' cc-cal-day-lote-planned')
+          : '';
         let estadoCls = '', estadoTxt = '';
         switch (day.estado) {
           case 'completada':       estadoCls = 'cc-cal-pill-ok';    estadoTxt = 'Completo'; break;
@@ -635,7 +645,7 @@ const CCViews = {
         const progStr = enviados > 0 ? `${CCUtils.num(enviados)}` : '';
         return `<div class="cc-cal-day${isToday?' today':''}" onclick="CC.Views._showDayDetail(${JSON.stringify(day).replace(/"/g,'&quot;')})">
           <div class="cc-cal-day-num">${day.d}</div>
-          ${lote ? `<div class="cc-cal-day-lote">${CCUtils.esc(lote)}</div>` : ''}
+          ${lote ? `<div class="cc-cal-day-lote${loteCls}" title="${day.lote_en_db ? 'Lote confirmado en DB' : 'Lote previsto en calendario (sin confirmación DB)'}">${CCUtils.esc(lote)}</div>` : ''}
           ${progStr ? `<div class="cc-cal-day-count">${progStr}</div>` : ''}
           ${estadoTxt ? `<span class="cc-cal-pill ${estadoCls}">${estadoTxt}</span>` : ''}
         </div>`;
@@ -836,9 +846,14 @@ const CCViews = {
       }).join('');
 
       // Parámetros efectivos
-      const motorLbl = cfg.motor_mensual_activo
-        ? 'Mensual A/B activo'
-        : (cfg.motor_diario_activo ? 'Diario' + (cfg.seleccion_empresarial ? ' + selector empresarial' : '') : 'Desconocido');
+      // motor_diario_activo / motor_mensual_activo pueden ser null (sin confirmación del worker)
+      const motorLbl = (cfg.motor_diario_activo === null || cfg.motor_diario_activo === undefined)
+        ? 'Sin confirmación del worker'
+        : cfg.motor_mensual_activo
+          ? 'Mensual A/B activo'
+          : cfg.motor_diario_activo
+            ? 'Diario (confirmado por actividad en DB)'
+            : 'Sin actividad reciente (últimos 30d)';
       const params = [
         ['Motor activo',          motorLbl],
         ['Emails / jornada',      CCUtils.num(cfg.emails_por_jornada_total||cfg.emails_por_jornada||75) + ' (total autoritativo)'],
@@ -1088,7 +1103,7 @@ const CCViews = {
       <div class="cc-ebr">
         ${CCUtils.dot(b.estado)}
         <span class="cc-ebr-email">${CCUtils.esc(b.email)}</span>
-        <span class="cc-ebr-pct">${(b.tasa_aceptacion_pct||0).toFixed(1)}%</span>
+        <span class="cc-ebr-pct" title="${b.gmail_id_disponible ? 'Basado en gmail_message_id' : 'Sin gmail_message_id en el período — valor no disponible'}">${b.gmail_id_disponible ? (b.tasa_aceptacion_pct||0).toFixed(1) + '%' : '—'}</span>
         ${b.alerta ? `<span class="cc-ebr-alerta">${CCUtils.esc(b.alerta)}</span>` : ''}
       </div>`).join('');
 

@@ -229,21 +229,23 @@ class TestC03EmpresasUnicas:
             assert campo in d, f"Falta campo {campo!r} en /metricas"
 
     def test_dominio_publico_excluido_de_empresas_estimadas(self, _auth):
-        """gmail.com no debe contarse como empresa estimada (empresa_estimada_por_dominio)."""
-        # Ingestar comunicación con dominio público (sin RUC)
+        """gmail.com no debe contarse como empresa estimada.
+        destinatarios_dominio_publico = comunicaciones individuales, no dominios distintos.
+        """
+        # Ingestar 2 comunicaciones con gmail.com (sin RUC) → esperamos ≥2 en destinatarios
         _ingest(_auth, [
-            _make_comm("c03_pub1", _DIARIO_LOTE, item_id=5001,
-                       email="persona@gmail.com")
+            _make_comm("c03_pub1", _DIARIO_LOTE, item_id=5001, email="persona1@gmail.com"),
+            _make_comm("c03_pub2", _DIARIO_LOTE, item_id=5002, email="persona2@gmail.com"),
         ])
         r = _auth.get("/api/campanas/metricas")
         d = r.get_json()
-        # El conteo de empresas estimadas no incluye dominios públicos
-        # Si solo hay comunicaciones con gmail.com (sin RUC) → estimadas=0
-        # No podemos garantizar 0 porque puede haber datos de otros tests,
-        # pero sí verificar que destinatarios_dominio_publico >= 1
-        assert d["destinatarios_dominio_publico"] >= 1, (
-            "Se esperaba al menos 1 registro en dominio público"
+        # destinatarios_dominio_publico debe reflejar comunicaciones, no dominios únicos
+        assert d["destinatarios_dominio_publico"] >= 2, (
+            f"Se esperaban ≥2 destinatarios en dominio público, got {d['destinatarios_dominio_publico']}"
         )
+        # Empresas estimadas NO debe incluir gmail.com
+        # La clave es que el conteo de comunicaciones sea mayor que el de dominios distintos
+        # (aquí ambas comunicaciones son del mismo dominio gmail.com)
 
 
 # ── C04: aceptacion_disponible ────────────────────────────────────────────────
