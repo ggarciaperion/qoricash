@@ -74,6 +74,69 @@ _BANDEJAS_EMAIL      = {
     "info":     "info@qoricash.pe",
 }
 
+# Dominios de correo público — no identifican empresa, se excluyen del conteo RUC+dominio.
+# Fuente única para todos los endpoints (metricas, concentracion, entregabilidad).
+_DOMINIOS_PUBLICOS_SET = {
+    "gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
+    "icloud.com", "live.com", "yahoo.es", "hotmail.es",
+    "me.com", "msn.com", "googlemail.com",
+}
+
+
+def _empresas_periodo(desde: datetime) -> dict:
+    """
+    Calcula empresas únicas para un período con criterio uniforme:
+      - RUC únicos (identificación directa)
+      - Dominios corporativos únicos sin RUC (fallback), excluyendo dominios ya
+        representados por algún RUC para evitar doble-conteo.
+      - Destinatarios en dominios públicos: comunicaciones individuales (no dominios).
+
+    Retorna: {rucs, corp_dominios, empresas_unicas, destinatarios_publicos}
+    Usar este helper en TODOS los endpoints para garantizar coherencia.
+    """
+    rucs = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.ruc))
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.isnot(None),
+    ).scalar() or 0
+
+    # Dominios ya cubiertos por al menos un RUC → no contar otra vez vía dominio
+    _doms_con_ruc = {d for (d,) in db.session.query(
+        func.distinct(CampanaComunicacion.email_dominio)
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.isnot(None),
+        CampanaComunicacion.email_dominio.isnot(None),
+    ).all() if d}
+
+    # Dominios únicos sin RUC → corporativos que no estén ya cubiertos por RUC
+    _doms_sin_ruc = db.session.query(
+        func.distinct(CampanaComunicacion.email_dominio)
+    ).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.is_(None),
+        CampanaComunicacion.email_dominio.isnot(None),
+    ).all()
+    corp_dominios = sum(
+        1 for (d,) in _doms_sin_ruc
+        if d and d.lower() not in _DOMINIOS_PUBLICOS_SET and d not in _doms_con_ruc
+    )
+
+    # Comunicaciones individuales a dominios públicos (gmail/hotmail/etc.) sin RUC
+    dest_publicos = db.session.query(func.count(CampanaComunicacion.id)).filter(
+        CampanaComunicacion.recibido_at >= desde,
+        CampanaComunicacion.ruc.is_(None),
+        CampanaComunicacion.email_dominio.in_(list(_DOMINIOS_PUBLICOS_SET)),
+    ).scalar() or 0
+
+    return {
+        "rucs":                   rucs,
+        "corp_dominios":          corp_dominios,
+        "empresas_unicas":        rucs + corp_dominios,
+        "destinatarios_publicos": dest_publicos,
+    }
+
 # Feriados nacionales peruanos para cómputo de días hábiles
 _PERU_HOLIDAYS: dict = {
     (2026, 1,  1): "Año Nuevo",
@@ -137,13 +200,44 @@ def _get_working_days(year: int, month: int) -> list:
     return result
 
 
-def _lote_activo_hoy() -> Optional[str]:
-    """Retorna 'A' o 'B' según alternancia del día hábil de hoy, o None."""
+def _lote_activo_hoy() -> dict:
+    """Retorna información del lote activo de hoy.
+
+    Prioriza evidencia en DB (lote diario con fecha_hoy en lote_id).
+    Si no hay evidencia en DB, usa el calendario teórico (alternancia A/B).
+
+    Retorna dict con:
+        letra:       'A' | 'B' | None
+        lote_id:     id real si confirmado, None si solo teórico
+        confirmado:  True si existe en DB, False si es solo calendario
+    """
+    import re as _re_lote
     today = date.today()
+    today_str = today.isoformat()
+
+    # Buscar lote diario en DB con fecha de hoy en lote_id
+    try:
+        lotes_hoy = (
+            CampanaLote.query
+            .filter(
+                CampanaLote.lote_id.like(f"{today_str}%"),
+                CampanaLote.es_mensual == False,  # noqa: E712
+            )
+            .order_by(desc(CampanaLote.ultima_comunicacion_at))
+            .first()
+        )
+        if lotes_hoy:
+            partes = lotes_hoy.lote_id.rsplit("-", 1)
+            letra_db = partes[-1].upper() if len(partes) > 1 and len(partes[-1]) <= 2 else None
+            return {"letra": letra_db, "lote_id": lotes_hoy.lote_id, "confirmado": True}
+    except Exception:
+        pass
+
+    # Fallback: calendario teórico (no confirmado por DB)
     for d, lote in _get_working_days(today.year, today.month):
         if d == today:
-            return lote
-    return None
+            return {"letra": lote, "lote_id": None, "confirmado": False}
+    return {"letra": None, "lote_id": None, "confirmado": False}
 
 
 def _relative_time(dt: Optional[datetime]) -> Optional[str]:
@@ -191,10 +285,12 @@ _LIMA_OFFSET      = timedelta(hours=-5)
 
 
 def _get_tc():
-    """Retorna dict con tipo de cambio actual desde ExchangeRate.
+    """Retorna dict con tipo de cambio actual desde ExchangeRate (precio comercial).
 
+    Fuente: ExchangeRate — precio comercial QoriCash fijado por traders.
+    Distinto de DatatecRate (precio interbancario DATATEC de referencia).
+    El worker usa su propia copia sincronizada desde la API a las 08:50 Lima.
     Umbral de vigencia: 45 min — alineado con el worker (TC_FRESHNESS_HOURS=0.75).
-    Fecha mostrada en hora Lima para evitar confusión UTC vs Lima.
     """
     try:
         from app.models.exchange_rate import ExchangeRate
@@ -210,7 +306,6 @@ def _get_tc():
             buy  = float(tc.buy_rate)
             sell = float(tc.sell_rate)
             if age_min < 0:
-                # Timestamp en el futuro — dato inválido, tratar como stale
                 estado_tc = "stale"
             elif age_min < _TC_FRESHNESS_MIN:
                 estado_tc = "vigente"
@@ -218,16 +313,31 @@ def _get_tc():
                 estado_tc = "desactualizado"
             else:
                 estado_tc = "stale"
+            # DatatecRate (interbancario de referencia) para comparación informativa
+            tc_ref = None
+            try:
+                from app.models.datatec_rate import DatatecRate
+                dt = DatatecRate.query.first()
+                if dt and float(dt.compra) > 0:
+                    tc_ref = {
+                        "compra": float(dt.compra),
+                        "venta":  float(dt.venta),
+                        "fuente": "DATATEC (interbancario referencia)",
+                    }
+            except Exception:
+                pass
             return {
-                "compra":       buy,
-                "venta":        sell,
-                "compra_label": f"{buy:.4f}",
-                "venta_label":  f"{sell:.4f}",
-                "fecha":        tc_dt_lima.strftime("%-d/%-m/%Y"),
-                "vigente":      estado_tc == "vigente",
-                "estado_tc":    estado_tc,
-                "age_minutes":  round(age_min, 1),
-                "ultima":       _relative_time(tc_dt),
+                "compra":        buy,
+                "venta":         sell,
+                "compra_label":  f"{buy:.4f}",
+                "venta_label":   f"{sell:.4f}",
+                "fecha":         tc_dt_lima.strftime("%-d/%-m/%Y"),
+                "vigente":       estado_tc == "vigente",
+                "estado_tc":     estado_tc,
+                "age_minutes":   round(age_min, 1),
+                "ultima":        _relative_time(tc_dt),
+                "fuente":        "ExchangeRate (precio comercial QoriCash)",
+                "tc_referencia": tc_ref,
             }
     except Exception:
         try:
@@ -238,6 +348,8 @@ def _get_tc():
         "compra": None, "venta": None, "fecha": None,
         "vigente": False, "estado_tc": "no_disponible",
         "age_minutes": None, "ultima": None,
+        "fuente": "ExchangeRate (precio comercial QoriCash)",
+        "tc_referencia": None,
     }
 
 
@@ -376,7 +488,11 @@ def campana_status():
             "ejecucion_pct":        ejecucion_pct,        # % basado en realizados/programados
         },
         "config": {
-            "lote_activo": lote_activo,
+            # lote_activo: letra 'A'/'B'/None para display (compatibilidad JS)
+            "lote_activo":           lote_activo.get("letra"),
+            # Información extendida del lote activo
+            "lote_activo_confirmado": lote_activo.get("confirmado", False),
+            "lote_activo_lote_id":    lote_activo.get("lote_id"),
         },
         "bandejas":       bandejas_data,
         "campaign_paused": campaign_paused,
@@ -405,31 +521,35 @@ def campana_metricas():
         CampanaComunicacion.recibido_at >= mes_start
     ).scalar() or 0
 
-    # Aceptados (gmail_message_id presente)
+    # Aceptados (gmail_message_id presente — confirmación de procesamiento Gmail)
+    # Nota: ausencia de gmail_message_id ≠ rechazo; puede ser que el worker no lo almacenara.
     emails_aceptados = db.session.query(func.count(CampanaComunicacion.id)).filter(
         CampanaComunicacion.recibido_at >= mes_start,
         CampanaComunicacion.gmail_message_id.isnot(None),
     ).scalar() or 0
+    # aceptacion_disponible: True solo si hay evidencia real de aceptación por Gmail
+    aceptacion_disponible = emails_aceptados > 0
 
     # Rebotados
     emails_rebotados = db.session.query(func.count(CampanaRebote.id)).filter(
         CampanaRebote.recibido_at >= mes_start
     ).scalar() or 0
 
-    # Empresas únicas: RUC cuando disponible (post-migración), dominio como fallback
-    _rucs_con_datos = db.session.query(
-        func.count(func.distinct(CampanaComunicacion.ruc))
-    ).filter(
+    # Empresas únicas: criterio uniforme via _empresas_periodo (evita doble-conteo RUC+dominio).
+    # Ver _DOMINIOS_PUBLICOS_SET para dominios excluidos del fallback.
+    _emp = _empresas_periodo(mes_start)
+    _rucs_identificados    = _emp["rucs"]
+    _doms_corporativos     = _emp["corp_dominios"]
+    empresas_unicas        = _emp["empresas_unicas"]
+    _destinatarios_dom_pub = _emp["destinatarios_publicos"]
+
+    # Cobertura de identificación
+    _total_registros_mes = emails_enviados  # mismo conjunto
+    _registros_con_ruc = db.session.query(func.count(CampanaComunicacion.id)).filter(
         CampanaComunicacion.recibido_at >= mes_start,
         CampanaComunicacion.ruc.isnot(None),
     ).scalar() or 0
-    _doms_sin_ruc = db.session.query(
-        func.count(func.distinct(CampanaComunicacion.email_dominio))
-    ).filter(
-        CampanaComunicacion.recibido_at >= mes_start,
-        CampanaComunicacion.ruc.is_(None),
-    ).scalar() or 0
-    empresas_unicas = _rucs_con_datos + _doms_sin_ruc
+    cobertura_ruc_pct = round(_registros_con_ruc * 100.0 / _total_registros_mes, 1) if _total_registros_mes else 0.0
 
     # Dominios únicos
     dominios_unicos = db.session.query(
@@ -524,6 +644,19 @@ def campana_metricas():
         "emails_capacidad_mes":           emails_capacidad_mes,           # jornadas_habiles_mes × emails_por_jornada
         # Empresas / dominios
         "empresas_unicas":             empresas_unicas,
+        # Desglose de identidad empresarial
+        "empresas_identificadas_por_ruc": _rucs_identificados,
+        "empresas_estimadas_por_dominio": _doms_corporativos,
+        # destinatarios_dominio_publico = comunicaciones individuales (no dominios distintos)
+        # 6 mensajes a gmail.com = 6 destinatarios sin identificar, no 1 dominio público
+        "destinatarios_dominio_publico":  _destinatarios_dom_pub,
+        "cobertura_ruc_pct":           cobertura_ruc_pct,
+        "identidad_nota": (
+            "empresas_unicas = RUC únicos + dominios corporativos únicos (sin RUC y sin doble-conteo). "
+            "Dominios ya representados por RUC no se cuentan como empresa adicional. "
+            "Dominios públicos (gmail/hotmail/etc.) no identifican empresa. "
+            "destinatarios_dominio_publico = comunicaciones individuales, no dominios distintos."
+        ),
         "dominios_unicos":             dominios_unicos,
         "concentracion_top3_pct":      conc_top3_pct,
         "frecuencia_promedio":         frecuencia,
@@ -533,6 +666,9 @@ def campana_metricas():
         "emails_programados":          programados_total,
         "emails_pendientes":           emails_pendientes,
         "emails_aceptados":            emails_aceptados,
+        "sin_evidencia_historica":     emails_enviados - emails_aceptados,
+        "cobertura_documental_pct":    round(emails_aceptados * 100.0 / emails_enviados, 1) if emails_enviados else 0.0,
+        "aceptacion_disponible":       aceptacion_disponible,
         "emails_rebotados":            emails_rebotados,
         "emails_respondidos":          emails_respondidos,
         "respondidos_disponible":      True,
@@ -651,7 +787,7 @@ def listar_lotes():
             "proximo_envio":        proximo,
         }
 
-    # Encuentra lotes A y B del mes actual
+    # Encuentra lotes A y B del mes actual (solo mensuales cm_YYYYMM_a/b)
     lote_a_obj = next(
         (l for l in lotes if l.es_mensual and l.letra == "A"), None
     )
@@ -659,12 +795,62 @@ def listar_lotes():
         (l for l in lotes if l.es_mensual and l.letra == "B"), None
     )
 
+    # Lotes diarios: formato YYYY-MM-DD[-sufijo] (es_mensual=False)
+    # Se muestran como tabla cuando no existen lotes mensuales.
+    def _diario_view(lote_obj: CampanaLote) -> dict:
+        """Vista resumida de un lote diario para tabla de jornadas."""
+        lid = lote_obj.lote_id  # e.g. "2026-12-17-A"
+        # Extraer fecha del lote_id (primeros 10 chars si empieza con YYYY-MM-DD)
+        import re as _re
+        _m = _re.match(r'^(\d{4}-\d{2}-\d{2})', lid)
+        fecha_diario = _m.group(1) if _m else None
+        # Letra efectiva: último segmento tras el último guión
+        partes = lid.rsplit("-", 1)
+        letra_diaria = partes[-1].upper() if len(partes) > 1 and len(partes[-1]) <= 2 else None
+
+        estado_map = {
+            "en_progreso": "saludable",
+            "completado":  "saludable",
+            "pendiente":   "pendiente",
+            "pausado":     "observacion",
+            "error":       "riesgo_elevado",
+            "cancelado":   "suspendida",
+        }
+        return {
+            "lote_id":           lote_obj.lote_id,
+            "fecha":             fecha_diario,
+            "letra_diaria":      letra_diaria,
+            "estado":            lote_obj.estado,
+            "estado_ui":         estado_map.get(lote_obj.estado or "", "pendiente"),
+            "emails_enviados":   lote_obj.local_comunicaciones,
+            "jornadas":          lote_obj.local_jornadas,
+            "rebotes_hard":      lote_obj.local_rebotes_hard,
+            "rebotes_soft":      lote_obj.local_rebotes_soft,
+            "respuestas_positivas": lote_obj.local_respuestas_pos,
+            "retiros":           lote_obj.local_retiros,
+            "worker_total_elegibles": lote_obj.worker_total_elegibles,
+            "tasa_rebote_pct":   lote_obj.tasa_rebote_pct(),
+            "primera_comunicacion_at": (
+                lote_obj.primera_comunicacion_at.isoformat()
+                if lote_obj.primera_comunicacion_at else None
+            ),
+            "ultima_comunicacion_at": (
+                lote_obj.ultima_comunicacion_at.isoformat()
+                if lote_obj.ultima_comunicacion_at else None
+            ),
+        }
+
+    lotes_diarios = [_diario_view(l) for l in lotes if not l.es_mensual]
+    hay_mensuales = lote_a_obj is not None or lote_b_obj is not None
+
     return jsonify({
-        "ok":     True,
-        "lotes":  [l.to_dict() for l in lotes],
-        "total":  len(lotes),
-        "lote_a": _lote_view(lote_a_obj, "A"),
-        "lote_b": _lote_view(lote_b_obj, "B"),
+        "ok":             True,
+        "lotes":          [l.to_dict() for l in lotes],
+        "total":          len(lotes),
+        "lote_a":         _lote_view(lote_a_obj, "A"),
+        "lote_b":         _lote_view(lote_b_obj, "B"),
+        "lotes_diarios":  lotes_diarios,
+        "hay_mensuales":  hay_mensuales,
         "jornadas_totales": jornadas_totales,
     }), 200
 
@@ -698,6 +884,50 @@ def campana_calendario():
     else:
         mes_end_str = f"{anio:04d}-{mes+1:02d}-01"
 
+    # Lotes diarios existentes en DB para el mes (para lote_en_db por día)
+    _lotes_del_mes = db.session.query(CampanaLote.lote_id).filter(
+        CampanaLote.lote_id >= mes_start_str,
+        CampanaLote.lote_id < mes_end_str,
+        CampanaLote.es_mensual == False,  # noqa: E712
+    ).all()
+    _fechas_con_lote = set()
+    _letras_confirmadas: dict = {}   # date_str → letra real del lote en DB (p.ej. 'A')
+    import re as _re_cal
+    for (lid,) in _lotes_del_mes:
+        _m = _re_cal.match(r'^(\d{4}-\d{2}-\d{2})', lid)
+        if _m:
+            _fechas_con_lote.add(_m.group(1))
+        # Extraer letra del sufijo: '2026-12-18-A' → 'A'
+        _m2 = _re_cal.match(r'^(\d{4}-\d{2}-\d{2})-([A-Za-z])$', lid)
+        if _m2:
+            _letras_confirmadas[_m2.group(1)] = _m2.group(2).upper()
+
+    # Conteos reales por bloque para hoy (usando enviado_en Lima).
+    # Solo se calculan para el día actual dentro del mes consultado.
+    # Para días pasados no existe desglose por bloque sin consultas adicionales
+    # por día × bloque — se muestra None (sin datos desagregados).
+    _bloques_hoy_counts: dict = {}  # bloque_start_min → count | None
+    _LIMA_OFF_CAL = timedelta(hours=5)   # Lima → UTC: Lima + 5h = UTC
+    if anio == today.year and mes == today.month:
+        for _bi, _bt in enumerate(_BLOQUES_HORARIOS):
+            _bm = int(_bt.split(":")[0]) * 60 + int(_bt.split(":")[1])
+            if _bi + 1 < len(_BLOQUES_HORARIOS):
+                _next = _BLOQUES_HORARIOS[_bi + 1]
+                _fm = int(_next.split(":")[0]) * 60 + int(_next.split(":")[1])
+            else:
+                _fm = _bm + 60
+            _bl_utc_s = datetime(today.year, today.month, today.day, _bm // 60, _bm % 60) + _LIMA_OFF_CAL
+            _bl_utc_e = datetime(today.year, today.month, today.day, _fm // 60, _fm % 60) + _LIMA_OFF_CAL
+            try:
+                _cnt = db.session.query(func.count(CampanaComunicacion.id)).filter(
+                    CampanaComunicacion.fecha_jornada == today.isoformat(),
+                    CampanaComunicacion.enviado_en >= _bl_utc_s,
+                    CampanaComunicacion.enviado_en <  _bl_utc_e,
+                ).scalar() or 0
+                _bloques_hoy_counts[_bm] = _cnt
+            except Exception:
+                _bloques_hoy_counts[_bm] = None
+
     comms_por_dia = dict(
         db.session.query(
             CampanaComunicacion.fecha_jornada,
@@ -717,10 +947,11 @@ def campana_calendario():
     # start_offset ya está en 0=Lun listo para el grid
 
     # Jornada completada = alcanzó la cuota declarada (_EMAILS_POR_JORNADA).
-    # Una jornada con 15 enviados sobre 75 no es "completada" aunque haya cerrado el horario.
+    # Se incluye hoy (d <= today) si ya alcanzó la cuota — no excluir el día actual.
+    # La condición d <= today evita que jornadas completadas hoy queden sin contar.
     jornadas_completadas = sum(
         1 for d, _ in working_days
-        if d < today and comms_por_dia.get(d.isoformat(), 0) >= _EMAILS_POR_JORNADA
+        if d <= today and comms_por_dia.get(d.isoformat(), 0) >= _EMAILS_POR_JORNADA
     )
 
     _, days_in_month = calendar.monthrange(anio, mes)
@@ -740,8 +971,14 @@ def campana_calendario():
             dias.append({"d": day_num, "holiday": holiday_name, "mes": mes_nombre, "anio": anio})
             continue
 
-        # Día hábil: determinar lote y estado del día
-        lote_letra = next((l for wd, l in working_days if wd == d), None)
+        # Día hábil: letra real del lote (DB si existe, teórica si no hay confirmación).
+        # Prioridad DB: si '2026-12-18-A' está registrado, usar 'A' aunque el calendario
+        # alternante predijera 'B'.
+        d_str = d.isoformat()
+        if d_str in _letras_confirmadas:
+            lote_letra = _letras_confirmadas[d_str]
+        else:
+            lote_letra = next((l for wd, l in working_days if wd == d), None)
         enviados = comms_por_dia.get(d.isoformat(), 0)
 
         # Determinar estado del día con semántica precisa:
@@ -796,17 +1033,24 @@ def campana_calendario():
         # Detalle de bloques (para modal on-click en el frontend)
         bloques_detalle = []
         for bl_idx, bloque_t in enumerate(_BLOQUES_HORARIOS):
+            _bm_det = int(bloque_t.split(":")[0]) * 60 + int(bloque_t.split(":")[1])
             if d < today:
                 bl_estado = "completo" if enviados > 0 else "sin_datos"
             elif d == today:
-                h, m = map(int, bloque_t.split(":"))
-                bl_estado = "completo" if h * 60 + m < lima_min else "programado"
+                bl_estado = "completo" if _bm_det < lima_min else "programado"
             else:
                 bl_estado = "programado"
+            # Enviados por bloque: solo disponible para hoy con datos reales (enviado_en).
+            # Para días pasados no existe desglose por bloque sin consultas adicionales —
+            # mostrar None en lugar de una distribución uniforme inventada (÷4=18 ≠ 75).
+            if bl_estado == "completo" and d == today:
+                bl_enviados = _bloques_hoy_counts.get(_bm_det)  # real o None si falla
+            else:
+                bl_enviados = None  # sin datos desagregados por bloque
             bloques_detalle.append({
                 "horario": bloque_t,
                 "estado":  bl_estado,
-                "enviados": (enviados // len(_BLOQUES_HORARIOS)) if bl_estado == "completo" else 0,
+                "enviados": bl_enviados,
             })
 
         dias.append({
@@ -815,6 +1059,7 @@ def campana_calendario():
             "holiday":            None,
             "hoy":                is_today,
             "lote":               lote_letra,
+            "lote_en_db":         d.isoformat() in _fechas_con_lote,
             "estado":             estado_dia,
             "enviados":           enviados,
             "bloques_completados": bloques_completados_hoy if d == today else (len(_BLOQUES_HORARIOS) if (d < today and enviados > 0) else 0),
@@ -1136,14 +1381,32 @@ def entregabilidad():
         tasa_ace = _pct(ace_b, env_b)
         bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
         estado_bj = (bj.worker_estado if bj else None) or "activo"
+        # Cobertura documental: fracción de comunicaciones con gmail_message_id.
+        # Escenario mixto productivo (18/12): 21 con ID + 75 sin ID histórico = parcial.
+        sin_evidencia_b  = env_b - ace_b
+        cobertura_doc_b  = _pct(ace_b, env_b)
+        gmail_id_disponible_b = ace_b > 0
+        # alerta_bj de aceptación Gmail: no implementada.
+        # gmail_message_id presente confirma procesamiento por la API de Gmail;
+        # su ausencia no implica rechazo — puede ser que el Worker no haya almacenado el ID.
+        # No existe fuente independiente (p.ej. webhook de feedback de Gmail) que permita
+        # distinguir rechazos reales de datos históricos incompletos.
+        # Las alertas operativas reales (rebotes hard/soft, reputación, supresiones)
+        # provienen de campana_rebotes (eventos del Worker) y se exponen en tasa_rebote_*,
+        # no en este campo. Mientras no exista esa fuente, alerta_bj se mantiene en None.
         alerta_bj = None
-        if tasa_ace < 90 and env_b > 50:
-            alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
         bandejas_entrega.append({
-            "email":               email,
-            "estado":              estado_bj,
-            "tasa_aceptacion_pct": tasa_ace,
-            "alerta":              alerta_bj,
+            "email":                     email,
+            "estado":                    estado_bj,
+            # Desglose de cobertura documental
+            "comunicaciones":            env_b,
+            "aceptaciones_documentadas": ace_b,
+            "sin_evidencia_historica":   sin_evidencia_b,
+            "cobertura_documental_pct":  cobertura_doc_b,
+            # Métricas derivadas
+            "tasa_aceptacion_pct":       tasa_ace,
+            "gmail_id_disponible":       gmail_id_disponible_b,
+            "alerta":                    alerta_bj,
         })
 
     # Dominios con incidencias (rebotes por dominio)
@@ -1216,6 +1479,14 @@ def entregabilidad():
         "supresiones": {"total": 0},
         "bandejas":           bandejas_entrega,
         "dominios_incidencia": dominios_incidencia,
+        # Cobertura documental global (agregado de todas las bandejas)
+        # Escenario mixto: total_enviados incluye comunicaciones con y sin gmail_message_id.
+        # aceptaciones_documentadas ≠ total_enviados cuando hay periodos sin cobertura histórica.
+        "aceptaciones_documentadas_total": sum(b["aceptaciones_documentadas"] for b in bandejas_entrega),
+        "sin_evidencia_historica_total":   sum(b["sin_evidencia_historica"]   for b in bandejas_entrega),
+        "cobertura_documental_global_pct": round(
+            sum(b["aceptaciones_documentadas"] for b in bandejas_entrega) * 100.0 / total_enviados, 1
+        ) if total_enviados else 0.0,
     }), 200
 
 
@@ -1238,7 +1509,13 @@ def campana_concentracion():
             CampanaComunicacion.recibido_at >= desde
         ).scalar() or 0
 
-        empresas = db.session.query(
+        # Empresas contactadas: mismo criterio que metricas — _empresas_periodo garantiza coherencia.
+        # Evita doble-conteo RUC+dominio y usa _DOMINIOS_PUBLICOS_SET consistente.
+        _emp_c = _empresas_periodo(desde)
+        empresas = _emp_c["empresas_unicas"]
+
+        # Total de destinatarios (comunicaciones individuales)
+        destinatarios = db.session.query(
             func.count(func.distinct(CampanaComunicacion.worker_item_id))
         ).filter(CampanaComunicacion.recibido_at >= desde).scalar() or 0
 
@@ -1260,12 +1537,8 @@ def campana_concentracion():
         top3_sum = sum(r.n for r in top_rows[:3]) if top_rows else 0
         conc_top3 = round(top3_sum * 100.0 / total, 1) if total else 0.0
 
-        _PERSONAL_DOMAINS = {"gmail.com", "hotmail.com", "outlook.com", "yahoo.com",
-                              "icloud.com", "live.com", "yahoo.es", "hotmail.es",
-                              "me.com", "msn.com"}
-
         def _dom_tipo(dom):
-            return "Personal" if (dom or "").lower() in _PERSONAL_DOMAINS else "Corporativo"
+            return "Personal" if (dom or "").lower() in _DOMINIOS_PUBLICOS_SET else "Corporativo"
 
         if conc_top3 >= 30:
             estado = "riesgo_elevado"
@@ -1278,14 +1551,15 @@ def campana_concentracion():
 
         if total == 0:
             return {"concentracion_top3_pct": 0.0, "empresas_contactadas": 0,
-                    "dominios_unicos": 0, "estado": "sin_datos",
+                    "destinatarios": 0, "dominios_unicos": 0, "estado": "sin_datos",
                     "top_dominios": [], "nota": "Sin envíos en el período."}
 
         return {
-            "concentracion_top3_pct": conc_top3,
-            "empresas_contactadas":   empresas,
-            "dominios_unicos":        dominios,
-            "estado":                 estado,
+            "concentracion_top3_pct":  conc_top3,
+            "empresas_contactadas":    empresas,     # RUC + dominios corporativos únicos
+            "destinatarios":           destinatarios, # worker_item_id únicos (contactos)
+            "dominios_unicos":         dominios,
+            "estado":                  estado,
             "top_dominios": [
                 {
                     "dominio": r.email_dominio or "(sin dominio)",
@@ -1324,13 +1598,47 @@ def campana_config():
     today = date.today()
     working_days = _get_working_days(today.year, today.month)
     jornadas_mes = len(working_days)
-    emails_por_jornada = _EMAILS_POR_JORNADA
-    total_bloques = len(_BLOQUES_HORARIOS)
-    emails_por_bloque = emails_por_jornada // total_bloques
+    emails_por_jornada = _EMAILS_POR_JORNADA       # 75 — total diario authoritative
+    total_bloques = len(_BLOQUES_HORARIOS)          # 4
+    emails_por_bloque_nominal = emails_por_jornada // total_bloques  # 18 (∑=72, no 75)
+    emails_por_bloque = emails_por_bloque_nominal   # alias de compatibilidad
+
+    # Estado del motor: inferido de actividad real en DB (últimos 30 días).
+    # Flask y Worker son servicios Render independientes con entornos separados —
+    # NO usar env vars de Flask para inferir configuración del Worker.
+    # Si no hay evidencia en DB, se expone None → "Sin confirmación del worker".
+    _fecha_30d_ago = datetime.now(timezone.utc) - timedelta(days=30)
+    _total_lotes_db = db.session.query(func.count(CampanaLote.id)).scalar() or 0
+    if _total_lotes_db == 0:
+        # DB vacía → no hay evidencia; ambos motores desconocidos
+        _motor_diario_activo   = None
+        _motor_mensual_activo  = None
+    else:
+        # Buscar actividad en los últimos 30d por ultima_comunicacion_at O creado_en_flask_at
+        # (lotes sin comunicaciones tienen ultima_comunicacion_at=None)
+        _lotes_diarios_30d = db.session.query(func.count(CampanaLote.id)).filter(
+            CampanaLote.es_mensual == False,  # noqa: E712
+            (
+                (CampanaLote.ultima_comunicacion_at >= _fecha_30d_ago) |
+                (CampanaLote.creado_en_flask_at >= _fecha_30d_ago)
+            ),
+        ).scalar() or 0
+        _lotes_mensuales_30d = db.session.query(func.count(CampanaLote.id)).filter(
+            CampanaLote.es_mensual == True,  # noqa: E712
+            (
+                (CampanaLote.ultima_comunicacion_at >= _fecha_30d_ago) |
+                (CampanaLote.creado_en_flask_at >= _fecha_30d_ago)
+            ),
+        ).scalar() or 0
+        _motor_diario_activo  = _lotes_diarios_30d > 0
+        _motor_mensual_activo = _lotes_mensuales_30d > 0
+    # seleccion_empresarial no es verificable desde Flask sin API del worker
+    _seleccion_empresarial = None  # sin_confirmacion_worker
 
     # Estado de cada bloque según hora Lima
     now = datetime.now(timezone.utc)
     lima_min = (now.hour * 60 + now.minute - 300) % 1440
+    hoy_str = today.isoformat()
 
     def _bloque_min(t: str) -> int:
         h, m = map(int, t.split(":"))
@@ -1344,19 +1652,39 @@ def campana_config():
         else:
             fin_min = bm + 60
         fin_str = f"{fin_min // 60:02d}:{fin_min % 60:02d}"
-        # Estado: completado (ya pasó), en_progreso (en ventana ±15 min), programado (futuro)
         if bm < lima_min:
             estado = "completado"
         elif bm <= lima_min + 15:
             estado = "en_progreso"
         else:
             estado = "programado"
+
+        # Enviados reales en este bloque (si enviado_en disponible y bloque ya pasó)
+        enviados_bloque = None
+        if estado == "completado":
+            _LIMA_OFF = timedelta(hours=5)  # Lima → UTC: Lima+5h = UTC
+            _bl_lima_start = datetime(today.year, today.month, today.day, bm // 60, bm % 60)
+            _bl_lima_end   = datetime(today.year, today.month, today.day, fin_min // 60, fin_min % 60)
+            _bl_utc_start  = _bl_lima_start + _LIMA_OFF
+            _bl_utc_end    = _bl_lima_end   + _LIMA_OFF
+            try:
+                enviados_bloque = db.session.query(
+                    func.count(CampanaComunicacion.id)
+                ).filter(
+                    CampanaComunicacion.fecha_jornada == hoy_str,
+                    CampanaComunicacion.enviado_en >= _bl_utc_start,
+                    CampanaComunicacion.enviado_en <  _bl_utc_end,
+                ).scalar() or 0
+            except Exception:
+                enviados_bloque = None
+
         bloques.append({
-            "inicio":            t,
-            "fin":               fin_str,
-            "bandejas":          list(_BANDEJAS_EMAIL.keys()),
-            "emails_por_bloque": emails_por_bloque,
-            "estado":            estado,
+            "inicio":                t,
+            "fin":                   fin_str,
+            "bandejas":              list(_BANDEJAS_EMAIL.keys()),
+            "emails_por_bloque":     emails_por_bloque_nominal,  # nominal (∑≠total)
+            "enviados_reales":       enviados_bloque,            # None si no disponible
+            "estado":                estado,
         })
 
     # Feriados del mes en curso
@@ -1368,28 +1696,51 @@ def campana_config():
     ]
 
     return jsonify({
-        "ok":                   True,
-        "bloques":              bloques,
-        "tc_fuente":            "QoriCash",
-        "tc_vigencia_min":      _TC_FRESHNESS_MIN,
-        "tc_umbral_advertencia_min": _TC_FRESHNESS_MIN,
-        "tc_umbral_bloqueo_min": 120,
-        "tc_nota":              f"Vigencia comercial: {_TC_FRESHNESS_MIN} min — worker bloquea envíos. 120 min — stale.",
-        "total_bloques":        total_bloques,
-        "emails_por_jornada":   emails_por_jornada,
-        "emails_por_bloque":    emails_por_bloque,
-        "jornadas_mes":         jornadas_mes,
-        "empresas_por_campana": _EMPRESAS_OBJETIVO,
-        "lotes_por_mes":        2,
-        "alternancia":          "A/B — semanas alternas",
-        "cuota_diaria_global":  _CUOTA_DIARIA_BANDEJA * len(_BANDEJAS_EMAIL),
-        "cuota_por_bandeja":    _CUOTA_DIARIA_BANDEJA,
-        "cuota_mensual_bandeja": _CUOTA_MENSUAL_BANDEJA,
-        "bandejas_activas":     list(_BANDEJAS_EMAIL.keys()),
-        "timezone":             "America/Lima (UTC-5)",
-        "feriados_excluidos":   True,
-        "feriados_mes":         feriados_mes,
-        "modo_operacion":       "solo_lectura" if not __import__('flask').current_app.config.get("CC_WRITE_ENABLED", False) else "escritura",
+        "ok":                        True,
+        "bloques":                   bloques,
+        # TC — umbrales verificados contra SHA be24ed7f (runtime_config.py)
+        # TC_FRESHNESS_HOURS=0.75 → 45 min (is_tc_fresh); _get_tc_validado max_age_min=5 (por envío)
+        "tc_fuente":                 "ExchangeRate (precio comercial QoriCash)",
+        "tc_vigencia_min":           _TC_FRESHNESS_MIN,            # 45 min
+        "tc_umbral_advertencia_min": _TC_FRESHNESS_MIN,            # 45 min — igual que bloqueo
+        "tc_umbral_bloqueo_min":     _TC_FRESHNESS_MIN,            # 45 min (is_tc_fresh)
+        "tc_umbral_por_envio_min":   5,                            # _get_tc_validado max_age_min=5
+        "tc_nota": (
+            f"Worker bloquea outreach si TC > {_TC_FRESHNESS_MIN} min (is_tc_fresh — TC_FRESHNESS_HOURS=0.75). "
+            "Adicionalmente, _get_tc_validado re-sincroniza si age > 5 min antes de cada envío individual. "
+            "Fuente Flask: ExchangeRate (precio comercial, actualizado por traders). "
+            "Fuente Worker: runtime_config en SQLite (syncronizado desde app.qoricash.pe a las 08:50 Lima). "
+            "Una discrepancia entre ambas fuentes es normal si el trader actualizó el TC después del sync matutino."
+        ),
+        # Capacidad
+        "total_bloques":             total_bloques,
+        "emails_por_jornada":        emails_por_jornada,         # 75 — total authoritative
+        "emails_por_jornada_total":  emails_por_jornada,         # alias explícito
+        "emails_por_bloque":         emails_por_bloque_nominal,  # 18 (nominal, ∑=72)
+        "cuota_nota": (
+            f"{_CUOTA_DIARIA_BANDEJA} por bandeja × {len(_BANDEJAS_EMAIL)} bandejas = "
+            f"{emails_por_jornada} emails/jornada. "
+            f"Los {total_bloques} bloques tienen capacidad nominal de {emails_por_bloque_nominal}/bloque "
+            f"(suma={emails_por_bloque_nominal * total_bloques}, diferencia={emails_por_jornada - emails_por_bloque_nominal * total_bloques} se distribuyen en primeros bloques)."
+        ),
+        "jornadas_mes":              jornadas_mes,
+        # Motor activo
+        "motor_diario_activo":       _motor_diario_activo,
+        "motor_mensual_activo":      _motor_mensual_activo,
+        "seleccion_empresarial":     _seleccion_empresarial,
+        # Campaña
+        "empresas_por_campana":      _EMPRESAS_OBJETIVO,
+        "registros_elegibles_nota":  f"{_EMPRESAS_OBJETIVO} registros elegibles en el roster diario (no necesariamente empresas únicas)",
+        "lotes_por_mes":             2 if _motor_mensual_activo else 0,
+        "alternancia":               "A/B — semanas alternas (motor mensual)" if _motor_mensual_activo else "N/A — motor mensual inactivo",
+        "cuota_diaria_global":       _CUOTA_DIARIA_BANDEJA * len(_BANDEJAS_EMAIL),
+        "cuota_por_bandeja":         _CUOTA_DIARIA_BANDEJA,
+        "cuota_mensual_bandeja":     _CUOTA_MENSUAL_BANDEJA,
+        "bandejas_activas":          list(_BANDEJAS_EMAIL.keys()),
+        "timezone":                  "America/Lima (UTC-5)",
+        "feriados_excluidos":        True,
+        "feriados_mes":              feriados_mes,
+        "modo_operacion":            "solo_lectura" if not current_app.config.get("CC_WRITE_ENABLED", False) else "escritura",
     }), 200
 
 
@@ -1516,17 +1867,20 @@ def campana_salud():
     except Exception:
         db.session.rollback()
         ordenes_recientes = []
+    _LIMA_SALUD = timezone(timedelta(hours=-5))
     log_entries = []
     for o in ordenes_recientes:
+        _hora_lima = (
+            o.solicitado_at.astimezone(_LIMA_SALUD).strftime("%H:%M")
+            if o.solicitado_at else "—"
+        )
         log_entries.append({
-            "hora":    o.solicitado_at.strftime("%H:%M") if o.solicitado_at else "—",
+            "hora":    _hora_lima,
             "nivel":   "ok" if o.estado == "confirmada" else "warn",
             "evento":  f"Orden {o.tipo}",
             "detalle": f"Estado: {o.estado}",
         })
     if meta.ultimo_evento_at:
-        from datetime import timedelta as _td
-        _LIMA_SALUD = timezone(timedelta(hours=-5))
         _ultimo_lima_log = meta.ultimo_evento_at.astimezone(_LIMA_SALUD)
         log_entries.insert(0, {
             "hora":    _ultimo_lima_log.strftime("%H:%M"),
@@ -1534,6 +1888,14 @@ def campana_salud():
             "evento":  "Último evento sync",
             "detalle": f"{meta.eventos_procesados} procesados, {meta.eventos_duplicados} dup.",
         })
+
+    # Horario comercial (09:30-17:30 Lima lun-vie)
+    _now_lima_salud = now.astimezone(_LIMA_SALUD)
+    _lima_min_salud = _now_lima_salud.hour * 60 + _now_lima_salud.minute
+    _es_habil_salud = _now_lima_salud.weekday() < 5 and not _peru_holiday(date.today())
+    horario_comercial = (
+        _es_habil_salud and 9 * 60 + 30 <= _lima_min_salud <= 17 * 60 + 30
+    )
 
     # Alertas consolidadas: sólo lo que es realmente una anomalía
     alertas_salud = [s["alerta"] for s in servicios if s.get("alerta")]
@@ -1545,6 +1907,8 @@ def campana_salud():
         "rebotes_permanentes": rebotes_perm_total,
         "supresiones":         retiros_total,
         "log":                log_entries[:20],
+        "horario_comercial":  horario_comercial,
+        "horario_nota":       "09:30–17:30 Lima lun-vie (días hábiles). Ausencia de envíos fuera de horario no indica fallo.",
     }), 200
 
 
@@ -1562,6 +1926,8 @@ def campana_alertas():
 
     alertas = []
     now = datetime.now(timezone.utc)
+    _LIMA_TZ = timezone(timedelta(hours=-5))
+    now_lima = now.astimezone(_LIMA_TZ)
     mes_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
 
     # Alerta: tasa de rebote elevada
@@ -1581,7 +1947,7 @@ def campana_alertas():
             "accion":  "Limpiar lista de destinatarios y verificar dominios con alta incidencia.",
             "icono":   "bi-exclamation-triangle-fill",
             "nivel":   "error" if total_hard / total_env >= 0.10 else "warn",
-            "hora":    now.strftime("%H:%M"),
+            "hora":    now_lima.strftime("%H:%M"),
         })
 
     # Alerta: worker sin señal (> 24h con historial reciente)
@@ -1599,7 +1965,7 @@ def campana_alertas():
                 "accion":  "Verificar estado del worker en Render.",
                 "icono":   "bi-cpu",
                 "nivel":   "warn",
-                "hora":    now.strftime("%H:%M"),
+                "hora":    now_lima.strftime("%H:%M"),
             })
 
     # Alerta: TC desactualizado
@@ -1613,7 +1979,7 @@ def campana_alertas():
             "accion":  "Actualizar TC en el panel principal de QoriCash.",
             "icono":   "bi-currency-exchange",
             "nivel":   "warn",
-            "hora":    now.strftime("%H:%M"),
+            "hora":    now_lima.strftime("%H:%M"),
         })
 
     # Alerta: pausa activa
@@ -1626,7 +1992,7 @@ def campana_alertas():
             "accion":  "Reanudar desde el botón de control.",
             "icono":   "bi-pause-circle-fill",
             "nivel":   "warn",
-            "hora":    now.strftime("%H:%M"),
+            "hora":    now_lima.strftime("%H:%M"),
         })
 
     return jsonify({"ok": True, "alertas": alertas}), 200
@@ -1657,6 +2023,7 @@ def prospectos_lista():
             func.max(CampanaComunicacion.fecha_jornada).label("ultimo_contacto"),
             func.max(CampanaComunicacion.email_dominio).label("email_dominio"),
             func.max(CampanaComunicacion.razon_social).label("razon_social"),
+            func.max(CampanaComunicacion.ruc).label("ruc"),
             func.max(CampanaComunicacion.bandeja).label("bandeja"),
             func.max(CampanaComunicacion.sector).label("sector"),
             func.max(CampanaComunicacion.lote_id).label("lote_id"),
@@ -1719,9 +2086,20 @@ def prospectos_lista():
         else:
             estado = "activo"
             estado_comercial = "activo"
+        # Determinar fuente de identidad para el display
+        if r.razon_social:
+            empresa_display = r.razon_social
+            empresa_fuente = "razon_social"
+        elif r.email_dominio:
+            empresa_display = r.email_dominio
+            empresa_fuente = "dominio"
+        else:
+            empresa_display = f"Contacto {r.worker_item_id}"
+            empresa_fuente = "id"
         items.append({
             "id":              r.worker_item_id,
-            "empresa":         r.razon_social or r.email_dominio or f"Empresa {r.worker_item_id}",
+            "empresa":         empresa_display,
+            "empresa_fuente":  empresa_fuente,
             "email_dominio":   r.email_dominio or "—",
             "contacto":        "—",
             "rubro":           r.sector or "—",

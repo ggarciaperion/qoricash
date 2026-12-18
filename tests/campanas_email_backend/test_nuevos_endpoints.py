@@ -219,7 +219,7 @@ def test_N05_config(client, app, master_user):
     assert "emails_por_bloque" in bloque
     assert isinstance(bloque["bandejas"], list)
 
-    assert d["tc_fuente"] == "QoriCash"
+    assert "QoriCash" in d["tc_fuente"]  # e.g. "ExchangeRate (precio comercial QoriCash)"
     assert d["tc_vigencia_min"] == 45  # Alineado con worker: TC_FRESHNESS_HOURS=0.75
     assert d["emails_por_jornada"] == 75  # 25/bandeja × 3 bandejas (CAMPANA_EMAILS_POR_JORNADA)
     assert d["total_bloques"] == 4
