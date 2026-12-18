@@ -236,6 +236,8 @@ def _persist_comunicacion(evt: dict) -> None:
         sector=evt.get("sector"),
         email_dominio=evt.get("email_dominio"),
         gmail_message_id=evt.get("gmail_message_id"),
+        razon_social=evt.get("razon_social"),
+        ruc=evt.get("ruc"),
     )
     db.session.add(comm)
     _update_bandeja(evt["bandeja"], evt["fecha_jornada"])

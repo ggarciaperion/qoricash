@@ -416,10 +416,20 @@ def campana_metricas():
         CampanaRebote.recibido_at >= mes_start
     ).scalar() or 0
 
-    # Empresas únicas (proxy: distinct worker_item_id)
-    empresas_unicas = db.session.query(
-        func.count(func.distinct(CampanaComunicacion.worker_item_id))
-    ).filter(CampanaComunicacion.recibido_at >= mes_start).scalar() or 0
+    # Empresas únicas: RUC cuando disponible (post-migración), dominio como fallback
+    _rucs_con_datos = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.ruc))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+        CampanaComunicacion.ruc.isnot(None),
+    ).scalar() or 0
+    _doms_sin_ruc = db.session.query(
+        func.count(func.distinct(CampanaComunicacion.email_dominio))
+    ).filter(
+        CampanaComunicacion.recibido_at >= mes_start,
+        CampanaComunicacion.ruc.is_(None),
+    ).scalar() or 0
+    empresas_unicas = _rucs_con_datos + _doms_sin_ruc
 
     # Dominios únicos
     dominios_unicos = db.session.query(
@@ -1811,7 +1821,7 @@ def prospecto_detalle(item_id: int):
         "id":             item_id,
         "empresa":        latest.razon_social or latest.email_dominio or f"Empresa {item_id}",
         "email_dominio":  latest.email_dominio or "—",
-        "ruc":            None,
+        "ruc":            latest.ruc,
         "contacto":       "—",
         "cargo":          "—",
         "rubro":          latest.sector or "—",
