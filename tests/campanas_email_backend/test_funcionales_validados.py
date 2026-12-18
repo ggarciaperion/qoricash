@@ -485,3 +485,77 @@ def test_F14_cobertura_parcial_no_genera_alerta_entregabilidad(_fapp, _auth):
     assert d3["sin_evidencia_historica"] == d3["emails_enviados"] - d3["emails_aceptados"], (
         "sin_evidencia_historica = emails_enviados - emails_aceptados"
     )
+
+
+# ── F15: alerta_bj siempre None — condición imposible eliminada ───────────────
+
+def test_F15_alerta_aceptacion_gmail_siempre_none_en_todos_escenarios(_fapp, _auth):
+    """
+    Tres escenarios de cobertura documental. En todos, alerta_bj debe ser None.
+
+    Fundamento: tasa_ace y cobertura_doc_b usaban el mismo cálculo _pct(ace_b, env_b).
+    La condición 'tasa_ace < 90 AND cobertura_doc_b >= 90' era imposible (misma variable).
+    Eliminada. No hay fuente independiente de rechazos Gmail — su ausencia histórica
+    no es evidencia de rechazo. Las alertas reales (rebotes hard/soft, reputación,
+    supresiones) provienen de campana_rebotes, no de gmail_message_id.
+    """
+    today = date.today().isoformat()
+
+    def _ingest_bandeja(lote_suffix, bandeja, n_total, n_con_gmail):
+        """Ingesta n_total comms a bandeja, n_con_gmail con gmail_message_id."""
+        lid = f"{today}-F15-{lote_suffix}"
+        evs = []
+        for i in range(n_total):
+            ev = {
+                "event_type":    "comunicacion",
+                "event_id":      f"f15-{lote_suffix}-{i:04d}",
+                "lote_id":       lid,
+                "item_id":       i + 1,
+                "bandeja":       bandeja,
+                "fecha_jornada": today,
+                "email":         f"emp{i:03d}@corp-f15-{lote_suffix}.com.pe",
+                "sector":        "industria",
+                "enviado_en":    f"{today}T09:30:00Z",
+            }
+            if i < n_con_gmail:
+                ev["gmail_message_id"] = f"gmid-f15-{lote_suffix}-{i}"
+            evs.append(ev)
+        r = _auth.post(
+            "/api/sync/campana/eventos",
+            data=json.dumps({"eventos": evs}),
+            headers=_HDRS,
+        )
+        assert r.status_code == 200, f"ingest {lid} falló: HTTP {r.status_code}"
+
+    # Escenario A — cobertura ausente: >50 comms, 0 gmail_id
+    _ingest_bandeja("A-sin", "ggarcia", 55, 0)
+
+    # Escenario B — cobertura parcial: >50 comms, 10 gmail_id (~18%)
+    _ingest_bandeja("B-parcial", "gerencia", 55, 10)
+
+    # Escenario C — cobertura completa: >50 comms, todas con gmail_id
+    _ingest_bandeja("C-completa", "info", 55, 55)
+
+    r2 = _auth.get("/api/campanas/entregabilidad")
+    assert r2.status_code == 200
+    d = r2.get_json()
+
+    for nombre, lote_suf in [
+        ("ggarcia",  "A-sin"),      # sin cobertura (0 gmail_id)
+        ("gerencia", "B-parcial"),  # cobertura parcial (10/55)
+        ("info",     "C-completa"), # cobertura completa (55/55)
+    ]:
+        bj = next((b for b in d.get("bandejas", []) if nombre in b.get("email", "")), None)
+        assert bj is not None, f"bandeja {nombre} no encontrada"
+
+        cob = bj.get("cobertura_documental_pct", -1)
+        # En todos los escenarios alerta_bj debe ser None — no hay fuente de rechazos
+        assert bj["alerta"] is None, (
+            f"Escenario {lote_suf}: alerta debe ser None independientemente de cobertura. "
+            f"cobertura={cob:.1f}%, alerta={bj['alerta']!r}"
+        )
+
+    # Verificar que el global estado_global no es afectado (sin rebotes → saludable)
+    assert d.get("estado_global") in ("saludable", "en_observacion", None), (
+        "Sin rebotes, estado_global no debe ser 'suspendida' ni 'degradada'"
+    )

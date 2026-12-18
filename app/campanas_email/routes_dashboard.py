@@ -1386,12 +1386,15 @@ def entregabilidad():
         sin_evidencia_b  = env_b - ace_b
         cobertura_doc_b  = _pct(ace_b, env_b)
         gmail_id_disponible_b = ace_b > 0
+        # alerta_bj de aceptación Gmail: no implementada.
+        # gmail_message_id presente confirma procesamiento por la API de Gmail;
+        # su ausencia no implica rechazo — puede ser que el Worker no haya almacenado el ID.
+        # No existe fuente independiente (p.ej. webhook de feedback de Gmail) que permita
+        # distinguir rechazos reales de datos históricos incompletos.
+        # Las alertas operativas reales (rebotes hard/soft, reputación, supresiones)
+        # provienen de campana_rebotes (eventos del Worker) y se exponen en tasa_rebote_*,
+        # no en este campo. Mientras no exista esa fuente, alerta_bj se mantiene en None.
         alerta_bj = None
-        # Solo alertar cuando la cobertura documental es alta (≥90%).
-        # Con cobertura parcial, la tasa baja refleja datos incompletos, no rechazos.
-        # Ausencia de gmail_message_id histórico ≠ rechazo.
-        if tasa_ace < 90 and env_b > 50 and cobertura_doc_b >= 90.0:
-            alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
         bandejas_entrega.append({
             "email":                     email,
             "estado":                    estado_bj,

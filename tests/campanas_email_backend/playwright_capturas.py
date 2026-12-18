@@ -1,11 +1,17 @@
 """
 playwright_capturas.py — Capturas visuales del Centro de Campañas Email.
 
-Reproduce el escenario productivo del 17-18/12/2026 con fechas dinámicas
-(ayer/hoy relativo a la ejecución del script):
-  - Lote ayer-A: 75 comunicaciones, 0 RUC (histórico sin cobertura)
-  - Lote hoy-A:  21 comunicaciones, 21 RUC, 21 gmail_id
+Reproduce el escenario productivo del 17-18/12/2026 con reloj controlado:
+  - Fecha simulada: 2026-12-18 09:38 America/Lima (UTC-5 → 14:38 UTC)
+  - Lote 2026-12-17-A: 75 comunicaciones en bloque 09:30–10:08 Lima, 0 RUC
+  - Lote 2026-12-18-A: 21 comunicaciones en bloque 09:30–09:38 Lima, 21 RUC, 21 gmail_id
   Total acumulado: 96 comunicaciones, cobertura documental parcial.
+
+Escenario esperado:
+  Resumen:       75 programados · 21 realizados · 54 pendientes · 96 comms mes
+  Lotes:         2026-12-17-A (75) y 2026-12-18-A (21)
+  Bandejas:      7 enviados hoy · 3 bandejas
+  Cobertura:     21 aceptadas · 75 sin evidencia histórica
 
 Genera:
   capturas/Desktop/01_resumen.png  ... capturas/Desktop/07_salud.png
@@ -95,10 +101,18 @@ with _flask_app.app_context():
 _SYNC_SECRET = "test-sync-secret-abc123"
 _HDRS = {"Authorization": f"Bearer {_SYNC_SECRET}", "Content-Type": "application/json"}
 
-# Fecha de simulación: hoy / ayer relativos a la ejecución
-_SIM_NOW = datetime.now(timezone.utc)
-_HOY     = _SIM_NOW.date().isoformat()
-_AYER    = (_SIM_NOW.date() - timedelta(days=1)).isoformat()
+# ── Reloj de prueba controlado ────────────────────────────────────────────────
+# Escenario: 18/12/2026 09:38 Lima (UTC-5) = 14:38 UTC
+# Reproduce estado de producción confirmado el 18/12/2026 a las 09:38 Lima.
+_LIMA_TZ  = timezone(timedelta(hours=-5))
+_SIM_NOW  = datetime(2026, 12, 18, 14, 38, 0, tzinfo=timezone.utc)   # 09:38 Lima en UTC
+_HOY      = "2026-12-18"
+_AYER     = "2026-12-17"
+
+# Inicio del Bloque 1 (09:30 Lima = 14:30 UTC)
+_BLOQUE1_HOY_UTC  = datetime(2026, 12, 18, 14, 30, 0, tzinfo=timezone.utc)
+_BLOQUE1_AYER_UTC = datetime(2026, 12, 17, 14, 30, 0, tzinfo=timezone.utc)
+
 _BANDEJAS = ["ggarcia", "gerencia", "info"]
 
 
@@ -151,17 +165,18 @@ def _ingest_fixtures():
     Carga datos que reproducen el escenario productivo 17-18/12/2026.
     Verifica que el endpoint retorne HTTP 200 y que los eventos se persistan.
     """
-    # ── Lote ayer: 75 comms, sin RUC ni gmail_id (cobertura histórica incompleta) ──
+    # ── Lote ayer (2026-12-17-A): 75 comms en bloque 09:30–10:08 Lima, 0 RUC ──
+    # 75 eventos distribuidos en 2380 segundos (~39 min) desde 14:30 UTC del 17/12
     eventos_ayer = []
     for i in range(75):
-        bj       = _BANDEJAS[i % 3]
-        dom_idx  = i % 9  # 9 dominios distintos (corporativos, no públicos)
-        dom      = f"empresa{dom_idx:02d}.com.pe"
-        ts       = (_SIM_NOW - timedelta(days=1, hours=2, minutes=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bj      = _BANDEJAS[i % 3]
+        dom_idx = i % 9  # 9 dominios corporativos distintos
+        dom     = f"empresa{dom_idx:02d}.com.pe"
+        ts      = (_BLOQUE1_AYER_UTC + timedelta(seconds=i * 32)).strftime("%Y-%m-%dT%H:%M:%SZ")
         eventos_ayer.append(_comm(
             event_id      = f"ayer-{i:04d}",
             lote_id       = f"{_AYER}-A",
-            item_id       = i + 1,          # int > 0
+            item_id       = i + 1,
             bandeja       = bj,
             email         = f"contacto{i:04d}@{dom}",
             fecha_jornada = _AYER,
@@ -173,16 +188,18 @@ def _ingest_fixtures():
         estado      = "pendiente",
         total_items = 75,
         fecha_inicio= _AYER,
-        evaluado_en = (_SIM_NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        evaluado_en = (_BLOQUE1_AYER_UTC + timedelta(seconds=75 * 32)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         enviados    = 75,
     ))
 
-    # ── Lote hoy: 21 comms, 21 RUC, 21 gmail_id, 7 por bandeja ──
+    # ── Lote hoy (2026-12-18-A): 21 comms en bloque 09:30–09:38 Lima, 21 RUC+gmail_id ──
+    # 21 eventos en 480 segundos (09:30:00 → 09:38:00 Lima = 14:30:00 → 14:38:00 UTC)
+    # Distribución uniforme: un evento cada ~24 segundos, 7 por bandeja
     eventos_hoy = []
     for i in range(21):
         bj   = _BANDEJAS[i % 3]
         dom  = f"corporacion{i:02d}.com.pe"
-        ts   = (_SIM_NOW - timedelta(minutes=90 - i * 4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts   = (_BLOQUE1_HOY_UTC + timedelta(seconds=i * 24)).strftime("%Y-%m-%dT%H:%M:%SZ")
         eventos_hoy.append(_comm(
             event_id      = f"hoy-{i:04d}",
             lote_id       = f"{_HOY}-A",
@@ -196,12 +213,13 @@ def _ingest_fixtures():
             ruc           = f"2{i:010d}",
             razon_social  = f"Empresa Demo {i:03d} SAC",
         ))
+    # Estado del lote evaluado a las 09:38 Lima (fin del bloque observado)
     eventos_hoy.append(_estado_lote(
         lote_id     = f"{_HOY}-A",
         estado      = "pendiente",
         total_items = 75,
         fecha_inicio= _HOY,
-        evaluado_en = _SIM_NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        evaluado_en = _SIM_NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),  # 14:38 UTC
         enviados    = 21,
     ))
 
@@ -454,7 +472,7 @@ with sync_playwright() as pw:
                 }
                 RESULTS.append(result)
 
-                estado = "[OK]" if not tab_errors else "[WARN]"
+                estado = "[OK]" if not tab_errors else "[FAIL]"
                 print(f"  {estado} {vp_name}/{idx:02d}_{tab_name}.png  sha={sha[:16]}…")
                 if tab_errors:
                     for e in tab_errors:
