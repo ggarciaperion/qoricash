@@ -346,9 +346,9 @@ const CCViews = {
           <div class="cc-today-stat-sub">total planificado · ${h.bloques_totales||4} bloques</div>
         </div>
         <div class="cc-today-stat">
-          <div class="cc-today-stat-label">Realizados</div>
-          <div class="cc-today-stat-val" style="color:var(--cc-q)">${CCUtils.num(h.realizados_hoy||h.aceptados_hoy||0)}</div>
-          <div class="cc-today-stat-sub">aceptados por Gmail <span title="Gmail procesó el mensaje. La entrega en la bandeja del destinatario no está confirmada." style="cursor:help;color:var(--cc-text-4)">ⓘ</span></div>
+          <div class="cc-today-stat-label">Enviados</div>
+          <div class="cc-today-stat-val" style="color:var(--cc-q)">${CCUtils.num(h.realizados_hoy||0)}</div>
+          <div class="cc-today-stat-sub">${(h.aceptados_hoy||0) > 0 ? `con ID Gmail: ${h.aceptados_hoy}` : 'sin confirmación Gmail'} <span title="realizados_hoy = comunicaciones registradas. aceptados_hoy = con gmail_message_id (confirmación de procesamiento, no de entrega)." style="cursor:help;color:var(--cc-text-4)">ⓘ</span></div>
         </div>
         <div class="cc-today-stat">
           <div class="cc-today-stat-label">Pendientes</div>
@@ -385,24 +385,36 @@ const CCViews = {
     const top3_pct = m.concentracion_top3_pct || 0;
     const top3_color = top3_pct >= 30 ? 'var(--cc-red)' : top3_pct >= 15 ? 'var(--cc-amber)' : 'var(--cc-green)';
     const acept_pct = CCUtils.pctInt(m.emails_aceptados||0, m.emails_enviados||1);
+    // Desglose de identidad empresarial
+    const ruc_n = m.empresas_identificadas_por_ruc || 0;
+    const dom_n = m.empresas_estimadas_por_dominio || 0;
+    const pub_n = m.destinatarios_dominio_publico  || 0;
+    const cob_pct = m.cobertura_ruc_pct || 0;
+    const identidad_sub = ruc_n > 0
+      ? `${ruc_n} por RUC · ${dom_n} por dominio`
+      : (cob_pct === 0 ? `${dom_n} por dominio (sin RUC aún)` : `${dom_n} por dominio`);
+    // Aceptación Gmail
+    const acept_sub = m.aceptacion_disponible
+      ? `${acept_pct}% de enviadas`
+      : 'Sin confirmación Gmail disponible';
 
     el.innerHTML = `
       <div class="cc-mm-section-label">Alcance</div>
       <div class="cc-mm-row">
         <div class="cc-mm-cell">
-          <div class="cc-mm-label">Empresas únicas</div>
+          <div class="cc-mm-label">Empresas estimadas <span title="RUC únicos + dominios corporativos únicos (sin RUC). Dominios públicos (gmail/hotmail) excluidos." style="cursor:help;color:var(--cc-text-4);font-size:11px">ⓘ</span></div>
           <div class="cc-mm-val">${CCUtils.num(m.empresas_unicas||0)}</div>
-          <div class="cc-mm-sub">de ${CCUtils.num(m.empresas_objetivo||600)} en campaña</div>
+          <div class="cc-mm-sub">${identidad_sub}</div>
         </div>
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Dominios únicos</div>
           <div class="cc-mm-val">${CCUtils.num(m.dominios_unicos||0)}</div>
-          <div class="cc-mm-sub" style="color:${top3_color}">Top 3 dominios: ${top3_pct.toFixed(1)}%</div>
+          <div class="cc-mm-sub" style="color:${top3_color}">Top 3 dominios: ${top3_pct.toFixed(1)}%${pub_n > 0 ? ` · ${pub_n} dom. público` : ''}</div>
         </div>
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Contactos / empresa</div>
           <div class="cc-mm-val">${(m.frecuencia_promedio||0).toFixed(1)}</div>
-          <div class="cc-mm-sub">promedio acumulado</div>
+          <div class="cc-mm-sub">cobertura RUC: ${cob_pct.toFixed(0)}%</div>
         </div>
       </div>
       <div class="cc-mm-section-label">Actividad de envío</div>
@@ -411,12 +423,12 @@ const CCViews = {
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Comunicaciones</div>
           <div class="cc-mm-val">${CCUtils.num(m.emails_enviados||0)}</div>
-          <div class="cc-mm-sub">${m.emails_programados!=null ? 'de '+CCUtils.num(m.emails_programados)+' programadas' : m.emails_capacidad_mes ? 'capacidad: '+CCUtils.num(m.emails_capacidad_mes) : 'programación no disponible'}</div>
+          <div class="cc-mm-sub">${m.emails_programados!=null ? 'de '+CCUtils.num(m.emails_programados)+' programadas' : m.emails_capacidad_mes ? 'capacidad: '+CCUtils.num(m.emails_capacidad_mes) : 'sin planificación mensual'}</div>
         </div>
         <div class="cc-mm-cell">
-          <div class="cc-mm-label">Aceptadas Gmail <span title="Gmail procesó el mensaje. La entrega en bandeja del destinatario no está confirmada." style="cursor:help;color:var(--cc-text-4);font-size:11px">ⓘ</span></div>
-          <div class="cc-mm-val">${CCUtils.num(m.emails_aceptados||0)}</div>
-          <div class="cc-mm-sub">${acept_pct}% de enviadas</div>
+          <div class="cc-mm-label">Confirmación Gmail <span title="gmail_message_id presente. Ausencia no implica rechazo — puede ser que el worker no haya almacenado el ID." style="cursor:help;color:var(--cc-text-4);font-size:11px">ⓘ</span></div>
+          <div class="cc-mm-val">${m.aceptacion_disponible ? CCUtils.num(m.emails_aceptados||0) : '—'}</div>
+          <div class="cc-mm-sub">${acept_sub}</div>
         </div>
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Rebotes registrados</div>
@@ -495,8 +507,10 @@ const CCViews = {
     CCAPI.get('lotes').then(result => {
       if (result.state !== 'ok') return CCViews._stateDispatch(el, result, 'lotes');
       const data = result.data;
+
+      // Tarjeta para lotes mensuales (formato cm_YYYYMM_a/b)
       const loteCard = (l, name) => {
-        if (!l) return `<div class="cc-lote-card"><div class="cc-lote-body"><div class="cc-state"><div class="cc-state-title">Sin datos para ${name}</div></div></div></div>`;
+        if (!l) return `<div class="cc-lote-card"><div class="cc-lote-body"><div class="cc-state"><div class="cc-state-title">Sin lote mensual ${name}</div></div></div></div>`;
         const pct = CCUtils.pctInt(l.dias_ejecutados||0, l.dias_totales||21);
         return `
           <div class="cc-lote-card">
@@ -529,7 +543,57 @@ const CCViews = {
             </div>
           </div>`;
       };
-      el.innerHTML = `<div class="cc-lotes-grid">${loteCard(data.lote_a,'A')}${loteCard(data.lote_b,'B')}</div>`;
+
+      // Tabla para jornadas diarias (formato YYYY-MM-DD-X)
+      const _estadoBadge = st => {
+        const m = {completado:'badge-green',en_progreso:'badge-amber',pendiente:'badge-gray',pausado:'badge-amber',error:'badge-red',cancelado:'badge-gray'};
+        const lbl = {completado:'Completado',en_progreso:'En progreso',pendiente:'Pendiente',pausado:'Pausado',error:'Error',cancelado:'Cancelado'};
+        return `<span class="cc-badge ${m[st]||'badge-gray'}">${lbl[st]||st}</span>`;
+      };
+      const diarioRows = (data.lotes_diarios||[]).map(d => `
+        <tr>
+          <td style="font-weight:600">${CCUtils.esc(d.fecha||d.lote_id)}</td>
+          <td style="font-size:11px;color:var(--cc-text-3)">${CCUtils.esc(d.lote_id)}</td>
+          <td>${_estadoBadge(d.estado)}</td>
+          <td class="td-num">${CCUtils.num(d.emails_enviados||0)}</td>
+          <td class="td-num" style="color:var(--cc-text-3)">${d.worker_total_elegibles != null ? CCUtils.num(d.worker_total_elegibles) : '—'}</td>
+          <td class="td-num">${CCUtils.num(d.rebotes_hard||0)}</td>
+          <td class="td-num">${CCUtils.num(d.respuestas_positivas||0)}</td>
+          <td style="font-size:11px;color:var(--cc-text-3)">${d.tasa_rebote_pct != null ? d.tasa_rebote_pct.toFixed(1)+'%' : '—'}</td>
+        </tr>`).join('');
+
+      let html = '';
+      if (data.hay_mensuales) {
+        // Motor mensual activo: mostrar tarjetas A/B
+        html += `<div class="cc-lotes-grid">${loteCard(data.lote_a,'A')}${loteCard(data.lote_b,'B')}</div>`;
+      }
+      if ((data.lotes_diarios||[]).length > 0) {
+        html += `
+          <div class="cc-panel" style="margin-top:${data.hay_mensuales?'16px':'0'}">
+            <div class="cc-panel-header">
+              <span class="cc-panel-title">Jornadas diarias</span>
+              <span style="font-size:11px;color:var(--cc-text-3)">${(data.lotes_diarios||[]).length} jornada(s) registrada(s)</span>
+            </div>
+            <div class="cc-panel-body" style="padding:0">
+              <table class="cc-table">
+                <thead><tr>
+                  <th>Fecha</th><th>Lote ID</th><th>Estado</th>
+                  <th class="td-num">Enviados</th><th class="td-num">Elegibles</th>
+                  <th class="td-num">Rebotes</th><th class="td-num">Respuestas</th>
+                  <th>T. rebote</th>
+                </tr></thead>
+                <tbody>${diarioRows}</tbody>
+              </table>
+            </div>
+          </div>`;
+      } else if (!data.hay_mensuales) {
+        html = `<div class="cc-state">
+          <div class="cc-state-icon"><i class="bi bi-inbox" style="color:var(--cc-text-4)"></i></div>
+          <div class="cc-state-title">Sin lotes registrados</div>
+          <div class="cc-state-sub">El worker aún no ha sincronizado ningún lote con este panel.</div>
+        </div>`;
+      }
+      el.innerHTML = html;
       CCState.applyBanners(result, el);
     });
   },
@@ -681,9 +745,13 @@ const CCViews = {
     CCAPI.get(`prospectos?${params}`).then(result => {
       if (result.state !== 'ok') return CCViews._stateDispatch(el, result, 'prospectos');
       const d = result.data;
-      const rows = (d.items||[]).map(p => `
+      const rows = (d.items||[]).map(p => {
+        const empLabel = p.empresa_fuente === 'dominio'
+          ? `<span style="color:var(--cc-text-3);font-size:10px">@</span>${CCUtils.esc(p.empresa)}`
+          : CCUtils.esc(p.empresa);
+        return `
         <tr onclick="CC.Views._showProspecto(${p.id})" style="cursor:pointer">
-          <td>${CCUtils.esc(p.empresa)}</td>
+          <td>${empLabel}</td>
           <td style="font-size:11px;color:var(--cc-text-3)">${CCUtils.esc(p.contacto)}</td>
           <td style="font-size:11px">${CCUtils.esc(p.rubro||'—')}</td>
           <td>${CCUtils.esc(p.bandeja)}</td>
@@ -691,7 +759,8 @@ const CCViews = {
           <td class="td-num">${p.n_envios||0}</td>
           <td>${CCUtils.esc(p.ultimo_contacto||'—')}</td>
           <td>${CCUtils.levelBadge(p.estado)}</td>
-        </tr>`).join('');
+        </tr>`;
+      }).join('');
       if (el) el.innerHTML = rows || `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--cc-text-3)">Sin resultados</td></tr>`;
       CCViews._renderPagination(pagination, d.page||1, d.total_pages||1);
       CCUtils.set('cc-prospectos-count', `${d.total||0} prospectos`);
@@ -753,23 +822,32 @@ const CCViews = {
         const blEst = b.estado||'programado';
         const blCls = bloqueEstadoCls[blEst]||'badge-gray';
         const blLbl = bloqueEstadoLbl[blEst]||blEst;
+        // Enviados reales si disponible (bloque ya completado con enviado_en)
+        const envTxt = (b.enviados_reales != null)
+          ? `${b.enviados_reales} env. reales`
+          : `~${b.emails_por_bloque||18} env. nominal`;
         return `
         <div class="cc-config-slot-row">
           <span class="cc-slot-time">${CCUtils.esc(b.inicio)} – ${CCUtils.esc(b.fin)}</span>
           <span class="cc-slot-bandeja">Bloque ${i+1} · ${(b.bandejas||[]).map(x=>CCUtils.esc(x)).join(', ')}</span>
-          <span class="cc-slot-n">${b.emails_por_bloque||75} env.</span>
+          <span class="cc-slot-n">${envTxt}</span>
           <span class="cc-badge ${blCls}">${CCUtils.esc(blLbl)}</span>
         </div>`;
       }).join('');
 
       // Parámetros efectivos
+      const motorLbl = cfg.motor_mensual_activo
+        ? 'Mensual A/B activo'
+        : (cfg.motor_diario_activo ? 'Diario' + (cfg.seleccion_empresarial ? ' + selector empresarial' : '') : 'Desconocido');
       const params = [
-        ['Empresas por campaña',  CCUtils.num(cfg.empresas_por_campana||600)],
-        ['Lotes por mes',         cfg.lotes_por_mes||2],
-        ['Alternancia',           cfg.alternancia||'A/B'],
-        ['Cuota diaria global',   CCUtils.num(cfg.cuota_diaria_global||300) + ' envíos'],
-        ['Cuota por bandeja',     CCUtils.num(cfg.cuota_por_bandeja||100) + ' / día'],
-        ['Cuota mensual bandeja', CCUtils.num(cfg.cuota_mensual_bandeja||2000) + ' / mes'],
+        ['Motor activo',          motorLbl],
+        ['Emails / jornada',      CCUtils.num(cfg.emails_por_jornada_total||cfg.emails_por_jornada||75) + ' (total autoritativo)'],
+        ['Bloques horarios',      (cfg.total_bloques||4) + ' bloques · ~' + (cfg.emails_por_bloque||18) + ' nominal/bloque'],
+        ['Registros por campaña', CCUtils.num(cfg.empresas_por_campana||600)],
+        ['Lotes por mes',         cfg.motor_mensual_activo ? (cfg.lotes_por_mes||2) : 'N/A (motor mensual inactivo)'],
+        ['Alternancia',           cfg.motor_mensual_activo ? (cfg.alternancia||'A/B') : 'N/A'],
+        ['Cuota diaria global',   CCUtils.num(cfg.cuota_diaria_global||75) + ' envíos'],
+        ['Cuota por bandeja',     CCUtils.num(cfg.cuota_por_bandeja||25) + ' / día'],
         ['Zona horaria',          cfg.timezone||'America/Lima (UTC-5)'],
         ['Feriados excluidos',    cfg.feriados_excluidos ? 'Sí — calendario Perú' : 'No'],
         ['Modo de operación',     cfg.modo_operacion||'solo_lectura'],
@@ -804,13 +882,14 @@ const CCViews = {
           <div class="cc-impact-panel cc-panel">
             <div class="cc-panel-header"><span class="cc-panel-title">Capacidad de campaña</span></div>
             <div class="cc-panel-body">
-              <div style="font-size:11px;color:var(--cc-text-3);margin-bottom:8px">${CCUtils.num(cfg.total_bloques||4)} bloques · ${CCUtils.num(cfg.emails_por_jornada||300)} envíos/jornada</div>
-              <div style="font-size:22px;font-weight:800;color:var(--cc-text)">${CCUtils.num(cfg.emails_por_jornada||300)}</div>
-              <div style="font-size:11px;color:var(--cc-text-3)">envíos por jornada</div>
-              <div style="margin-top:12px;font-size:22px;font-weight:800;color:var(--cc-text)">${CCUtils.num((cfg.emails_por_jornada||300) * (cfg.jornadas_mes||21))}</div>
-              <div style="font-size:11px;color:var(--cc-text-3)">estimado mensual</div>
+              <div style="font-size:11px;color:var(--cc-text-3);margin-bottom:8px">${CCUtils.num(cfg.total_bloques||4)} bloques · cuota ${CCUtils.num(cfg.cuota_por_bandeja||25)}/bandeja × 3</div>
+              <div style="font-size:22px;font-weight:800;color:var(--cc-text)">${CCUtils.num(cfg.emails_por_jornada_total||cfg.emails_por_jornada||75)}</div>
+              <div style="font-size:11px;color:var(--cc-text-3)">envíos por jornada (total)</div>
+              <div style="margin-top:12px;font-size:22px;font-weight:800;color:var(--cc-text)">${CCUtils.num((cfg.emails_por_jornada_total||cfg.emails_por_jornada||75) * (cfg.jornadas_mes||21))}</div>
+              <div style="font-size:11px;color:var(--cc-text-3)">estimado mensual (${cfg.jornadas_mes||21} jornadas)</div>
               <div style="margin-top:12px;font-size:22px;font-weight:800;color:var(--cc-text)">${CCUtils.num(cfg.empresas_por_campana||600)}</div>
-              <div style="font-size:11px;color:var(--cc-text-3)">empresas por campaña</div>
+              <div style="font-size:11px;color:var(--cc-text-3)">registros por campaña</div>
+              ${cfg.cuota_nota ? `<div style="margin-top:10px;padding:8px;background:var(--cc-bg-2);border-radius:6px;font-size:10.5px;color:var(--cc-text-3)">${CCUtils.esc(cfg.cuota_nota)}</div>` : ''}
             </div>
           </div>
         </div>`;
