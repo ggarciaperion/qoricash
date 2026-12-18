@@ -12,7 +12,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = 'r1u2c3c4o5m6'
-down_revision = 'z9merge_all_heads'
+down_revision = 'n1r2a3z4o5n6'
 branch_labels = None
 depends_on = None
 
