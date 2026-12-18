@@ -418,3 +418,70 @@ def test_F13_obj7_lote_diario_ruc_persistido(_fapp, _auth):
     assert d["aceptacion_disponible"] is True, (
         "gmail_message_id presente → aceptacion_disponible=True"
     )
+
+
+# ── F14: Cobertura parcial — sin alerta falsa de aceptación ──────────────────
+
+def test_F14_cobertura_parcial_no_genera_alerta_entregabilidad(_fapp, _auth):
+    """
+    Más de 50 comms por bandeja, cobertura documental parcial (sólo algunas con
+    gmail_message_id) → entregabilidad no debe generar alerta en esa bandeja.
+    Ausencia de gmail_message_id histórico ≠ rechazo.
+    """
+    today = date.today().isoformat()
+    lote_id = f"{today}-F14"
+
+    # 51 comms a ggarcia, solo 10 con gmail_message_id
+    eventos = []
+    for i in range(51):
+        gmail_id = f"msg_f14_{i:04d}" if i < 10 else None
+        ev = {
+            "event_type":    "comunicacion",
+            "event_id":      f"f14-comm-{i:04d}",
+            "lote_id":       lote_id,
+            "item_id":       i + 1,
+            "bandeja":       "ggarcia",
+            "fecha_jornada": today,
+            "email":         f"empresa{i:03d}@corp{i:03d}.com.pe",
+            "sector":        "industria",
+            "enviado_en":    f"{today}T10:00:00Z",
+        }
+        if gmail_id:
+            ev["gmail_message_id"] = gmail_id
+        eventos.append(ev)
+
+    r = _auth.post(
+        "/api/sync/campana/eventos",
+        data=json.dumps({"eventos": eventos}),
+        headers=_HDRS,
+    )
+    assert r.status_code == 200
+
+    # Verificar entregabilidad: no debe haber alerta para ggarcia
+    r2 = _auth.get("/api/campanas/entregabilidad")
+    assert r2.status_code == 200
+    d = r2.get_json()
+
+    bandeja_ggarcia = next(
+        (b for b in d.get("bandejas", []) if "ggarcia" in b.get("email", "")),
+        None,
+    )
+    assert bandeja_ggarcia is not None, "bandeja ggarcia no encontrada en entregabilidad"
+
+    # Con 10/51 gmail_ids, cobertura_documental_pct ≈ 19.6% < 90% → NO alerta
+    cob = bandeja_ggarcia.get("cobertura_documental_pct", 0)
+    assert cob < 90.0, f"cobertura_documental_pct debería ser < 90%, got {cob}"
+    assert bandeja_ggarcia["alerta"] is None, (
+        f"Con cobertura parcial ({cob:.1f}%) no debe generarse alerta de aceptación. "
+        f"got alerta={bandeja_ggarcia['alerta']!r}"
+    )
+
+    # Verificar también las nuevas métricas en /metricas
+    r3 = _auth.get("/api/campanas/metricas")
+    assert r3.status_code == 200
+    d3 = r3.get_json()
+    assert "sin_evidencia_historica" in d3, "sin_evidencia_historica debe estar en /metricas"
+    assert "cobertura_documental_pct" in d3, "cobertura_documental_pct debe estar en /metricas"
+    assert d3["sin_evidencia_historica"] == d3["emails_enviados"] - d3["emails_aceptados"], (
+        "sin_evidencia_historica = emails_enviados - emails_aceptados"
+    )

@@ -388,7 +388,6 @@ const CCViews = {
     }
     const top3_pct = m.concentracion_top3_pct || 0;
     const top3_color = top3_pct >= 30 ? 'var(--cc-red)' : top3_pct >= 15 ? 'var(--cc-amber)' : 'var(--cc-green)';
-    const acept_pct = CCUtils.pctInt(m.emails_aceptados||0, m.emails_enviados||1);
     // Desglose de identidad empresarial
     const ruc_n = m.empresas_identificadas_por_ruc || 0;
     const dom_n = m.empresas_estimadas_por_dominio || 0;
@@ -397,10 +396,22 @@ const CCViews = {
     const identidad_sub = ruc_n > 0
       ? `${ruc_n} por RUC · ${dom_n} por dominio`
       : (cob_pct === 0 ? `${dom_n} por dominio (sin RUC aún)` : `${dom_n} por dominio`);
-    // Aceptación Gmail
-    const acept_sub = m.aceptacion_disponible
-      ? `${acept_pct}% de enviadas`
-      : 'Sin confirmación Gmail disponible';
+    // Cobertura documental Gmail
+    const cob_doc = m.cobertura_documental_pct || 0;
+    const sin_ev  = m.sin_evidencia_historica  || 0;
+    let acept_val, acept_sub;
+    if (!m.aceptacion_disponible) {
+      acept_val = '—';
+      acept_sub = 'Sin confirmación disponible';
+    } else if (cob_doc < 99.9 && sin_ev > 0) {
+      // Cobertura parcial: mostrar conteos, no tasa (induciría a error)
+      acept_val = CCUtils.num(m.emails_aceptados||0);
+      acept_sub = `${CCUtils.num(sin_ev)} sin evidencia histórica`;
+    } else {
+      const acept_pct = CCUtils.pctInt(m.emails_aceptados||0, m.emails_enviados||1);
+      acept_val = CCUtils.num(m.emails_aceptados||0);
+      acept_sub = `${acept_pct}% de enviadas`;
+    }
 
     el.innerHTML = `
       <div class="cc-mm-section-label">Alcance</div>
@@ -431,7 +442,7 @@ const CCViews = {
         </div>
         <div class="cc-mm-cell">
           <div class="cc-mm-label">Confirmación Gmail <span title="gmail_message_id presente. Ausencia no implica rechazo — puede ser que el worker no haya almacenado el ID." style="cursor:help;color:var(--cc-text-4);font-size:11px">ⓘ</span></div>
-          <div class="cc-mm-val">${m.aceptacion_disponible ? CCUtils.num(m.emails_aceptados||0) : '—'}</div>
+          <div class="cc-mm-val">${acept_val}</div>
           <div class="cc-mm-sub">${acept_sub}</div>
         </div>
         <div class="cc-mm-cell">

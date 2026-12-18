@@ -2,7 +2,7 @@
 {% block title %}Centro de Campañas Email — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='campanas_email/campanas.css') }}?v=4">
+<link rel="stylesheet" href="{{ url_for('static', filename='campanas_email/campanas.css') }}?v=5">
 {% endblock %}
 
 {% block content %}
@@ -320,8 +320,8 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='campanas_email/campanas-api.js') }}?v=4"></script>
-<script src="{{ url_for('static', filename='campanas_email/campanas.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='campanas_email/campanas-api.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='campanas_email/campanas.js') }}?v=5"></script>
 
 {# Polling del TC en tiempo real (cada 60 s en integration/production) #}
 <script>

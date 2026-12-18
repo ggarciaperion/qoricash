@@ -666,6 +666,8 @@ def campana_metricas():
         "emails_programados":          programados_total,
         "emails_pendientes":           emails_pendientes,
         "emails_aceptados":            emails_aceptados,
+        "sin_evidencia_historica":     emails_enviados - emails_aceptados,
+        "cobertura_documental_pct":    round(emails_aceptados * 100.0 / emails_enviados, 1) if emails_enviados else 0.0,
         "aceptacion_disponible":       aceptacion_disponible,
         "emails_rebotados":            emails_rebotados,
         "emails_respondidos":          emails_respondidos,
@@ -1379,17 +1381,17 @@ def entregabilidad():
         tasa_ace = _pct(ace_b, env_b)
         bj = CampanaBandeja.query.filter_by(nombre=nombre).first()
         estado_bj = (bj.worker_estado if bj else None) or "activo"
-        alerta_bj = None
-        # Solo alertar si hay evidencia real de aceptación (ace_b > 0).
-        # Sin gmail_message_id histórico, tasa=0 no significa rechazo.
-        if tasa_ace < 90 and env_b > 50 and ace_b > 0:
-            alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
-        # gmail_id_disponible: True si hay al menos un gmail_message_id en el período
-        gmail_id_disponible_b = ace_b > 0
         # Cobertura documental: fracción de comunicaciones con gmail_message_id.
         # Escenario mixto productivo (18/12): 21 con ID + 75 sin ID histórico = parcial.
-        sin_evidencia_b = env_b - ace_b
-        cobertura_doc_b = _pct(ace_b, env_b)
+        sin_evidencia_b  = env_b - ace_b
+        cobertura_doc_b  = _pct(ace_b, env_b)
+        gmail_id_disponible_b = ace_b > 0
+        alerta_bj = None
+        # Solo alertar cuando la cobertura documental es alta (≥90%).
+        # Con cobertura parcial, la tasa baja refleja datos incompletos, no rechazos.
+        # Ausencia de gmail_message_id histórico ≠ rechazo.
+        if tasa_ace < 90 and env_b > 50 and cobertura_doc_b >= 90.0:
+            alerta_bj = f"Aceptación en {tasa_ace:.0f}%"
         bandejas_entrega.append({
             "email":                     email,
             "estado":                    estado_bj,
