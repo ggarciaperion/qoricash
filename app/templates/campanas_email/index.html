@@ -2,7 +2,7 @@
 {% block title %}Centro de Campañas Email — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='campanas_email/campanas.css') }}?v=5">
+<link rel="stylesheet" href="{{ url_for('static', filename='campanas_email/campanas.css') }}?v=6">
 {% endblock %}
 
 {% block content %}
@@ -305,11 +305,18 @@
   </div>
 </div>
 
-{# Panel lateral: detalle de prospecto #}
+{# Overlay + panel lateral: detalle de prospecto #}
+<div class="cc-side-panel-overlay" id="cc-side-panel-overlay"></div>
 <div class="cc-side-panel" id="cc-side-panel">
   <div class="cc-side-panel-header">
-    <span class="cc-modal-title">Detalle de prospecto</span>
-    <button class="cc-modal-close" id="cc-side-panel-close"><i class="bi bi-x"></i></button>
+    <div class="cc-side-panel-header-info">
+      <div class="cc-side-panel-empresa" id="cc-sp-empresa">Detalle de prospecto</div>
+      <div class="cc-side-panel-meta">
+        <span class="cc-side-panel-ruc" id="cc-sp-ruc"></span>
+        <span class="cc-side-panel-badge badge-gray" id="cc-sp-badge" style="display:none"></span>
+      </div>
+    </div>
+    <button class="cc-modal-close" id="cc-side-panel-close" style="flex-shrink:0;margin-top:2px"><i class="bi bi-x"></i></button>
   </div>
   <div class="cc-side-panel-body" id="cc-side-panel-body"></div>
 </div>
@@ -320,8 +327,8 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='campanas_email/campanas-api.js') }}?v=5"></script>
-<script src="{{ url_for('static', filename='campanas_email/campanas.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='campanas_email/campanas-api.js') }}?v=6"></script>
+<script src="{{ url_for('static', filename='campanas_email/campanas.js') }}?v=6"></script>
 
 {# Polling del TC en tiempo real (cada 60 s en integration/production) #}
 <script>

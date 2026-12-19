@@ -803,30 +803,99 @@ const CCViews = {
 
   _goPage(p) { CCViews._prospPage = p; CCViews._fetchProspectos(); },
 
-  _showProspecto(id) {
-    const panel = CCUtils.el('cc-side-panel');
+  _openPanel() {
+    const panel   = CCUtils.el('cc-side-panel');
+    const overlay = CCUtils.el('cc-side-panel-overlay');
     if (!panel) return;
     panel.classList.add('open');
+    if (overlay) overlay.classList.add('open');
+    document.body.style.overflow = 'hidden';
+  },
+
+  _closePanel() {
+    const panel   = CCUtils.el('cc-side-panel');
+    const overlay = CCUtils.el('cc-side-panel-overlay');
+    if (!panel) return;
+    panel.classList.remove('open');
+    if (overlay) overlay.classList.remove('open');
+    document.body.style.overflow = '';
+  },
+
+  _showProspecto(id) {
+    this._openPanel();
     CCState.loading(CCUtils.el('cc-side-panel-body'), 'Cargando...');
+    // Reset header while loading
+    const elEmpresa = CCUtils.el('cc-sp-empresa');
+    const elRuc     = CCUtils.el('cc-sp-ruc');
+    const elBadge   = CCUtils.el('cc-sp-badge');
+    if (elEmpresa) elEmpresa.textContent = 'Cargando...';
+    if (elRuc)     elRuc.textContent = '';
+    if (elBadge)   { elBadge.style.display = 'none'; elBadge.textContent = ''; }
+
     CCAPI.get(`prospectos/${id}`).then(result => {
       const body = CCUtils.el('cc-side-panel-body');
       if (result.state !== 'ok') return CCState.error(body, `prospectos/${id}`);
       const p = result.data;
+
+      // Update header
+      if (elEmpresa) elEmpresa.textContent = p.empresa || '—';
+      if (elRuc && p.ruc)  elRuc.textContent = `RUC ${p.ruc}`;
+      if (elBadge) {
+        const estadoMap = {
+          'activo':   ['badge-green',  'Activo'],
+          'rebotado': ['badge-red',    'Rebotado'],
+          'interesado':['badge-green', 'Interesado'],
+          'baja':     ['badge-red',    'Baja'],
+        };
+        const [cls, lbl] = estadoMap[p.estado] || ['badge-gray', p.estado || 'Sin estado'];
+        elBadge.className = `cc-side-panel-badge ${cls}`;
+        elBadge.textContent = lbl;
+        elBadge.style.display = '';
+      }
+
+      // Sección Contacto
+      const filaContacto = (lbl, val) => `
+        <div class="cc-sp-row">
+          <span class="cc-sp-label">${lbl}</span>
+          <span class="cc-sp-value">${CCUtils.esc(val || '—')}</span>
+        </div>`;
+
+      // Sección Campaña
+      const filaCampana = filaContacto;
+
+      // Historial timeline
+      const historial = (p.historial || []);
+      const timelineHTML = historial.length
+        ? historial.map(h => `
+          <div class="cc-sp-event">
+            <span class="cc-sp-event-date">${CCUtils.esc(h.fecha)}</span>
+            <div class="cc-sp-event-body">
+              <div class="cc-sp-event-name">${CCUtils.esc(h.evento)}</div>
+              ${h.detalle ? `<div class="cc-sp-event-detail">${CCUtils.esc(h.detalle)}</div>` : ''}
+            </div>
+          </div>`).join('')
+        : '<div class="cc-sp-empty">Sin eventos registrados</div>';
+
       body.innerHTML = `
-        <div style="margin-bottom:14px">
-          <div style="font-size:15px;font-weight:700;color:var(--cc-text)">${CCUtils.esc(p.empresa)}</div>
-          <div style="font-size:12px;color:var(--cc-text-3)">${CCUtils.esc(p.ruc||'')}</div>
+        <div class="cc-sp-section">
+          <div class="cc-sp-section-title">Contacto</div>
+          ${filaContacto('Nombre', p.contacto)}
+          ${filaContacto('Cargo', p.cargo)}
+          ${filaContacto('Email', p.email_dominio)}
+          ${filaContacto('Rubro', p.rubro)}
         </div>
-        <table style="width:100%;font-size:12px;border-collapse:collapse">
-          ${[['Contacto',p.contacto],['Cargo',p.cargo],['Email',p.email],['Rubro',p.rubro],['Lote',p.lote],['Bandeja',p.bandeja],['Envíos',p.n_envios],['Estado',p.estado],['Respuesta',p.respuesta]].map(([k,v])=>`
-          <tr><td style="color:var(--cc-text-3);padding:5px 0;width:90px">${k}</td><td style="color:var(--cc-text-2);padding:5px 0">${CCUtils.esc(v||'—')}</td></tr>`).join('')}
-        </table>
-        <div style="margin-top:16px;font-size:10.5px;font-weight:600;color:var(--cc-text-3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Historial</div>
-        ${(p.historial||[]).map(h=>`
-          <div class="cc-log-row">
-            <span class="cc-log-hora">${CCUtils.esc(h.fecha)}</span>
-            <div><div class="cc-log-evento">${CCUtils.esc(h.evento)}</div><div class="cc-log-detalle">${CCUtils.esc(h.detalle)}</div></div>
-          </div>`).join('')}`;
+        <div class="cc-sp-section">
+          <div class="cc-sp-section-title">Campaña</div>
+          ${filaCampana('Bandeja', p.bandeja)}
+          ${filaCampana('Lote', p.lote)}
+          ${filaCampana('Envíos', p.n_envios != null ? String(p.n_envios) : '—')}
+          ${filaCampana('Estado com.', p.estado_comercial)}
+          ${p.respuesta ? filaCampana('Respuesta', p.respuesta) : ''}
+        </div>
+        <div class="cc-sp-section">
+          <div class="cc-sp-section-title">Historial</div>
+          <div class="cc-sp-timeline">${timelineHTML}</div>
+        </div>`;
     });
   },
 
@@ -1186,10 +1255,16 @@ function _initModals() {
     CCUtils.el('cc-modal-day-close').onclick = () => dayModal.classList.remove('open');
     dayModal.addEventListener('click', e => { if (e.target === dayModal) dayModal.classList.remove('open'); });
   }
-  /* Side panel */
+  /* Side panel — close via button, overlay click, or Escape */
   const sp = CCUtils.el('cc-side-panel');
   if (sp) {
-    CCUtils.el('cc-side-panel-close').onclick = () => sp.classList.remove('open');
+    const closeBtn = CCUtils.el('cc-side-panel-close');
+    const overlay  = CCUtils.el('cc-side-panel-overlay');
+    if (closeBtn) closeBtn.onclick = () => CCViews._closePanel();
+    if (overlay)  overlay.onclick  = () => CCViews._closePanel();
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && sp.classList.contains('open')) CCViews._closePanel();
+    });
   }
 }
 
