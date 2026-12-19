@@ -854,23 +854,76 @@
 /* ══════════════════════════════════════════════════════════
    16. SIDE PANEL (prospect detail)
    ══════════════════════════════════════════════════════════ */
+.cc-side-panel-overlay {
+  display: none;
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,.30);
+  z-index: 1190;
+}
+.cc-side-panel-overlay.open { display: block; }
 .cc-side-panel {
   position: fixed; top: 0; right: -100%;
-  width: 380px; height: 100%;
-  background: var(--cc-surface);
-  border-left: 1px solid var(--cc-border);
-  box-shadow: var(--cc-sh-md);
-  z-index: 1040;
+  width: 500px; height: 100%;
+  background: #ffffff;
+  border-left: 1px solid #D0D7DE;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12), 0 2px 4px rgba(0,0,0,.06);
+  z-index: 1200;
   transition: right .3s cubic-bezier(.4,0,.2,1);
   display: flex; flex-direction: column;
   overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: #24292F;
 }
 .cc-side-panel.open { right: 0; }
 .cc-side-panel-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 16px; border-bottom: 1px solid var(--cc-border-2); flex-shrink: 0;
+  display: flex; align-items: flex-start; justify-content: space-between;
+  padding: 16px 18px 14px; border-bottom: 1px solid #EAEEF2; flex-shrink: 0;
+  gap: 12px;
 }
-.cc-side-panel-body { flex: 1; overflow-y: auto; padding: 14px 16px; }
+.cc-side-panel-header-info { flex: 1; min-width: 0; }
+.cc-side-panel-empresa {
+  font-size: 14px; font-weight: 700; color: #24292F;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  margin-bottom: 3px;
+}
+.cc-side-panel-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.cc-side-panel-ruc {
+  font-size: 11.5px; color: #57606A;
+}
+.cc-side-panel-badge {
+  display: inline-block; font-size: 10px; font-weight: 600; padding: 2px 7px;
+  border-radius: 20px; text-transform: uppercase; letter-spacing: .04em;
+}
+.cc-side-panel-badge.badge-green  { background: rgba(22,163,74,.10); color: #16A34A; }
+.cc-side-panel-badge.badge-red    { background: rgba(220,38,38,.10); color: #DC2626; }
+.cc-side-panel-badge.badge-amber  { background: rgba(217,119,6,.10); color: #D97706; }
+.cc-side-panel-badge.badge-gray   { background: #F6F8FA; color: #57606A; }
+.cc-side-panel-body { flex: 1; overflow-y: auto; padding: 16px 18px; }
+.cc-sp-section { margin-bottom: 20px; }
+.cc-sp-section-title {
+  font-size: 10.5px; font-weight: 600; color: #8C959F;
+  text-transform: uppercase; letter-spacing: .06em; margin-bottom: 8px;
+}
+.cc-sp-row {
+  display: flex; gap: 8px; padding: 5px 0;
+  border-bottom: 1px solid #F6F8FA; font-size: 12.5px;
+}
+.cc-sp-row:last-child { border-bottom: none; }
+.cc-sp-label { width: 100px; flex-shrink: 0; color: #8C959F; }
+.cc-sp-value { color: #57606A; word-break: break-word; }
+.cc-sp-timeline { display: flex; flex-direction: column; gap: 0; }
+.cc-sp-event {
+  display: flex; gap: 10px; padding: 8px 0;
+  border-bottom: 1px solid #F6F8FA; font-size: 12px;
+}
+.cc-sp-event:last-child { border-bottom: none; }
+.cc-sp-event-date { width: 80px; flex-shrink: 0; color: #8C959F; font-size: 11px; padding-top: 1px; }
+.cc-sp-event-body { flex: 1; }
+.cc-sp-event-name { font-weight: 600; color: #24292F; margin-bottom: 1px; }
+.cc-sp-event-detail { color: #57606A; font-size: 11.5px; }
+.cc-sp-empty { font-size: 12px; color: #8C959F; font-style: italic; }
 
 /* ══════════════════════════════════════════════════════════
    17. TOAST
