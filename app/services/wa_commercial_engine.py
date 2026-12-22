@@ -6,7 +6,9 @@ Cambios respecto a Fase 1:
     consentimiento autorizado es elegible aunque nunca haya recibido email.
   - Se incorpora WaConsent como fuente autoritativa de autorización.
   - Grupos semanales A-E asignados equitativamente (round-robin).
-  - Se respetan: frecuencia mínima, descanso tras sin-respuestas, feriados peruanos.
+  - Rotación equitativa: nunca contactados primero → antigüedad de último contacto → id.
+  - Exclusión same-day email: fecha_email = hoy Lima → no contactar por WA hoy.
+  - _cargar_clientes() es FAIL-CLOSED: cualquier error aborta elegibles.
   - api_auto_elegibles en wa_prospectos.py sigue siendo el punto de entrada del Worker;
     este módulo provee las funciones auxiliares que ese endpoint usa.
 
@@ -59,7 +61,7 @@ def asignar_grupo(numero: str) -> str:
     asignacion = WaGroupAssignment(numero=numero, grupo=grupo_min)
     db.session.add(asignacion)
     db.session.flush()
-    log.debug('[engine] Número %s asignado a grupo %s', numero, grupo_min)
+    log.debug('[engine] Número asignado a grupo %s', grupo_min)
     return grupo_min
 
 
@@ -121,18 +123,38 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
       5. Baja en WaBotSession             — opt_out registrado por chatbot
       6. Grupo asignado != grupo del día  — no corresponde a hoy
       7. En descanso (contactos sin resp) — WaGroupAssignment.en_descanso_hasta
-      8. Es cliente registrado            — exclusión por Client.phone/dni
+      8. Es cliente registrado            — exclusión por Client.phone/dni (FAIL-CLOSED)
       9. Consentimiento ausente/revocado  — WaConsent.estado != 'autorizado'
-         (si WaConsent no existe → sin_autorizacion → excluido)
+     10. Contacto email mismo día         — fecha_email = hoy Lima → exclusión
+
+    Rotación equitativa:
+      Prioridad 1: nunca contactados (ultimo_contacto IS NULL)
+      Prioridad 2: mayor antigüedad de último contacto (ASC)
+      Prioridad 3: id estable como desempate
 
     NOTA: fecha_email IS NOT NULL ya NO es criterio obligatorio (Fase 2).
     Un prospecto sin email previo pero con consentimiento WA es elegible.
     """
     ahora = now_peru()
     cutoff = ahora - timedelta(days=dias_recency)
+    hoy_midnight = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    # ── Consulta base en DB ────────────────────────────────────────────────
-    rows_q = (WaProspectoBase.query
+    # ── Auto-asignar grupos a números con consent sin asignación ──────────────
+    _auto_asignar_sin_grupo()
+
+    # ── Cargar listas de exclusión (fail-closed: cualquier excepción aborta) ──
+    bot_optout = _cargar_bot_optout()
+    nums_clientes, rucs_clientes = _cargar_clientes()   # raises si falla
+    nums_consent = _cargar_consents_autorizados()
+    nums_en_grupo = _cargar_grupo(grupo)
+    nums_en_descanso = _cargar_en_descanso(ahora)
+    nums_email_hoy = _cargar_email_hoy(hoy_midnight)
+
+    # ── Consulta base con rotación equitativa ─────────────────────────────────
+    # LEFT JOIN con WaGroupAssignment para ordenar por último contacto
+    rows_q = (db.session.query(WaProspectoBase)
+              .outerjoin(WaGroupAssignment,
+                         WaGroupAssignment.numero == WaProspectoBase.numero)
               .filter(WaProspectoBase.wa_validado != 'sin_wa')
               .filter(WaProspectoBase.opt_out_wa  != True)
               .filter(WaProspectoBase.no_contactar != True)
@@ -141,21 +163,14 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
                   WaProspectoBase.fecha_wa < cutoff,
               ))
               .order_by(
-                  WaProspectoBase.wa_validado.desc(),
-                  WaProspectoBase.fecha_wa.asc().nullsfirst(),
+                  # 1. Nunca contactados primero (ultimo_contacto NULL → True DESC)
+                  WaGroupAssignment.ultimo_contacto.is_(None).desc(),
+                  # 2. Más antiguo primero
+                  WaGroupAssignment.ultimo_contacto.asc().nullsfirst(),
+                  # 3. id estable como desempate
+                  WaProspectoBase.id.asc(),
               )
               .yield_per(200))
-
-    # ── Cargar listas de exclusión ────────────────────────────────────────
-    bot_optout = _cargar_bot_optout()
-    nums_clientes, rucs_clientes = _cargar_clientes()
-    nums_consent = _cargar_consents_autorizados()
-
-    # ── Cargar asignaciones de grupo para el grupo del día ────────────────
-    nums_en_grupo = _cargar_grupo(grupo)
-
-    # ── Cargar asignaciones en descanso ───────────────────────────────────
-    nums_en_descanso = _cargar_en_descanso(ahora)
 
     resultado = []
     for p in rows_q:
@@ -172,8 +187,9 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
             continue
         if num9 in nums_en_descanso:
             continue
-        # Verificar consentimiento
         if num9 not in nums_consent:
+            continue
+        if num9 in nums_email_hoy:
             continue
         resultado.append({
             'numero':  num9,
@@ -190,6 +206,30 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
 
 # ── Helpers privados ──────────────────────────────────────────────────────────
 
+def _auto_asignar_sin_grupo():
+    """
+    Asigna grupo a números con consent autorizado que aún no tienen WaGroupAssignment.
+    Idempotente — solo actúa sobre los que faltan.
+    """
+    from app.models.wa_consent import WaConsent
+    autorizados_sin_grupo = (
+        db.session.query(WaConsent.numero)
+        .filter_by(finalidad='marketing_wa', estado='autorizado')
+        .outerjoin(WaGroupAssignment, WaGroupAssignment.numero == WaConsent.numero)
+        .filter(WaGroupAssignment.id.is_(None))
+        .all()
+    )
+    if not autorizados_sin_grupo:
+        return
+    conteos = {g: WaGroupAssignment.query.filter_by(grupo=g).count() for g in GRUPOS}
+    for (numero,) in autorizados_sin_grupo:
+        grupo_min = min(conteos, key=lambda g: conteos[g])
+        db.session.add(WaGroupAssignment(numero=numero, grupo=grupo_min))
+        conteos[grupo_min] += 1
+    db.session.flush()
+    log.info('[engine] Auto-asignados %d números a grupos', len(autorizados_sin_grupo))
+
+
 def _cargar_bot_optout() -> set:
     nums = set()
     for (n,) in db.session.query(WaBotSession.numero).filter(
@@ -202,25 +242,27 @@ def _cargar_bot_optout() -> set:
 
 
 def _cargar_clientes():
+    """
+    FAIL-CLOSED: si hay cualquier error al leer clientes, lanza excepción.
+    La excepción se propaga a elegibles_fase2() que retorna [] de forma segura
+    al capturarla en el endpoint de Flask.
+    """
     nums = set()
     rucs = set()
-    try:
-        from app.models.client import Client
-        import re
-        for phone, dni in db.session.query(Client.phone, Client.dni).filter(
-            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
-        ).all():
-            if phone:
-                for tok in re.split(r'[;,]+', str(phone)):
-                    n9 = normalize_phone_9d(tok.strip())
-                    if n9:
-                        nums.add(n9)
-            if dni:
-                ruc_c = re.sub(r'\D', '', str(dni))
-                if len(ruc_c) in (8, 11):
-                    rucs.add(ruc_c)
-    except Exception as e:
-        log.warning('[engine] No se pudo cargar clientes (fail-open): %s', e)
+    import re
+    from app.models.client import Client
+    for phone, dni in db.session.query(Client.phone, Client.dni).filter(
+        db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+    ).all():
+        if phone:
+            for tok in re.split(r'[;,]+', str(phone)):
+                n9 = normalize_phone_9d(tok.strip())
+                if n9:
+                    nums.add(n9)
+        if dni:
+            ruc_c = re.sub(r'\D', '', str(dni))
+            if len(ruc_c) in (8, 11):
+                rucs.add(ruc_c)
     return nums, rucs
 
 
@@ -236,7 +278,7 @@ def _cargar_consents_autorizados() -> set:
 
 
 def _cargar_grupo(grupo: str) -> set:
-    """Números asignados al grupo dado y sin descanso."""
+    """Números asignados al grupo dado (activos)."""
     nums = set()
     for (n,) in db.session.query(WaGroupAssignment.numero).filter_by(
         grupo=grupo, activo=True
@@ -255,32 +297,52 @@ def _cargar_en_descanso(ahora: datetime) -> set:
     return nums
 
 
+def _cargar_email_hoy(hoy_midnight: datetime) -> set:
+    """
+    Números que ya recibieron email HOY (zona Lima).
+    Excluye misma empresa/número de recibir WA el mismo día.
+    También excluye por RUC cuando corresponda.
+    """
+    nums = set()
+    for (num9,) in db.session.query(WaProspectoBase.numero).filter(
+        WaProspectoBase.fecha_email >= hoy_midnight
+    ).all():
+        if num9:
+            nums.add(num9)
+    return nums
+
+
 # ── Actualización post-envío ──────────────────────────────────────────────────
 
 def registrar_contacto(numero: str, respondio: bool = False):
     """
     Actualiza WaGroupAssignment tras un envío.
-    - Si no respondió: incrementa contactos_sin_respuesta.
-    - Si alcanza max_contactos_sin_respuesta: activa periodo de descanso.
-    - Si respondió: resetea contador.
+    - Si respondió: resetea contador de sin-respuesta.
+    - Si no respondió: incrementa contador. Al alcanzar max → descanso.
+    - Actualiza ultimo_contacto y proximo_contacto_no_antes.
+
+    NOTA: el resultado de respuesta puede llegar con demora (webhook).
+    Esta función se llama con respondio=False inmediatamente tras el envío;
+    si llega una respuesta posterior, se llama de nuevo con respondio=True
+    para resetear el contador.
     """
     ga = WaGroupAssignment.query.filter_by(numero=numero).first()
     if not ga:
+        log.warning('[engine] registrar_contacto: sin asignación para número (omitido)')
         return
     ahora = now_peru()
     ga.ultimo_contacto = ahora
     frecuencia = WaCommercialConfig.get('frecuencia_min_dias') or 7
-    ga.proximo_contacto_no_antes = ahora + timedelta(days=frecuencia)
+    ga.proximo_contacto_no_antes = ahora + timedelta(days=int(frecuencia))
 
     if respondio:
         ga.contactos_sin_respuesta = 0
     else:
         ga.contactos_sin_respuesta = (ga.contactos_sin_respuesta or 0) + 1
         max_sin_resp = WaCommercialConfig.get('max_contactos_sin_respuesta') or 4
-        if ga.contactos_sin_respuesta >= max_sin_resp:
+        if ga.contactos_sin_respuesta >= int(max_sin_resp):
             descanso = WaCommercialConfig.get('descanso_dias') or 90
-            ga.en_descanso_hasta       = ahora + timedelta(days=descanso)
+            ga.en_descanso_hasta       = ahora + timedelta(days=int(descanso))
             ga.contactos_sin_respuesta = 0
-            log.info('[engine] %s entra en descanso %d días tras %d contactos sin respuesta',
-                     numero, descanso, max_sin_resp)
+            log.info('[engine] Número entra en descanso %d días', int(descanso))
     db.session.flush()

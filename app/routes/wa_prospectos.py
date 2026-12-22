@@ -1024,7 +1024,8 @@ def api_auto_elegibles():
         return jsonify({'ok': True, 'total': 0, 'prospectos': [],
                         'motivo': 'WA_MARKETING_ENABLED=false'})
 
-    limite       = min(int(request.args.get('limite', 50)), 200)
+    limite_cap   = 300 if request.args.get('modo', 'fase1').lower() == 'fase2' else 200
+    limite       = min(int(request.args.get('limite', 50)), limite_cap)
     dias_recency = int(request.args.get('dias_recency', 7))
     modo         = request.args.get('modo', 'fase1').lower()
     grupo        = request.args.get('grupo', '').upper().strip()

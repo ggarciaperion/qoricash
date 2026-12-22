@@ -164,14 +164,15 @@ class TestGrant:
             assert c.estado == 'autorizado'
             assert c.canal == 'web'
 
-    def test_TC14_fuente_email_link_registrada(self, app):
-        """TC14: Fuente 'email_link' queda registrada en el consent."""
+    def test_TC14_fuente_email_confirmacion_registrada(self, app):
+        """TC14: Fuente 'email_confirmacion' (double opt-in) queda registrada en el consent."""
         with app.app_context():
             from app.extensions import db
             from app.services import wa_consent_service as svc
-            c = svc.grant('922222222', fuente='email_link', version_texto='v1')
+            c = svc.grant('922222222', fuente='email_confirmacion',
+                          version_texto='v1', evidencia={'ip': '1.2.3.4', 'email': 'x@y.com'})
             db.session.commit()
-            assert c.fuente == 'email_link'
+            assert c.fuente == 'email_confirmacion'
 
 
 class TestRevoke:
@@ -251,14 +252,16 @@ class TestExclusiones:
     def test_TC12_block_previene_grant(self, app):
         """TC12: block() previene que un grant() posterior cambie el estado."""
         with app.app_context():
+            import pytest
             from app.extensions import db
             from app.services import wa_consent_service as svc
             svc.block('966666666', motivo='fraude')
             db.session.commit()
-            # Intentar autorizar
-            svc.grant('966666666', fuente='web_form')
-            db.session.commit()
-            # Estado debe seguir siendo 'bloqueado'
+            # Intentar autorizar — debe lanzar ValueError (no hay altas en bloqueados)
+            with pytest.raises(ValueError, match='bloqueado'):
+                svc.grant('966666666', fuente='web_form',
+                          version_texto='v1', evidencia={'ip': '1.2.3.4'})
+            # Estado sigue siendo 'bloqueado'
             assert svc.get_estado('966666666') == 'bloqueado'
 
 
@@ -301,7 +304,8 @@ class TestFase2ElegibilidadSinFechaEmail:
             db.session.add(p)
             db.session.commit()
             # Otorgar consent
-            svc.grant('988888882', fuente='chatbot', version_texto='v1')
+            svc.grant('988888882', fuente='chatbot_wa', version_texto='v1',
+                      evidencia={'canal': 'chatbot_wa', 'accion': 'CONFIRMO'})
             db.session.commit()
             # Verificar que el consent está autorizado (el motor Fase 2 lo tomaría)
             c = svc.get_consent('988888882')

@@ -193,3 +193,24 @@ def resumen_periodo(anio: int, mes: int) -> dict:
         'porcentaje_consumido':  round(p.porcentaje_consumido, 1),
         'alertas':               alertas,
     }
+
+
+def marcar_incierto(reserva_uuid: str) -> bool:
+    """
+    Marca una reserva como 'incierto' (enviado a Meta sin confirmación de entrega).
+    La reserva NO se libera — el monto permanece comprometido hasta conciliación manual.
+    No reenviar sin resolver el estado incierto anterior.
+    """
+    try:
+        r = WaBudgetReservation.query.filter_by(uuid=reserva_uuid, estado='pendiente').first()
+        if not r:
+            return False
+        r.estado      = 'incierto'
+        r.liberado_en = now_peru()
+        db.session.flush()
+        log.warning('[budget] Reserva %s marcada INCIERTA — pendiente de conciliación',
+                    reserva_uuid[:8])
+        return True
+    except Exception as e:
+        log.error('[budget] Error marcando incierto %s: %s', reserva_uuid[:8], e)
+        return False

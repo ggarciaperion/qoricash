@@ -3,11 +3,14 @@ wa_comercial.py — Endpoints del motor comercial WA Fase 2.
 
 Rutas:
   GET  /wa-prospectos/api/comercial/config              Lee configuración comercial
-  PUT  /wa-prospectos/api/comercial/config              Actualiza parámetro (admin)
+  PUT  /wa-prospectos/api/comercial/config              Actualiza parámetro (solo Master)
   GET  /wa-prospectos/api/comercial/presupuesto/<a>/<m> Estado presupuestario del mes
   POST /wa-prospectos/api/comercial/presupuesto/reservar  Reserva pre-envío (Worker)
   POST /wa-prospectos/api/comercial/presupuesto/confirmar Confirma reserva (Worker)
   POST /wa-prospectos/api/comercial/presupuesto/liberar   Libera reserva fallida (Worker)
+  POST /wa-prospectos/api/comercial/registrar-contacto    Registra resultado post-envío
+  POST /wa-prospectos/api/comercial/schedule-lock/acquire  Adquiere lock del día
+  POST /wa-prospectos/api/comercial/schedule-lock/release  Libera lock del día
   POST /wa-prospectos/api/consent                       Registrar consentimiento
   DELETE /wa-prospectos/api/consent                     Revocar consentimiento
   GET  /wa-prospectos/api/consent/<numero>              Estado del consentimiento
@@ -22,8 +25,14 @@ Rutas:
   GET  /wa-prospectos/api/dashboard/salud               Tab 9 — Estado del sistema
 
 Autenticación:
-  Worker:    X-WA-Key   header
-  CRM admin: Flask-Login session (usuario autenticado con rol)
+  Worker:    X-WA-Key   header (SYNC_API_KEY — requerida, fail-closed si no configurada)
+  CRM admin: Flask-Login session con rol Master (is_master() requerido para PUT/admin ops)
+
+Seguridad:
+  - SYNC_API_KEY vacío → _check_wa_key() retorna False (no open-by-default)
+  - Solo rol Master puede modificar config y presupuesto
+  - CSRF protegido para operaciones de sesión (exempt solo para X-WA-Key)
+  - Logs sin datos personales completos (teléfonos truncados)
 """
 import logging
 import os
@@ -39,7 +48,10 @@ from app.models.wa_group import WaGroupAssignment, WaScheduleLock
 from app.models.wa_prospecto_base import WaProspectoBase
 from app.services import wa_consent_service as consent_svc
 from app.services import wa_budget_service as budget_svc
-from app.services.wa_commercial_engine import grupo_del_dia, es_dia_laborable
+from app.services.wa_commercial_engine import (
+    grupo_del_dia, es_dia_laborable, registrar_contacto,
+    acquire_schedule_lock, release_schedule_lock,
+)
 from app.services.meta_wa_config import normalize_phone_9d
 from app.utils.formatters import now_peru
 
@@ -50,17 +62,32 @@ wa_comercial_bp = Blueprint('wa_comercial', __name__,
 
 
 def _check_wa_key() -> bool:
-    sync_key = os.environ.get('SYNC_API_KEY', '')
-    return not sync_key or request.headers.get('X-WA-Key') == sync_key
+    """
+    Verifica X-WA-Key contra SYNC_API_KEY.
+    FAIL-CLOSED: si SYNC_API_KEY no está configurada, retorna False.
+    Esto previene operaciones internas sin credenciales en cualquier entorno.
+    """
+    sync_key = os.environ.get('SYNC_API_KEY', '').strip()
+    if not sync_key:
+        return False   # no open-by-default
+    return request.headers.get('X-WA-Key', '') == sync_key
 
 
-def _check_admin():
-    """Retorna True si el usuario está autenticado y tiene permisos."""
+def _check_admin() -> bool:
+    """
+    Retorna True únicamente si el usuario tiene rol Master.
+    Una sesión autenticada con otro rol NO equivale a permisos administrativos.
+    """
     try:
         from flask_login import current_user
-        return current_user.is_authenticated
+        return current_user.is_authenticated and current_user.is_master()
     except Exception:
         return False
+
+
+def _mask_num(numero: str) -> str:
+    """Trunca el número para logs: solo últimos 4 dígitos."""
+    return f'***{numero[-4:]}' if len(numero) >= 4 else '***'
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -94,9 +121,9 @@ def get_config():
 @wa_comercial_bp.route('/comercial/config', methods=['PUT'])
 @csrf.exempt
 def update_config():
-    """Actualiza un parámetro comercial. Solo admin."""
+    """Actualiza un parámetro comercial. Solo rol Master."""
     if not _check_admin():
-        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+        return jsonify({'ok': False, 'error': 'Unauthorized — se requiere rol Master'}), 401
 
     data = request.get_json(silent=True) or {}
     clave = data.get('clave', '').strip()
@@ -107,7 +134,7 @@ def update_config():
     if clave not in DEFAULTS:
         return jsonify({'ok': False, 'error': f'clave desconocida: {clave}'}), 400
 
-    # Protección: no permitir modificar kill switch desde aquí
+    # Protección: kill switch solo por env var
     if clave == 'wa_marketing_enabled':
         return jsonify({'ok': False, 'error': 'Usar variable de entorno WA_MARKETING_ENABLED'}), 400
 
@@ -121,12 +148,12 @@ def update_config():
     try:
         WaCommercialConfig.set(clave, valor, usuario=actor)
         db.session.commit()
-        log.info('[config] %s=%s por %s', clave, valor, actor)
+        log.info('[config] %s actualizado por %s', clave, actor)
         return jsonify({'ok': True, 'clave': clave, 'valor': WaCommercialConfig.get(clave)})
     except Exception as e:
         db.session.rollback()
-        log.error('[config] Error actualizando %s: %s', clave, e)
-        return jsonify({'ok': False, 'error': str(e)}), 500
+        log.error('[config] Error actualizando %s: %s', clave, type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno al guardar configuración'}), 500
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -167,7 +194,8 @@ def reservar_presupuesto():
         db.session.commit()
     except Exception as e:
         db.session.rollback()
-        return jsonify({'ok': False, 'error': str(e)}), 500
+        log.error('[presupuesto] Error commit reserva: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
 
     if not ok:
         return jsonify({'ok': True, 'reservado': False, 'motivo': 'presupuesto_agotado'})
@@ -192,7 +220,11 @@ def confirmar_presupuesto():
 @wa_comercial_bp.route('/comercial/presupuesto/liberar', methods=['POST'])
 @csrf.exempt
 def liberar_presupuesto():
-    """Libera reserva fallida o resultado incierto."""
+    """
+    Libera reserva fallida o resultado incierto.
+    Para resultados inciertos usar estado='incierto' — la reserva se mantiene
+    hasta conciliación manual, no se libera automáticamente.
+    """
     if not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
     data = request.get_json(silent=True) or {}
@@ -200,10 +232,121 @@ def liberar_presupuesto():
     estado = data.get('estado', 'liberado')
     if not uuid:
         return jsonify({'ok': False, 'error': 'uuid requerido'}), 400
-    ok = budget_svc.liberar(uuid, estado_final=estado)
+    # 'incierto' mantiene como pendiente pero con flag
+    if estado == 'incierto':
+        ok = budget_svc.marcar_incierto(uuid)
+    else:
+        ok = budget_svc.liberar(uuid, estado_final=estado)
     if ok:
         db.session.commit()
     return jsonify({'ok': ok})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  REGISTRO DE RESULTADO POST-ENVÍO
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/comercial/registrar-contacto', methods=['POST'])
+@csrf.exempt
+def api_registrar_contacto():
+    """
+    Registra el resultado de un envío WA en WaGroupAssignment.
+    Llamado por el Worker después de cada envío (éxito o fallo).
+    Actualiza: ultimo_contacto, proximo_contacto_no_antes, contactos_sin_respuesta.
+    Si alcanza max_sin_respuesta → activa periodo de descanso.
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True) or {}
+    numero = data.get('numero', '').strip()
+    respondio = bool(data.get('respondio', False))
+
+    if not numero:
+        return jsonify({'ok': False, 'error': 'numero requerido'}), 400
+    num9 = normalize_phone_9d(numero)
+    if not num9:
+        return jsonify({'ok': False, 'error': 'numero inválido'}), 400
+
+    try:
+        registrar_contacto(num9, respondio=respondio)
+        db.session.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[registrar-contacto] Error %s: %s', _mask_num(num9), type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SCHEDULE LOCK — IDEMPOTENCIA DE JORNADA
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/comercial/schedule-lock/acquire', methods=['POST'])
+@csrf.exempt
+def api_acquire_lock():
+    """
+    Adquiere el lock de la jornada para el Worker.
+    Retorna acquired=True si se puede procesar.
+    Retorna acquired=False si la jornada ya está completada.
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True) or {}
+    fecha_str = data.get('fecha', now_peru().strftime('%Y-%m-%d'))
+    worker_id = data.get('worker_id', 'unknown')
+
+    try:
+        fecha = datetime.strptime(fecha_str, '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'fecha inválida (YYYY-MM-DD)'}), 400
+
+    try:
+        lock = acquire_schedule_lock(fecha, worker_id=worker_id)
+        db.session.commit()
+        if lock is None:
+            return jsonify({'ok': True, 'acquired': False, 'motivo': 'ya_completado'})
+        return jsonify({'ok': True, 'acquired': True, 'lock_id': lock.id})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[schedule-lock] Error acquire: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
+
+
+@wa_comercial_bp.route('/comercial/schedule-lock/release', methods=['POST'])
+@csrf.exempt
+def api_release_lock():
+    """
+    Marca la jornada como completada. No reprocesable tras este punto.
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True) or {}
+    fecha_str  = data.get('fecha', now_peru().strftime('%Y-%m-%d'))
+    enviados   = int(data.get('enviados', 0))
+    excluidos  = int(data.get('excluidos', 0))
+    presupuesto= float(data.get('presupuesto_consumido', 0))
+
+    try:
+        fecha = datetime.strptime(fecha_str, '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'fecha inválida (YYYY-MM-DD)'}), 400
+
+    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    if not lock:
+        return jsonify({'ok': False, 'error': 'lock no encontrado para fecha'}), 404
+
+    try:
+        release_schedule_lock(lock, enviados=enviados, excluidos=excluidos,
+                              presupuesto_consumido=presupuesto)
+        db.session.commit()
+        return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[schedule-lock] Error release: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -215,25 +358,32 @@ def liberar_presupuesto():
 def registrar_consent():
     """
     Registra un consentimiento explícito de marketing WA.
-    Fuentes válidas: chatbot | web_form | email_link | registro | manual_admin
+    Fuentes válidas (FUENTES_VALIDAS en consent_service):
+      chatbot_wa | web_form | email_confirmacion | registro_cliente
+
+    Requeridos: numero, fuente, version_texto, evidencia (dict no vacío).
     """
     if not _check_wa_key() and not _check_admin():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     data = request.get_json(silent=True) or {}
-    numero  = normalize_phone_9d(data.get('numero', '').strip())
-    fuente  = data.get('fuente', '').strip()
-    version = data.get('version_texto')
+    numero    = normalize_phone_9d(data.get('numero', '').strip())
+    fuente    = data.get('fuente', '').strip()
+    version   = data.get('version_texto', '').strip()
     evidencia = data.get('evidencia')
     finalidad = data.get('finalidad', 'marketing_wa')
-    canal   = data.get('canal', 'whatsapp')
-    empresa = data.get('empresa')
-    ruc     = data.get('ruc')
+    canal     = data.get('canal', 'whatsapp')
+    empresa   = data.get('empresa')
+    ruc       = data.get('ruc')
 
     if not numero:
         return jsonify({'ok': False, 'error': 'numero inválido'}), 400
     if not fuente:
         return jsonify({'ok': False, 'error': 'fuente requerida'}), 400
+    if not version:
+        return jsonify({'ok': False, 'error': 'version_texto requerida'}), 400
+    if not evidencia or not isinstance(evidencia, dict):
+        return jsonify({'ok': False, 'error': 'evidencia requerida (dict no vacío)'}), 400
 
     actor = fuente
     try:
@@ -251,10 +401,13 @@ def registrar_consent():
         )
         db.session.commit()
         return jsonify({'ok': True, 'uuid': c.uuid, 'estado': c.estado})
+    except ValueError as e:
+        db.session.rollback()
+        return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:
         db.session.rollback()
-        log.error('[consent] Error registrando: %s', e)
-        return jsonify({'ok': False, 'error': str(e)}), 500
+        log.error('[consent] Error registrando: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno al registrar consentimiento'}), 500
 
 
 @wa_comercial_bp.route('/consent', methods=['DELETE'])
@@ -284,7 +437,8 @@ def revocar_consent():
         return jsonify({'ok': True, 'estado': c.estado if c else 'revocado'})
     except Exception as e:
         db.session.rollback()
-        return jsonify({'ok': False, 'error': str(e)}), 500
+        log.error('[consent] Error revocando: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
 
 
 @wa_comercial_bp.route('/consent/<numero>', methods=['GET'])
@@ -300,7 +454,7 @@ def get_consent_estado(numero):
 
     estado = consent_svc.get_estado(num9)
     autorizado = consent_svc.is_authorized_for_marketing(num9)
-    return jsonify({'ok': True, 'numero': num9, 'estado': estado,
+    return jsonify({'ok': True, 'numero': _mask_num(num9), 'estado': estado,
                     'autorizado_marketing': autorizado})
 
 
@@ -318,7 +472,6 @@ def dashboard_resumen():
     hoy = now_peru()
     marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
 
-    # Métricas base
     total_prospectos = WaProspectoBase.query.count()
     con_numero       = WaProspectoBase.query.filter(
         WaProspectoBase.wa_validado != 'sin_wa'
@@ -330,7 +483,6 @@ def dashboard_resumen():
         WaProspectoBase.no_contactar == True
     ).count()
 
-    # Consentimientos
     autorizados = WaConsent.query.filter_by(
         finalidad='marketing_wa', estado='autorizado'
     ).count()
@@ -338,14 +490,9 @@ def dashboard_resumen():
         finalidad='marketing_wa', estado='revocado'
     ).count()
 
-    # Presupuesto actual
     presupuesto = budget_svc.resumen_periodo(hoy.year, hoy.month)
-
-    # Grupo de hoy
     grupo_hoy = grupo_del_dia(hoy)
     es_laborable = es_dia_laborable(hoy.date())
-
-    # Lock de hoy
     lock = WaScheduleLock.query.filter_by(fecha=hoy.date()).first()
 
     return jsonify({
@@ -386,7 +533,6 @@ def dashboard_campanas():
     fallidos  = WaCampanaProspecto.query.filter_by(estado='fallido').count()
     pendientes= WaCampanaProspecto.query.filter_by(estado='pendiente').count()
 
-    # Tasa de errores Meta por código
     top_errores = db.session.query(
         WaCampanaProspecto.meta_error_code,
         func.count().label('n')
@@ -421,7 +567,7 @@ def dashboard_calendario():
     hoy = now_peru().date()
     dias = []
     d = hoy
-    for _ in range(14):  # próximas 2 semanas
+    for _ in range(14):
         laborable = es_dia_laborable(d)
         lock = WaScheduleLock.query.filter_by(fecha=d).first()
         dias.append({
@@ -486,12 +632,12 @@ def dashboard_suscripciones():
         'finalidad': 'marketing_wa',
         'distribucion': {estado: n for estado, n in dist},
         'total': sum(n for _, n in dist),
-        'canales_activos': ['chatbot', 'web_form', 'email_link', 'registro_cliente'],
+        'canales_activos': ['chatbot_wa', 'web_form', 'email_confirmacion', 'registro_cliente'],
         'estado_componentes': {
-            'chatbot':          'preparado_sin_activar',
-            'web_form':         'preparado_sin_activar',
-            'email_link':       'preparado_sin_activar',
-            'registro_cliente': 'preparado_sin_activar',
+            'chatbot_wa':          'preparado_sin_activar',
+            'web_form':            'preparado_sin_activar',
+            'email_confirmacion':  'preparado_sin_activar',
+            'registro_cliente':    'preparado_sin_activar',
         },
     })
 
@@ -506,7 +652,6 @@ def dashboard_presupuesto():
     hoy      = now_peru()
     meses    = []
     for delta_mes in range(3):
-        # Mes actual y 2 anteriores
         m = hoy.month - delta_mes
         a = hoy.year
         while m < 1:
@@ -521,7 +666,7 @@ def dashboard_presupuesto():
         'ok': True,
         'costo_por_mensaje_soles': costo_msg,
         'capacidad_diaria_max': capacidad,
-        'mensajes_mes_teorico': capacidad * 20,  # ~20 días laborables
+        'mensajes_mes_teorico': capacidad * 20,
         'costo_mes_teorico_soles': round(costo_msg * capacidad * 20, 2),
         'periodos': meses,
     })
@@ -543,9 +688,6 @@ def dashboard_conversiones():
             ).count(),
             'resultado_cliente': WaProspectoBase.query.filter(
                 WaProspectoBase.resultado == 'CLIENTE'
-            ).count(),
-            'resultado_interesado': WaProspectoBase.query.filter(
-                WaProspectoBase.resultado.ilike('%INTERES%')
             ).count(),
         },
         'no_disponible': [
@@ -577,7 +719,6 @@ def dashboard_salud():
     hoy = now_peru()
     marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
 
-    # Verificar TC disponible
     tc_ok = False
     tc_info = 'no_verificado'
     try:
@@ -586,11 +727,10 @@ def dashboard_salud():
         if ultimo_tc:
             freshness = (hoy - ultimo_tc.created_at).total_seconds() / 60
             tc_ok   = freshness < 45
-            tc_info = f'{freshness:.0f}min ago — {"OK" if tc_ok else "STALE"}'
+            tc_info = f'{freshness:.0f}min — {"OK" if tc_ok else "STALE"}'
     except Exception as e:
-        tc_info = f'error: {e}'
+        tc_info = f'error: {type(e).__name__}'
 
-    # Reservas pendientes huérfanas (> 1h sin confirmar/liberar)
     from datetime import timedelta
     huerfanas = 0
     try:
@@ -603,11 +743,14 @@ def dashboard_salud():
     except Exception:
         pass
 
+    sync_key_ok = bool(os.environ.get('SYNC_API_KEY', '').strip())
+
     return jsonify({
         'ok': True,
         'timestamp': hoy.isoformat(),
         'marketing_activo': marketing_on,
         'tipo_cambio': {'disponible': tc_ok, 'info': tc_info},
         'reservas_huerfanas': huerfanas,
+        'sync_key_configurada': sync_key_ok,
         'flask_sha': os.environ.get('RENDER_GIT_COMMIT', 'local')[:8],
     })

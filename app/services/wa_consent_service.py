@@ -4,11 +4,11 @@ wa_consent_service.py — Gestión de consentimientos de marketing WhatsApp.
 Reglas de negocio:
   - Estado inicial: 'sin_autorizacion' para cualquier número sin evidencia.
   - Solo se autoriza con acción explícita del usuario (no inferido).
-  - La revocación es irreversible salvo nueva autorización explícita.
-  - Por finalidad: 'marketing_wa' es la finalidad para prospección comercial.
-  - is_authorized_for_marketing() retorna False para cualquier estado != 'autorizado'.
-  - Restricción de baja global: si WaProspectoBase.no_contactar=True, bloquea
-    independientemente del estado del consent.
+  - grant() requiere version_texto y evidencia no vacía — no hay altas ficticias.
+  - La revocación es irreversible salvo NUEVA autorización explícita con evidencia fresca.
+  - Una baja global (no_contactar=True) prevalece sobre cualquier estado de consent.
+  - is_authorized_for_marketing() re-verifica baja global y opt_out en cada consulta.
+  - Fail-closed: errores de DB retornan False (no autorizado).
 """
 from __future__ import annotations
 import json
@@ -23,6 +23,10 @@ from app.utils.formatters import now_peru
 log = logging.getLogger(__name__)
 
 FINALIDAD_MARKETING = 'marketing_wa'
+FUENTES_VALIDAS = frozenset({
+    'chatbot_wa', 'web_form', 'email_confirmacion', 'registro_cliente',
+})
+# Nota: 'manual_admin' no es fuente válida — no admite altas ficticias administrativas.
 
 
 def get_consent(numero: str, finalidad: str = FINALIDAD_MARKETING) -> Optional[WaConsent]:
@@ -54,28 +58,66 @@ def get_or_create(numero: str, finalidad: str = FINALIDAD_MARKETING,
     return c
 
 
-def grant(numero: str, fuente: str, version_texto: str = None,
-          evidencia: dict = None, actor: str = 'usuario',
+def grant(numero: str, fuente: str, version_texto: str,
+          evidencia: dict, actor: str = 'usuario',
           finalidad: str = FINALIDAD_MARKETING, canal: str = 'whatsapp',
           empresa: str = None, ruc: str = None) -> WaConsent:
     """
-    Otorga autorización explícita. Solo válido cuando usuario realizó acción positiva.
-    Registra fuente, versión del texto aceptado y evidencia verificable.
+    Otorga autorización explícita.
+
+    Requiere:
+      - fuente: origen verificable del consentimiento (ver FUENTES_VALIDAS)
+      - version_texto: versión del texto de política aceptado (no puede ser None)
+      - evidencia: dict no vacío con datos de respaldo (IP, session, referrer, etc.)
+
+    No acepta:
+      - fuentes no listadas en FUENTES_VALIDAS
+      - evidencia vacía o None
+      - version_texto vacío o None
+
+    Si el estado previo era 'revocado', se requiere que la acción sea explícita y
+    fresca (el caller debe garantizar que provino de nueva acción del usuario).
     """
+    # Validaciones previas
+    if not fuente or fuente not in FUENTES_VALIDAS:
+        raise ValueError(
+            f'fuente inválida: {fuente!r}. '
+            f'Válidas: {sorted(FUENTES_VALIDAS)}'
+        )
+    if not version_texto or not str(version_texto).strip():
+        raise ValueError('version_texto es requerido para otorgar consentimiento')
+    if not evidencia or not isinstance(evidencia, dict):
+        raise ValueError('evidencia debe ser un dict no vacío con datos verificables')
+
+    # Verificar baja global — prevalece sobre todo
+    try:
+        from app.models.wa_prospecto_base import WaProspectoBase
+        base = WaProspectoBase.query.filter_by(numero=numero).first()
+        if base and base.no_contactar:
+            raise ValueError(
+                f'No se puede autorizar número con no_contactar=True'
+            )
+    except ValueError:
+        raise
+    except Exception as e:
+        log.error('[consent] Error verificando baja global para grant: %s', e)
+        raise RuntimeError('No se pudo verificar baja global — operación bloqueada') from e
+
     c = get_or_create(numero, finalidad=finalidad, canal=canal, empresa=empresa, ruc=ruc)
     if c.estado == 'bloqueado':
-        log.warning('[consent] No se puede autorizar %s/%s — está BLOQUEADO', numero, finalidad)
-        return c
+        log.warning('[consent] No se puede autorizar — BLOQUEADO')
+        raise ValueError('Número bloqueado permanentemente — no se puede autorizar')
+
     estado_ant = c.estado
     c.estado           = 'autorizado'
     c.fecha_aceptacion = now_peru()
     c.fuente           = fuente
-    c.version_texto    = version_texto
-    c.evidencia        = json.dumps(evidencia, ensure_ascii=False) if evidencia else None
+    c.version_texto    = str(version_texto).strip()
+    c.evidencia        = json.dumps(evidencia, ensure_ascii=False)
     c.canal            = canal
     c.actualizado_en   = now_peru()
     _registrar_historial(c, estado_ant, 'autorizado', actor=actor,
-                         motivo=f'fuente={fuente}')
+                         motivo=f'fuente={fuente} version={version_texto}')
     log.info('[consent] Autorizado %s/%s via %s', numero, finalidad, fuente)
     return c
 
@@ -88,8 +130,7 @@ def revoke(numero: str, motivo: str = None, actor: str = 'usuario',
     """
     c = get_consent(numero, finalidad)
     if not c:
-        log.info('[consent] Revocación solicitada para %s/%s — sin registro previo', numero, finalidad)
-        # Crear registro en estado revocado (trazabilidad)
+        log.info('[consent] Revocación para %s/%s — sin registro previo, creando', numero, finalidad)
         c = WaConsent(numero=numero, finalidad=finalidad, canal='whatsapp',
                       estado='revocado', fecha_revocacion=now_peru(),
                       motivo_revocacion=motivo)
@@ -105,7 +146,7 @@ def revoke(numero: str, motivo: str = None, actor: str = 'usuario',
     c.motivo_revocacion  = motivo
     c.actualizado_en     = now_peru()
     _registrar_historial(c, estado_ant, 'revocado', actor=actor, motivo=motivo)
-    log.info('[consent] Revocado %s/%s motivo=%s', numero, finalidad, motivo)
+    log.info('[consent] Revocado %s/%s', numero, finalidad)
     return c
 
 
@@ -121,17 +162,20 @@ def block(numero: str, motivo: str = None, actor: str = 'admin',
     c.motivo_revocacion= motivo
     c.actualizado_en   = now_peru()
     _registrar_historial(c, estado_ant, 'bloqueado', actor=actor, motivo=motivo)
-    log.info('[consent] BLOQUEADO %s/%s por %s', numero, finalidad, actor)
+    log.info('[consent] BLOQUEADO por %s', actor)
     return c
 
 
 def is_authorized_for_marketing(numero: str) -> bool:
     """
-    True ÚNICAMENTE si existe registro 'autorizado' para marketing_wa.
+    True ÚNICAMENTE si:
+      1. No tiene baja global (no_contactar=False)
+      2. No tiene opt-out WA (opt_out_wa=False)
+      3. WaConsent.estado == 'autorizado' para marketing_wa
+
     No infiere autorización por email, sesión de chatbot, ni condición de cliente.
-    Verifica adicionalmente WaProspectoBase.no_contactar (baja global).
+    Fail-closed: errores de DB retornan False.
     """
-    # Verificar baja global primero
     try:
         from app.models.wa_prospecto_base import WaProspectoBase
         base = WaProspectoBase.query.filter_by(numero=numero).first()
@@ -140,13 +184,17 @@ def is_authorized_for_marketing(numero: str) -> bool:
         if base and base.opt_out_wa:
             return False
     except Exception as e:
-        log.warning('[consent] No se pudo verificar WaProspectoBase para %s: %s', numero, e)
-        return False  # fail-closed
-
-    c = get_consent(numero, FINALIDAD_MARKETING)
-    if not c:
+        log.error('[consent] Error verificando WaProspectoBase %s — fail-closed: %s', numero, e)
         return False
-    return c.estado == 'autorizado'
+
+    try:
+        c = get_consent(numero, FINALIDAD_MARKETING)
+        if not c:
+            return False
+        return c.estado == 'autorizado'
+    except Exception as e:
+        log.error('[consent] Error verificando consent %s — fail-closed: %s', numero, e)
+        return False
 
 
 def get_estado(numero: str, finalidad: str = FINALIDAD_MARKETING) -> str:
