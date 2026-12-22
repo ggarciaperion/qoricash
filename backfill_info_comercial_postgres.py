@@ -14,9 +14,9 @@ Requisitos:
     - psycopg2: pip install psycopg2-binary
 
 Garantías de idempotencia:
-    - Solo actualiza filas donde nombre_contacto IS NULL en campana_comunicaciones.
+    - Actualiza filas donde cualquier campo de contacto es NULL (nombre, cargo, tel, provincia).
     - No crea registros, no cambia event_id, no modifica fechas ni estados.
-    - El WHERE nombre_contacto IS NULL en el UPDATE hace la operación repetible.
+    - El UPDATE usa COALESCE → solo rellena campos vacíos, nunca sobreescribe valores existentes.
     - No sobreescribe campos que ya tengan valor (nombre, tel, etc.).
     - Nunca cruza por RUC — solo por email_dest exacto.
 """
@@ -152,11 +152,15 @@ def main(apply: bool = False):
     cur.execute("""
         SELECT id, email_dest, email_dominio
         FROM campana_comunicaciones
-        WHERE nombre_contacto IS NULL
+        WHERE (nombre_contacto IS NULL
+            OR cargo       IS NULL
+            OR telefono    IS NULL
+            OR telefono_alt IS NULL
+            OR provincia   IS NULL)
         ORDER BY id
     """)
     rows = cur.fetchall()
-    log.info(f"campana_comunicaciones sin nombre_contacto: {len(rows):,}")
+    log.info(f"campana_comunicaciones con campos de contacto incompletos: {len(rows):,}")
 
     # 3. Cruzar por email_dest exacto
     recuperables    = []
@@ -228,7 +232,7 @@ def main(apply: bool = False):
         conn.close()
         return
 
-    # 5. Aplicar — UPDATE idempotente por id, solo si nombre_contacto IS NULL
+    # 5. Aplicar — UPDATE idempotente por id, solo rellena campos aún vacíos (COALESCE)
     log.info(f"\n[APPLY] Actualizando {len(recuperables):,} registros en PostgreSQL ...")
     updated = 0
     for r in recuperables:
@@ -241,7 +245,11 @@ def main(apply: bool = False):
                 telefono_alt    = COALESCE(telefono_alt, %s),
                 provincia       = COALESCE(provincia, %s)
             WHERE id = %s
-              AND nombre_contacto IS NULL
+              AND (nombre_contacto IS NULL
+                OR cargo       IS NULL
+                OR telefono    IS NULL
+                OR telefono_alt IS NULL
+                OR provincia   IS NULL)
         """, (
             r.get('nombre_contacto'),
             r.get('cargo'),
