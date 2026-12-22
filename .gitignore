@@ -114,3 +114,4 @@ test_api.py
 scripts/apply_ec_sync_test.py
 scripts/seed_lote_test.py
 scripts/ec06_rebote_detectado_en.py
+capturas/

@@ -853,15 +853,12 @@ const CCViews = {
         elBadge.style.display = '';
       }
 
-      // Sección Contacto
-      const filaContacto = (lbl, val) => `
+      // Helper de fila genérica
+      const fila = (lbl, val) => `
         <div class="cc-sp-row">
           <span class="cc-sp-label">${lbl}</span>
           <span class="cc-sp-value">${CCUtils.esc(val || '—')}</span>
         </div>`;
-
-      // Sección Campaña
-      const filaCampana = filaContacto;
 
       // Historial timeline
       const historial = (p.historial || []);
@@ -876,21 +873,39 @@ const CCViews = {
           </div>`).join('')
         : '<div class="cc-sp-empty">Sin eventos registrados</div>';
 
+      // Acciones rápidas (email_dest solo visible para Master/Operador — backend lo omite si no aplica)
+      const telDigits = p.telefono && p.telefono !== '—' ? p.telefono.replace(/\D/g, '') : '';
+      const accionesHTML = (p.email_dest || telDigits) ? `
+        <div class="cc-sp-section">
+          <div class="cc-sp-section-title">Acciones rápidas</div>
+          <div class="cc-sp-actions">
+            ${p.email_dest ? `<button class="cc-sp-action-btn"
+              data-email="${CCUtils.esc(p.email_dest)}"
+              onclick="navigator.clipboard.writeText(this.dataset.email).then(()=>{this.textContent='Copiado';setTimeout(()=>this.textContent='Copiar email',1500)})">Copiar email</button>` : ''}
+            ${telDigits ? `<a class="cc-sp-action-btn cc-sp-action-wa"
+              href="https://wa.me/51${telDigits}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+          </div>
+        </div>` : '';
+
       body.innerHTML = `
         <div class="cc-sp-section">
           <div class="cc-sp-section-title">Contacto</div>
-          ${filaContacto('Nombre', p.contacto)}
-          ${filaContacto('Cargo', p.cargo)}
-          ${filaContacto('Email', p.email_dominio)}
-          ${filaContacto('Rubro', p.rubro)}
+          ${fila('Nombre', p.contacto)}
+          ${fila('Cargo', p.cargo)}
+          ${fila('Email', p.email_dest || p.email_dominio)}
+          ${p.telefono && p.telefono !== '—' ? fila('Teléfono', p.telefono) : ''}
+          ${p.telefono_alt && p.telefono_alt !== '—' ? fila('Tel. Alt', p.telefono_alt) : ''}
+          ${p.provincia && p.provincia !== '—' ? fila('Provincia', p.provincia) : ''}
+          ${fila('Rubro', p.rubro)}
         </div>
+        ${accionesHTML}
         <div class="cc-sp-section">
           <div class="cc-sp-section-title">Campaña</div>
-          ${filaCampana('Bandeja', p.bandeja)}
-          ${filaCampana('Lote', p.lote)}
-          ${filaCampana('Envíos', p.n_envios != null ? String(p.n_envios) : '—')}
-          ${filaCampana('Estado com.', p.estado_comercial)}
-          ${p.respuesta ? filaCampana('Respuesta', p.respuesta) : ''}
+          ${fila('Bandeja', p.bandeja)}
+          ${fila('Lote', p.lote)}
+          ${fila('Envíos', p.n_envios != null ? String(p.n_envios) : '—')}
+          ${fila('Estado com.', p.estado_comercial)}
+          ${p.respuesta ? fila('Respuesta', p.respuesta) : ''}
         </div>
         <div class="cc-sp-section">
           <div class="cc-sp-section-title">Historial</div>
