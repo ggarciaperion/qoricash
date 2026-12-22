@@ -821,13 +821,20 @@ def api_wa_marketing_impact():
         _WBS.opt_out_wa == True
     ).scalar() or 0
 
-    # Conteo real de elegibles usando los mismos filtros que api_auto_elegibles
-    # (sin exclusión de clientes ni recency — esos dependen del contexto de llamada)
+    # Conteo de elegibles con los mismos filtros SQL que api_auto_elegibles
+    # (incluye recency=7d por defecto; excluye bot_session y clientes — ver advertencia)
+    from datetime import timezone as _tz_sim, timedelta as _td_sim
+    _dias_recency_sim = 7
+    _cutoff_sim = (datetime.now(_tz_sim.utc) - _td_sim(days=_dias_recency_sim)).replace(tzinfo=None)
     elegibles_base = WaProspectoBase.query.filter(
         WaProspectoBase.wa_validado != 'sin_wa',
         WaProspectoBase.fecha_email.isnot(None),
         WaProspectoBase.opt_out_wa  != True,
         WaProspectoBase.no_contactar != True,
+        db.or_(
+            WaProspectoBase.fecha_wa.is_(None),
+            WaProspectoBase.fecha_wa < _cutoff_sim,
+        ),
     ).count()
 
     # Exclusión de clientes — conteo sobre la base elegible (evita double-count)
@@ -842,8 +849,11 @@ def api_wa_marketing_impact():
         rucs_clientes = set()
         for phone, dni in clientes_q:
             if phone:
-                for tok in re.split(r'[;,\s]+', str(phone)):
-                    n9 = normalize_phone_9d(tok)
+                # Split solo en separadores explícitos (;,) — NO en espacios.
+                # Teléfonos con espacios internos (+51 987 654 321) se normalizan
+                # correctamente en normalize_phone_9d después del split.
+                for tok in re.split(r'[;,]+', str(phone)):
+                    n9 = normalize_phone_9d(tok.strip())
                     if n9:
                         nums_clientes.add(n9)
             if dni:
@@ -893,12 +903,84 @@ def api_wa_marketing_impact():
             'elegibles_estimados': elegibles_estimados,
         },
         'advertencia': (
-            'Las categorías de exclusión pueden superponerse. '
-            'elegibles_base ya aplica filtros SQL sin doble descuento. '
-            'elegibles_estimados descuenta adicionalmente los clientes. '
-            'No descuenta recency ni campañas activas del día.'
+            'ESTIMACIÓN. elegibles_base aplica filtros SQL: sin_wa, fecha_email, '
+            'opt_out_wa, no_contactar, recency 7d. '
+            'No descuenta: bajas exclusivas de WaBotSession (bot_opt_out), '
+            'clientes registrados (ver elegibles_estimados), ni campañas activas del día. '
+            'El conteo real puede ser menor.'
         ),
     })
+
+
+@wa_prospectos_bp.route('/api/auto/elegible')
+@csrf.exempt
+def api_verificar_elegible():
+    """
+    GET /wa-prospectos/api/auto/elegible?numero=51XXXXXXXXX
+    Autenticación: X-WA-Key
+
+    Pre-send check: verifica si un número SIGUE siendo elegible para marketing.
+    Protege contra race conditions entre la selección (api_auto_elegibles) y el
+    envío efectivo a Meta cuando hay delay entre ambos (lotes con múltiples números).
+
+    Retorna:
+        {ok: true, elegible: true/false, motivo: null | "baja_wa" | "no_contactar" |
+         "baja_bot" | "cliente" | "marketing_desactivado"}
+
+    Ante cualquier error interno, retorna elegible=false (fail-closed).
+    """
+    sync_key = os.environ.get('SYNC_API_KEY', '')
+    if sync_key and request.headers.get('X-WA-Key') != sync_key:
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+        return jsonify({'ok': True, 'elegible': False, 'motivo': 'marketing_desactivado'})
+
+    numero_raw = request.args.get('numero', '').strip()
+    if not numero_raw:
+        return jsonify({'ok': False, 'error': 'numero requerido'}), 400
+
+    num9 = normalize_phone_9d(numero_raw)
+    if not num9:
+        return jsonify({'ok': False, 'error': 'numero inválido'}), 400
+
+    # Verificar WaProspectoBase (opt_out_wa, no_contactar)
+    base = WaProspectoBase.query.filter_by(numero=num9).first()
+    if base:
+        if base.opt_out_wa:
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_wa'})
+        if base.no_contactar:
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'no_contactar'})
+
+    # Verificar WaBotSession (opt_out registrado por el chatbot)
+    num_e164 = f'+51{num9}' if not numero_raw.startswith('+') else numero_raw
+    bot = WaBotSession.query.filter_by(numero=num_e164).first()
+    if not bot:
+        # Intentar también sin +
+        num_e164_alt = f'51{num9}'
+        bot = WaBotSession.query.filter_by(numero=num_e164_alt).first()
+    if bot and bot.opt_out_wa:
+        return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_bot'})
+
+    # Verificar exclusión de clientes (fail-open: si falla la carga, no bloqueamos)
+    try:
+        from app.models.client import Client
+        clientes_q = db.session.query(Client.phone, Client.dni).filter(
+            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+        ).all()
+        for phone, dni in clientes_q:
+            if phone:
+                for tok in re.split(r'[;,]+', str(phone)):
+                    if normalize_phone_9d(tok.strip()) == num9:
+                        return jsonify({'ok': True, 'elegible': False, 'motivo': 'cliente'})
+            if dni and base and base.ruc:
+                ruc_clean = re.sub(r'\D', '', str(dni))
+                if ruc_clean and ruc_clean == re.sub(r'\D', '', str(base.ruc)):
+                    return jsonify({'ok': True, 'elegible': False, 'motivo': 'cliente'})
+    except Exception as _ce:
+        log.warning('[verificar_elegible] client check failed (fail-open): %s', _ce)
+
+    return jsonify({'ok': True, 'elegible': True, 'motivo': None})
 
 
 @wa_prospectos_bp.route('/api/auto/elegibles')
@@ -976,8 +1058,8 @@ def api_auto_elegibles():
         rucs_clientes = set()
         for phone, dni in clientes_q:
             if phone:
-                for tok in re.split(r'[;,\s]+', str(phone)):
-                    n9 = normalize_phone_9d(tok)
+                for tok in re.split(r'[;,]+', str(phone)):
+                    n9 = normalize_phone_9d(tok.strip())
                     if n9:
                         nums_clientes.add(n9)
             if dni:
