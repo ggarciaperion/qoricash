@@ -29,8 +29,12 @@ def _wa_id_ya_procesado(wa_id: str) -> bool:
     return False
 
 WA_ACCESS_TOKEN = os.environ.get('WA_ACCESS_TOKEN', '')
-WA_PHONE_ID     = os.environ.get('WA_PHONE_NUMBER_ID', '1118979324636599')
-WA_API_URL      = f'https://graph.facebook.com/v19.0/{WA_PHONE_ID}/messages'
+WA_PHONE_ID     = os.environ.get('WA_PHONE_NUMBER_ID', '')
+_meta_ver = os.environ.get('META_GRAPH_API_VERSION', 'v21.0').strip().lstrip('v')
+if not _meta_ver.startswith('v'):
+    _meta_ver = 'v' + _meta_ver
+_meta_base_url  = f'https://graph.facebook.com/{_meta_ver}'
+WA_API_URL      = f'{_meta_base_url}/{WA_PHONE_ID}/messages'
 
 ASESOR_NUMERO   = os.environ.get('WA_ASESOR_NUMERO', '51910624404')
 
@@ -118,7 +122,7 @@ def _download_wa_media_to_cloudinary(media_id, client_id):
 
         # Paso 1: URL de descarga de Meta
         _meta_r = requests.get(
-            f'https://graph.facebook.com/v19.0/{media_id}',
+            f'{_meta_base_url}/{media_id}',
             headers={'Authorization': f'Bearer {WA_ACCESS_TOKEN}'},
             timeout=10,
         )

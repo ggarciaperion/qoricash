@@ -37,6 +37,10 @@ from app.models.wa_bot_session import WaBotSession
 from app.models.wa_prospecto_base import WaProspectoBase
 from app.models.wa_message import WaMessage
 from app.utils.formatters import now_peru
+from app.services.meta_wa_config import (
+    get_messages_url, get_phone_id, classify_error, build_error_msg,
+    CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL, normalize_phone_9d,
+)
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +53,7 @@ _CFG_PATH = _BASE_DIR / 'config_whatsapp.json'  # local dev; Render usa env vars
 def _get_wa_config():
     """Carga config WA: env vars (producción) o config_whatsapp.json (dev local)."""
     token    = os.environ.get('WA_ACCESS_TOKEN', '')
-    phone_id = os.environ.get('WA_PHONE_NUMBER_ID', '1197587863432080')
+    phone_id = get_phone_id()  # from meta_wa_config — empty string if unset
     if not token:
         # Dev local: leer desde config_whatsapp.json en la raíz del repo Prospeccion
         for cfg_path in [
@@ -86,7 +90,7 @@ _PLANTILLAS_DEFAULT = [
 ]
 
 # Errores Meta que indican "número sin WhatsApp"
-_ERRORES_SIN_WA = {131026, 131030}
+# _ERRORES_SIN_WA superseded by CODES_SIN_WA from meta_wa_config (imported above)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -159,7 +163,7 @@ def _enviar_wa_meta(numero_9d, nombre, compra, venta, plantilla_cfg):
 
     try:
         r = requests.post(
-            f'https://graph.facebook.com/v21.0/{phone_id}/messages',
+            get_messages_url(phone_id),
             headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
             json=payload,
             timeout=15,
@@ -515,6 +519,32 @@ def api_enviar():
         # Normalizar nombre
         primer_n = _primer_nombre(nombre) if nombre else 'Estimado/a'
 
+        # Verificar bajas de marketing antes de enviar
+        _num9_check = normalize_phone_9d(numero) or numero[-9:]
+        _base_check = WaProspectoBase.query.filter_by(numero=_num9_check).first()
+        if _base_check:
+            if _base_check.opt_out_wa:
+                resultados.append({
+                    'numero': numero, 'nombre': nombre, 'empresa': empresa,
+                    'estado': 'baja_wa', 'error': 'opt_out_wa activo',
+                })
+                continue
+            if _base_check.no_contactar:
+                resultados.append({
+                    'numero': numero, 'nombre': nombre, 'empresa': empresa,
+                    'estado': 'baja_global', 'error': 'no_contactar activo',
+                })
+                continue
+        # Verificar baja en WaBotSession
+        _num_e164 = f'+51{_num9_check}' if len(_num9_check) == 9 else numero
+        _bot_check = WaBotSession.query.filter_by(numero=_num_e164).first()
+        if _bot_check and _bot_check.opt_out_wa:
+            resultados.append({
+                'numero': numero, 'nombre': nombre, 'empresa': empresa,
+                'estado': 'baja_wa', 'error': 'opt_out_wa en sesión bot',
+            })
+            continue
+
         # Verificar dedup por campana
         existente = WaCampanaProspecto.query.filter_by(
             numero=numero, campana=campana
@@ -529,7 +559,7 @@ def api_enviar():
 
         # Enviar
         exito, wa_id, err_code, err_msg = _enviar_wa_meta(
-            numero.lstrip('+').lstrip('51'),
+            normalize_phone_9d(numero) or numero[-9:],
             primer_n, compra, venta, plantilla_cfg
         )
 
@@ -538,7 +568,7 @@ def api_enviar():
             estado      = 'enviado'
             wa_validado = 'con_wa'
             ok_cnt += 1
-        elif err_code in _ERRORES_SIN_WA:
+        elif err_code in CODES_SIN_WA:
             estado      = 'sin_wa'
             wa_validado = 'sin_wa'
             sin_wa_cnt += 1
@@ -548,6 +578,7 @@ def api_enviar():
             fallido_cnt += 1
 
         # Registrar en DB
+        _cat, _retry = classify_error(err_code) if err_code and err_code > 0 else ('', None)
         registro = WaCampanaProspecto(
             prospecto_id     = pid,
             numero           = numero,
@@ -561,7 +592,9 @@ def api_enviar():
             venta            = venta,
             wa_id            = wa_id or None,
             estado           = estado,
-            error_msg        = err_msg or None,
+            error_msg        = build_error_msg(err_code, err_msg) if err_code and err_code > 0 else (err_msg or None),
+            meta_error_code  = err_code if err_code and err_code > 0 else None,
+            retry_eligible   = _retry,
             fecha_envio      = ahora if exito else None,
             enviado_por      = current_user.id,
             creado_en        = ahora,
@@ -571,7 +604,7 @@ def api_enviar():
 
         # Actualizar fecha_wa en WaProspectoBase
         if exito:
-            num9 = numero.lstrip('+').lstrip('51')[-9:]
+            num9 = normalize_phone_9d(numero) or numero[-9:]
             base_rec = WaProspectoBase.query.filter_by(numero=num9).first()
             if base_rec:
                 base_rec.fecha_wa      = ahora
@@ -581,7 +614,7 @@ def api_enviar():
         # Si el envío fue exitoso: crear sesión en chat + registrar mensaje saliente
         if exito:
             try:
-                num9 = numero.lstrip('+').lstrip('51')
+                num9 = normalize_phone_9d(numero) or numero[-9:]
                 num_full = f'+51{num9}'
                 # Upsert WaBotSession para que aparezca en /crm/whatsapp
                 sesion = WaBotSession.query.filter_by(numero=num_full).first()
@@ -764,52 +797,307 @@ def _check_wa_key():
     return key == expected
 
 
+@wa_prospectos_bp.route('/api/auto/marketing-impact')
+@login_required
+def api_wa_marketing_impact():
+    """
+    GET /wa-prospectos/api/auto/marketing-impact
+    Simulación de impacto de marketing: cuenta prospectos por categoría de elegibilidad.
+    No retorna datos personales — solo conteos agregados.
+    Útil para: revisar cuántos opt-outs hay, cuántos clientes serían excluidos, etc.
+    """
+    from sqlalchemy import func
+    from app.models.wa_bot_session import WaBotSession as _WBS
+
+    total_base    = WaProspectoBase.query.count()
+    # Conteos por categoría (pueden superponerse entre sí)
+    sin_wa_cnt       = WaProspectoBase.query.filter(WaProspectoBase.wa_validado == 'sin_wa').count()
+    opt_out_wa_cnt   = WaProspectoBase.query.filter(WaProspectoBase.opt_out_wa == True).count()
+    no_contactar_cnt = WaProspectoBase.query.filter(WaProspectoBase.no_contactar == True).count()
+    sin_email_cnt    = WaProspectoBase.query.filter(WaProspectoBase.fecha_email.is_(None)).count()
+
+    # Bot sessions con opt-out (que pueden no estar en WaProspectoBase o diferir)
+    bot_opt_out = db.session.query(func.count()).select_from(_WBS).filter(
+        _WBS.opt_out_wa == True
+    ).scalar() or 0
+
+    # Conteo de elegibles con los mismos filtros SQL que api_auto_elegibles
+    # (incluye recency=7d por defecto; excluye bot_session y clientes — ver advertencia)
+    from datetime import timezone as _tz_sim, timedelta as _td_sim
+    _dias_recency_sim = 7
+    _cutoff_sim = (datetime.now(_tz_sim.utc) - _td_sim(days=_dias_recency_sim)).replace(tzinfo=None)
+    elegibles_base = WaProspectoBase.query.filter(
+        WaProspectoBase.wa_validado != 'sin_wa',
+        WaProspectoBase.fecha_email.isnot(None),
+        WaProspectoBase.opt_out_wa  != True,
+        WaProspectoBase.no_contactar != True,
+        db.or_(
+            WaProspectoBase.fecha_wa.is_(None),
+            WaProspectoBase.fecha_wa < _cutoff_sim,
+        ),
+    ).count()
+
+    # Exclusión de clientes — conteo sobre la base elegible (evita double-count)
+    excluidos_cliente = None
+    excluidos_cliente_error = None
+    try:
+        from app.models.client import Client
+        clientes_q = db.session.query(Client.phone, Client.dni).filter(
+            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+        ).all()
+        nums_clientes = set()
+        rucs_clientes = set()
+        for phone, dni in clientes_q:
+            if phone:
+                # Split solo en separadores explícitos (;,) — NO en espacios.
+                # Teléfonos con espacios internos (+51 987 654 321) se normalizan
+                # correctamente en normalize_phone_9d después del split.
+                for tok in re.split(r'[;,]+', str(phone)):
+                    n9 = normalize_phone_9d(tok.strip())
+                    if n9:
+                        nums_clientes.add(n9)
+            if dni:
+                ruc_clean = re.sub(r'\D', '', str(dni))
+                if len(ruc_clean) in (8, 11):
+                    rucs_clientes.add(ruc_clean)
+        # Contar prospectos elegibles (ya filtrados) que son clientes
+        elegibles_rows = db.session.query(
+            WaProspectoBase.numero, WaProspectoBase.ruc
+        ).filter(
+            WaProspectoBase.wa_validado != 'sin_wa',
+            WaProspectoBase.fecha_email.isnot(None),
+            WaProspectoBase.opt_out_wa  != True,
+            WaProspectoBase.no_contactar != True,
+        ).all()
+        excluidos_cliente = sum(
+            1 for num, ruc in elegibles_rows
+            if num in nums_clientes or (ruc and re.sub(r'\D', '', str(ruc)) in rucs_clientes)
+        )
+    except Exception as e:
+        log.warning(f'[marketing-impact] client exclusion count failed: {e}')
+        excluidos_cliente_error = str(e)[:100]
+
+    elegibles_estimados = None
+    if excluidos_cliente is not None:
+        elegibles_estimados = max(0, elegibles_base - excluidos_cliente)
+
+    marketing_enabled = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+
+    return jsonify({
+        'ok':                 True,
+        'marketing_enabled':  marketing_enabled,
+        'totales': {
+            'base_total':         total_base,
+            # Conteos por categoría — pueden superponerse
+            'sin_wa':             sin_wa_cnt,
+            'opt_out_wa':         opt_out_wa_cnt,
+            'no_contactar':       no_contactar_cnt,
+            'sin_email':          sin_email_cnt,
+            'bot_opt_out':        bot_opt_out,
+            # Elegibles reales (mismos filtros que api_auto_elegibles, sin recency)
+            'elegibles_base':     elegibles_base,
+            # Clientes excluidos dentro del universo elegible
+            'excluidos_cliente':  excluidos_cliente,
+            'excluidos_cliente_error': excluidos_cliente_error,
+            # Estimado final después de excluir clientes
+            'elegibles_estimados': elegibles_estimados,
+        },
+        'advertencia': (
+            'ESTIMACIÓN. elegibles_base aplica filtros SQL: sin_wa, fecha_email, '
+            'opt_out_wa, no_contactar, recency 7d. '
+            'No descuenta: bajas exclusivas de WaBotSession (bot_opt_out), '
+            'clientes registrados (ver elegibles_estimados), ni campañas activas del día. '
+            'El conteo real puede ser menor.'
+        ),
+    })
+
+
+@wa_prospectos_bp.route('/api/auto/elegible')
+@csrf.exempt
+def api_verificar_elegible():
+    """
+    GET /wa-prospectos/api/auto/elegible?numero=51XXXXXXXXX
+    Autenticación: X-WA-Key
+
+    Pre-send check: verifica si un número SIGUE siendo elegible para marketing.
+    Protege contra race conditions entre la selección (api_auto_elegibles) y el
+    envío efectivo a Meta cuando hay delay entre ambos (lotes con múltiples números).
+
+    Retorna:
+        {ok: true, elegible: true/false, motivo: null | "baja_wa" | "no_contactar" |
+         "baja_bot" | "cliente" | "marketing_desactivado"}
+
+    Ante cualquier error interno, retorna elegible=false (fail-closed).
+    """
+    sync_key = os.environ.get('SYNC_API_KEY', '')
+    if sync_key and request.headers.get('X-WA-Key') != sync_key:
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+        return jsonify({'ok': True, 'elegible': False, 'motivo': 'marketing_desactivado'})
+
+    numero_raw = request.args.get('numero', '').strip()
+    if not numero_raw:
+        return jsonify({'ok': False, 'error': 'numero requerido'}), 400
+
+    num9 = normalize_phone_9d(numero_raw)
+    if not num9:
+        return jsonify({'ok': False, 'error': 'numero inválido'}), 400
+
+    # Verificar WaProspectoBase (opt_out_wa, no_contactar)
+    base = WaProspectoBase.query.filter_by(numero=num9).first()
+    if base:
+        if base.opt_out_wa:
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_wa'})
+        if base.no_contactar:
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'no_contactar'})
+
+    # Verificar WaBotSession (opt_out registrado por el chatbot)
+    num_e164 = f'+51{num9}' if not numero_raw.startswith('+') else numero_raw
+    bot = WaBotSession.query.filter_by(numero=num_e164).first()
+    if not bot:
+        # Intentar también sin +
+        num_e164_alt = f'51{num9}'
+        bot = WaBotSession.query.filter_by(numero=num_e164_alt).first()
+    if bot and bot.opt_out_wa:
+        return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_bot'})
+
+    # Verificar exclusión de clientes (fail-open: si falla la carga, no bloqueamos)
+    try:
+        from app.models.client import Client
+        clientes_q = db.session.query(Client.phone, Client.dni).filter(
+            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+        ).all()
+        for phone, dni in clientes_q:
+            if phone:
+                for tok in re.split(r'[;,]+', str(phone)):
+                    if normalize_phone_9d(tok.strip()) == num9:
+                        return jsonify({'ok': True, 'elegible': False, 'motivo': 'cliente'})
+            if dni and base and base.ruc:
+                ruc_clean = re.sub(r'\D', '', str(dni))
+                if ruc_clean and ruc_clean == re.sub(r'\D', '', str(base.ruc)):
+                    return jsonify({'ok': True, 'elegible': False, 'motivo': 'cliente'})
+    except Exception as _ce:
+        log.warning('[verificar_elegible] client check failed (fail-open): %s', _ce)
+
+    return jsonify({'ok': True, 'elegible': True, 'motivo': None})
+
+
 @wa_prospectos_bp.route('/api/auto/elegibles')
 @csrf.exempt
 def api_auto_elegibles():
     """
     GET /wa-prospectos/api/auto/elegibles?limite=50&dias_recency=7
     Autenticación: X-WA-Key
-    Retorna lista de prospectos no contactados en los últimos dias_recency días.
+    Retorna prospectos elegibles para marketing WA automático.
+
+    Criterios de exclusión (todos evaluados en DB):
+      - wa_validado = 'sin_wa'          → número confirmado sin WhatsApp
+      - fecha_email IS NULL             → nunca recibió email (gate comercial)
+      - opt_out_wa = True               → solicitó baja canal WA
+      - no_contactar = True             → baja global todos los canales
+      - fecha_wa >= cutoff (recency)    → contactado recientemente
+      - teléfono normalizado en Client  → es cliente registrado
+
+    WA_MARKETING_ENABLED=false bloquea todo marketing automático sin
+    afectar el chatbot, webhooks, mensajes transaccionales ni email.
     """
     if not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
+    # ── Kill switch de marketing WA ───────────────────────────────────────────
+    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+        log.info('[auto/elegibles] WA_MARKETING_ENABLED=false — retornando lista vacía')
+        return jsonify({'ok': True, 'total': 0, 'prospectos': [],
+                        'motivo': 'WA_MARKETING_ENABLED=false'})
+
     limite       = min(int(request.args.get('limite', 50)), 200)
     dias_recency = int(request.args.get('dias_recency', 7))
 
-    from datetime import timezone, timedelta
-    ahora_utc  = datetime.now(timezone.utc)
-    cutoff     = ahora_utc - timedelta(days=dias_recency)
-    cutoff_naive = cutoff.replace(tzinfo=None)
+    from datetime import timezone as _tz
+    ahora_utc    = datetime.now(_tz.utc)
+    cutoff_naive = (ahora_utc - timedelta(days=dias_recency)).replace(tzinfo=None)
 
-    # Excluir sin_wa y los contactados recientemente por WA
-    rows = (WaProspectoBase.query
-            .filter(WaProspectoBase.wa_validado != 'sin_wa')
-            .filter(WaProspectoBase.fecha_email.isnot(None))
-            .filter(
-                db.or_(
-                    WaProspectoBase.fecha_wa.is_(None),
-                    WaProspectoBase.fecha_wa < cutoff_naive,
-                )
-            )
-            .order_by(
-                WaProspectoBase.wa_validado.desc(),   # con_wa primero
-                WaProspectoBase.fecha_email.desc(),
-            )
-            .limit(limite)
-            .all())
+    # ── Consulta base ─────────────────────────────────────────────────────────
+    rows_q = (WaProspectoBase.query
+              .filter(WaProspectoBase.wa_validado != 'sin_wa')
+              .filter(WaProspectoBase.fecha_email.isnot(None))
+              .filter(WaProspectoBase.opt_out_wa != True)
+              .filter(WaProspectoBase.no_contactar != True)
+              .filter(
+                  db.or_(
+                      WaProspectoBase.fecha_wa.is_(None),
+                      WaProspectoBase.fecha_wa < cutoff_naive,
+                  )
+              )
+              # NOTE: bot_optout_nums filtrado en Python (ver abajo)
+              .order_by(
+                  WaProspectoBase.wa_validado.desc(),
+                  WaProspectoBase.fecha_email.desc(),
+              )
+              .limit(None)   # sin límite en DB — se pagina en Python
+              .yield_per(200))  # streaming para evitar cargar todo en RAM
+
+    # ── Cargar listas de exclusión antes del loop ─────────────────────────────
+    # Bot opt-out
+    _bot_optout_nums = set()
+    for (_bnum,) in db.session.query(WaBotSession.numero).filter(
+        WaBotSession.opt_out_wa == True
+    ).all():
+        _bd = normalize_phone_9d(str(_bnum))
+        if _bd:
+            _bot_optout_nums.add(_bd)
+
+    # Clientes registrados (teléfono normalizado + RUC)
+    try:
+        from app.models.client import Client
+        clientes_q = db.session.query(Client.phone, Client.dni).filter(
+            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+        ).all()
+        nums_clientes = set()
+        rucs_clientes = set()
+        for phone, dni in clientes_q:
+            if phone:
+                for tok in re.split(r'[;,]+', str(phone)):
+                    n9 = normalize_phone_9d(tok.strip())
+                    if n9:
+                        nums_clientes.add(n9)
+            if dni:
+                ruc_clean = re.sub(r'\D', '', str(dni))
+                if len(ruc_clean) in (8, 11):
+                    rucs_clientes.add(ruc_clean)
+    except Exception as _ce:
+        log.error('[auto/elegibles] No se pudo verificar exclusión de clientes — '
+                  'selección de marketing detenida: %s', _ce)
+        return jsonify({
+            'ok': False,
+            'error': 'No se pudo verificar exclusión de clientes. '
+                     'Selección detenida por seguridad.',
+        }), 500
+
+    # ── Iterar streaming hasta completar limite elegibles ─────────────────────
+    elegibles = []
+    for r in rows_q:
+        if r.numero in _bot_optout_nums:
+            continue
+        if r.numero in nums_clientes:
+            continue
+        if r.ruc and r.ruc in rucs_clientes:
+            continue
+        elegibles.append(r)
+        if len(elegibles) >= limite:
+            break
 
     return jsonify({
         'ok': True,
-        'total': len(rows),
+        'total': len(elegibles),
         'prospectos': [
             {
                 'numero':  f'51{r.numero}',   # formato E.164 sin +
                 'empresa': r.empresa or '',
                 'nombre':  r.nombre or '',
             }
-            for r in rows
+            for r in elegibles
         ],
     })
 

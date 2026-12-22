@@ -35,6 +35,15 @@ class WaCampanaProspecto(db.Model):
     # estados: pendiente / enviado / entregado / leido / fallido / sin_wa
     error_msg        = db.Column(db.Text, nullable=True)
 
+    # ── Fase 1: Diagnóstico de errores Meta (2026-12-22) ──────────────────────
+    # Código numérico del error (errors[0].code del webhook o respuesta síncrona).
+    meta_error_code  = db.Column(db.Integer, nullable=True)
+    # Clasificación de reintento:
+    #   True  → fallo transitorio (red, timeout, rate-limit) — reintentable
+    #   False → fallo permanente (número inválido, bloqueado, opt-out Meta)
+    #   None  → desconocido / resultado incierto
+    retry_eligible   = db.Column(db.Boolean, nullable=True)
+
     # Timestamps de ciclo de vida del mensaje
     fecha_envio      = db.Column(db.DateTime, nullable=True)
     fecha_entregado  = db.Column(db.DateTime, nullable=True)
@@ -73,6 +82,8 @@ class WaCampanaProspecto(db.Model):
             'wa_id':            self.wa_id or '',
             'estado':           self.estado,
             'error_msg':        self.error_msg or '',
+            'meta_error_code':  self.meta_error_code,
+            'retry_eligible':   self.retry_eligible,
             'fecha_envio':      self.fecha_envio.strftime('%d/%m/%Y %H:%M') if self.fecha_envio else '',
             'fecha_entregado':  self.fecha_entregado.strftime('%d/%m/%Y %H:%M') if self.fecha_entregado else '',
             'fecha_leido':      self.fecha_leido.strftime('%d/%m/%Y %H:%M') if self.fecha_leido else '',
