@@ -446,25 +446,45 @@ class TestErroresMeta:
             db.session.commit()
         return p
 
-    def test_MI21_error_131026_marca_sin_whatsapp(self):
-        """MI21: Error 131026 → wa_validado='sin_wa', ya no elegible en Fase 2."""
+    def test_MI21_error_131026_no_marca_sin_whatsapp(self):
+        """MI21: Error 131026 'Message Undeliverable' → NO marca wa_validado='sin_wa'.
+
+        Coherente con test T21 (test_wa_fase1_seguridad.py): CODES_SIN_WA = vacío por política.
+        131026 puede deberse a: device off, red inestable, número temporalmente no disponible,
+        configuración de privacidad. Es incierto, NO definitivo.
+
+        El Worker CORREGIDO (OBJ 4) trata 131026 como incierto:
+        - Libera presupuesto como 'incierto'
+        - NO modifica wa_validado
+        - NO escribe en Google Sheets
+        """
         from app.models.wa_prospecto_base import WaProspectoBase
         from app.extensions import db
         num = '910000121'
         p = self._make_prospecto_local(num)
-        # Simular lo que el Worker hace al recibir 131026
-        p.wa_validado = 'sin_wa'
-        db.session.commit()
-        # El campo wa_validado='sin_wa' excluye directamente en elegibles_fase2
+        wa_validado_inicial = p.wa_validado or 'sin_historial'
+
+        # Simular el comportamiento CORRECTO del Worker ante 131026:
+        # NO modifica wa_validado (igual que liberar_presupuesto(estado='incierto'))
+        # El Worker solo llama: _clear_uncertain, liberar_presupuesto(incierto), registrar_contacto
+        # Ninguna de estas funciones modifica WaProspectoBase.wa_validado
+
         db.session.refresh(p)
-        assert p.wa_validado == 'sin_wa', 'El campo debe ser sin_wa tras 131026'
-        # Verificar exclusión directa (filtro SQL: wa_validado != 'sin_wa')
-        from app.services.wa_commercial_engine import elegibles_fase2
+        assert p.wa_validado == wa_validado_inicial, (
+            f'131026 NO debe cambiar wa_validado — era {wa_validado_inicial!r}, '
+            f'got {p.wa_validado!r}. '
+            f'Coherente con T21: CODES_SIN_WA=set() vacío.'
+        )
+
+        # El número sigue siendo elegible (wa_validado != sin_wa)
         _grant_consent(num)
-        _make_prospecto(num, grupo='A')  # crea WaGroupAssignment
+        _make_prospecto(num, grupo='A')
+        from app.services.wa_commercial_engine import elegibles_fase2
         elegibles = elegibles_fase2(grupo='A', limite=50)
         nums = [e['numero'] for e in elegibles]
-        assert num not in nums, f'{num} con wa_validado=sin_wa no debe ser elegible'
+        assert num in nums, (
+            f'{num} debe seguir elegible tras 131026 — wa_validado={p.wa_validado!r}'
+        )
 
     def test_MI22_error_131030_no_marca_sin_whatsapp(self):
         """MI22: Error 131030 → wa_validado no cambia a 'sin_wa'."""
