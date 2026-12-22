@@ -426,7 +426,11 @@ class OperationExpiryService:
                 return 0
 
             # ── Enviar mensaje de cierre de sesión ────────────────────────────
-            wa_url   = f"https://graph.facebook.com/v19.0/{os.environ.get('WA_PHONE_NUMBER_ID','1118979324636599')}/messages"
+            _pid = os.environ.get('WA_PHONE_NUMBER_ID', '')
+            _mver = os.environ.get('META_GRAPH_API_VERSION', 'v21.0').strip().lstrip('v')
+            if not _mver.startswith('v'):
+                _mver = 'v' + _mver
+            wa_url   = f"https://graph.facebook.com/{_mver}/{_pid}/messages"
             wa_token = os.environ.get('WA_ACCESS_TOKEN', '')
             headers  = {'Authorization': f'Bearer {wa_token}', 'Content-Type': 'application/json'}
             cuerpo   = ('⏰ Tu sesión ha expirado por inactividad.\n\n'

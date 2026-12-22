@@ -2,7 +2,7 @@
 CRM WhatsApp — QoriCash Trading V2
 Webhook + Panel de conversaciones para Master
 """
-import os, json, logging, requests as http_req, threading, uuid, time
+import os, json, logging, requests as http_req, threading, uuid, time, hmac as _hmac_mod, hashlib as _hashlib_mod
 from datetime import datetime, timedelta
 from flask import Blueprint, render_template, request, jsonify, abort, current_app
 from flask_login import login_required, current_user
@@ -10,6 +10,10 @@ from app.extensions import db, csrf
 from app.models.wa_message import WaMessage
 from app.utils.decorators import require_role
 from app.utils.formatters import now_peru
+from app.services.meta_wa_config import (
+    get_messages_url, get_phone_id, classify_error, build_error_msg,
+    CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL,
+)
 
 # ── Estado en memoria de jobs de campaña WA ───────────────────────────────────
 _campana_jobs: dict = {}  # job_id → { estado, total, enviados, errores, log[] }
@@ -79,10 +83,10 @@ def _enviar_notif_wa_email(numero: str, nombre: str, preview: str):
 WA_VERIFY_TOKEN   = os.environ.get('WA_VERIFY_TOKEN',    'qoricash_wa_verify_2026')
 WA_APP_SECRET     = os.environ.get('WA_APP_SECRET',      '')
 WA_ACCESS_TOKEN   = os.environ.get('WA_ACCESS_TOKEN',    '')
-WA_PHONE_ID       = os.environ.get('WA_PHONE_NUMBER_ID', '1197587863432080')
+WA_PHONE_ID       = get_phone_id()  # from meta_wa_config — fails loudly if unset
 WA_TEMPLATE_NAME  = os.environ.get('WA_TEMPLATE_NAME',   'qoricash_precios_ok')
 WA_HEADER_IMAGE   = os.environ.get('WA_HEADER_IMAGE',    'https://www.qoricash.pe/banerwsp.png')
-WA_API_URL        = f'https://graph.facebook.com/v19.0/{WA_PHONE_ID}/messages'
+WA_API_URL        = get_messages_url(WA_PHONE_ID)  # version via META_GRAPH_API_VERSION env var
 CRM_API_KEY       = os.environ.get('CRM_API_KEY',        'qoricash_crm_2026')
 
 
@@ -598,7 +602,7 @@ def api_enviar_imagen():
     mime     = imagen.mimetype or 'image/jpeg'
 
     # 1. Subir media a WhatsApp
-    upload_url = f'https://graph.facebook.com/v19.0/{WA_PHONE_ID}/media'
+    upload_url = f'{META_BASE_URL}/{WA_PHONE_ID}/media'
     try:
         up = http_req.post(
             upload_url,
@@ -1006,21 +1010,36 @@ def webhook_verify():
 @crm_bp.route('/webhook', methods=['POST'])
 @csrf.exempt
 def webhook_receive():
-    # ── HMAC-SHA256 webhook signature validation ─────────────────
-    # Mandatory in production; explicit dev bypass (never silent).
-    import hmac as _hmac, hashlib as _hashlib
-    _is_dev = os.environ.get('FLASK_ENV', '') == 'development'
-    if WA_APP_SECRET:
-        _sig_header = request.headers.get('X-Hub-Signature-256', '')
-        _raw_body   = request.get_data()
-        _expected   = 'sha256=' + _hmac.new(
-            WA_APP_SECRET.encode('utf-8'), _raw_body, _hashlib.sha256
+    # ── HMAC-SHA256 webhook signature validation ──────────────────────────────
+    # WA_APP_SECRET configura la verificación de firma de Meta (X-Hub-Signature-256).
+    # Modos:
+    #   WA_APP_SECRET configurado → OBLIGATORIO: rechaza cualquier POST sin firma válida.
+    #   WA_APP_SECRET ausente     → PERMISIVO: procesa sin validar (modo transición).
+    #     → Registra WARNING en cada request para detectar cuándo se debe configurar.
+    #     → Nunca silencioso: el operador siempre sabe que la validación está inactiva.
+    # Para activar: configurar WA_APP_SECRET en Render Dashboard → Flask service.
+    # Nota: NO loguear el valor del secreto ni fragmentos del mismo.
+    _raw_body   = request.get_data()   # leer ANTES de cualquier otro acceso al body
+    _sig_header = request.headers.get('X-Hub-Signature-256', '')
+    _app_secret = WA_APP_SECRET  # cargado al inicio del módulo desde env var
+
+    if _app_secret:
+        # Verificación activa — cualquier firma ausente o inválida → 403
+        if not _sig_header:
+            log.warning('[CRM Webhook] X-Hub-Signature-256 ausente — rechazando (WA_APP_SECRET activo)')
+            return jsonify({'error': 'Firma requerida'}), 403
+        _expected = 'sha256=' + _hmac_mod.new(
+            _app_secret.encode('utf-8'), _raw_body, _hashlib_mod.sha256
         ).hexdigest()
-        if not _hmac.compare_digest(_sig_header, _expected):
-            log.warning(f'[CRM Webhook] Firma HMAC inválida desde {request.remote_addr}')
+        if not _hmac_mod.compare_digest(_sig_header, _expected):
+            log.warning('[CRM Webhook] Firma HMAC inválida — rechazando')
             return jsonify({'error': 'Firma inválida'}), 403
-    elif not _is_dev:
-        log.warning('[CRM Webhook] WA_APP_SECRET no configurado — procesando sin validar firma (configura WA_APP_SECRET en producción)')
+    else:
+        # Modo transición: procesar sin validar, pero registrar para diagnóstico
+        log.warning(
+            '[CRM Webhook] WA_APP_SECRET no configurado — webhook sin validación HMAC. '
+            'Configura WA_APP_SECRET en Render Dashboard para activar verificación.'
+        )
 
     try:
         body     = request.get_json(silent=True) or {}
@@ -1044,17 +1063,65 @@ def webhook_receive():
                     registro = WaCampanaProspecto.query.filter_by(wa_id=_st_wa_id).first()
                     if not registro:
                         continue
-                    if _st_status == 'delivered' and not registro.fecha_entregado:
-                        registro.estado          = 'entregado'
-                        registro.fecha_entregado = _ahora
-                        registro.actualizado_en  = _ahora
-                    elif _st_status == 'read' and not registro.fecha_leido:
-                        registro.estado         = 'leido'
-                        registro.fecha_leido    = _ahora
-                        registro.actualizado_en = _ahora
+
+                    # ── Protección de orden: no degradar estados confirmados ──
+                    # Un webhook 'delivered' fuera de orden no debe revertir 'leido'.
+                    # Un webhook 'failed' tardío no debe revertir 'leido'/'entregado'.
+                    _estado_actual = registro.estado
+                    _ORDEN = {'pendiente': 0, 'enviado': 1, 'fallido': 1,
+                              'entregado': 2, 'leido': 3}
+                    _orden_actual = _ORDEN.get(_estado_actual, 0)
+
+                    if _st_status == 'delivered':
+                        if _orden_actual < _ORDEN['entregado']:
+                            registro.estado          = 'entregado'
+                            registro.fecha_entregado = _ahora
+                            registro.actualizado_en  = _ahora
+                    elif _st_status == 'read':
+                        if _orden_actual < _ORDEN['leido']:
+                            registro.estado         = 'leido'
+                            registro.fecha_leido    = _ahora
+                            registro.actualizado_en = _ahora
                     elif _st_status == 'failed':
-                        registro.estado         = 'fallido'
-                        registro.actualizado_en = _ahora
+                        # Solo marcar fallido si aún no fue entregado/leído
+                        if _orden_actual < _ORDEN['entregado']:
+                            registro.estado         = 'fallido'
+                            registro.actualizado_en = _ahora
+                            # ── Capturar código de error Meta ──────────────
+                            _errors = st.get('errors', [])
+                            if _errors:
+                                _err0 = _errors[0]
+                                _code = int(_err0.get('code', 0) or 0)
+                                _title = str(_err0.get('title', '') or '')[:100]
+                                _msg   = str(_err0.get('message', '') or '')[:100]
+                                registro.meta_error_code = _code or None
+                                registro.error_msg = build_error_msg(_code, _title, _msg)
+                                _cat, _retry = classify_error(_code)
+                                registro.retry_eligible = _retry
+                                # ── Propagar opt-out de Marketing Meta ─────
+                                if _code in CODES_OPT_OUT_META:
+                                    _num9 = registro.numero.lstrip('+').lstrip('51')[-9:]
+                                    try:
+                                        from app.models.wa_prospecto_base import WaProspectoBase
+                                        _base = WaProspectoBase.query.filter_by(numero=_num9).first()
+                                        if _base and not _base.opt_out_wa:
+                                            _base.opt_out_wa = True
+                                            _base.opt_out_at = _ahora
+                                            _base.actualizado_en = _ahora
+                                    except Exception as _oe:
+                                        log.warning('[Webhook] No se pudo propagar opt-out Meta: %s', _oe)
+                                # ── Propagar sin_wa (número confirmado sin WA) ──
+                                if _code in CODES_SIN_WA:
+                                    registro.wa_validado = 'sin_wa'
+                                    _num9 = registro.numero.lstrip('+').lstrip('51')[-9:]
+                                    try:
+                                        from app.models.wa_prospecto_base import WaProspectoBase
+                                        _base_sinwa = WaProspectoBase.query.filter_by(numero=_num9).first()
+                                        if _base_sinwa:
+                                            _base_sinwa.wa_validado    = 'sin_wa'
+                                            _base_sinwa.actualizado_en = _ahora
+                                    except Exception as _oe2:
+                                        log.warning('[Webhook] No se pudo propagar sin_wa: %s', _oe2)
                 db.session.commit()
             except Exception as _e:
                 log.warning(f'[Webhook] Error actualizando WaCampanaProspecto statuses: {_e}')
@@ -1218,7 +1285,18 @@ def webhook_receive():
                         _txt_lower = msg.get('text', {}).get('body', '').strip().lower()
                         if any(_kw in _txt_lower for _kw in _OPT_OUT_KEYWORDS):
                             _ses.opt_out_wa = True
-                            log.info(f'[CRM-WA-CAMP] Opt-out automático registrado → {_num}')
+                            log.info('[CRM-WA-CAMP] Opt-out automático registrado')
+                            # Propagar a WaProspectoBase
+                            _num9_opt = _num.lstrip('+').lstrip('51')[-9:]
+                            try:
+                                from app.models.wa_prospecto_base import WaProspectoBase as _WPB
+                                _bopt = _WPB.query.filter_by(numero=_num9_opt).first()
+                                if _bopt and not _bopt.opt_out_wa:
+                                    _bopt.opt_out_wa = True
+                                    _bopt.opt_out_at = now_peru()
+                                    _bopt.actualizado_en = now_peru()
+                            except Exception as _oe2:
+                                log.warning('[CRM-WA-CAMP] No se pudo propagar opt_out: %s', _oe2)
             db.session.commit()
         except Exception as _er:
             log.warning(f'[CRM Webhook] Error reseteando estado resuelto: {_er}')
@@ -1383,7 +1461,7 @@ def api_media_proxy(media_id):
     try:
         # Paso 1: obtener URL de descarga
         meta_r = http_req.get(
-            f'https://graph.facebook.com/v19.0/{media_id}',
+            f'{META_BASE_URL}/{media_id}',
             headers={'Authorization': f'Bearer {WA_ACCESS_TOKEN}'},
             timeout=10,
         )
@@ -2595,9 +2673,20 @@ def api_wa_bloquear():
 
     nuevo_estado      = not bool(sesion.opt_out_wa)
     sesion.opt_out_wa = nuevo_estado
+    # Propagar a WaProspectoBase (fuente autoritativa para el scheduler automático)
+    _num9 = numero_e164.lstrip('+').lstrip('51')[-9:]
+    try:
+        from app.models.wa_prospecto_base import WaProspectoBase
+        _base = WaProspectoBase.query.filter_by(numero=_num9).first()
+        if _base:
+            _base.opt_out_wa = nuevo_estado
+            _base.opt_out_at = now_peru() if nuevo_estado else _base.opt_out_at
+            _base.actualizado_en = now_peru()
+    except Exception as _pe:
+        log.warning('[CRM] No se pudo propagar opt_out_wa a WaProspectoBase: %s', _pe)
     db.session.commit()
     accion = 'bloqueado' if nuevo_estado else 'desbloqueado'
-    log.info(f'[CRM] Número {accion} → {numero_e164} por {current_user.username}')
+    log.info('[CRM] Número %s → %s por %s', accion, 'REDACTED', current_user.username)
     return jsonify({'ok': True, 'opt_out_wa': nuevo_estado})
 
 
@@ -2836,7 +2925,7 @@ def _ejecutar_campana_wa(job_id, compra, venta, dry_run, limite):
 
         wa_token  = os.environ.get('WA_ACCESS_TOKEN', '')
         wa_phone  = os.environ.get('WA_PHONE_NUMBER_ID', '')
-        wa_url    = f'https://graph.facebook.com/v19.0/{wa_phone}/messages'
+        wa_url    = get_messages_url(wa_phone)
         headers   = {'Authorization': f'Bearer {wa_token}', 'Content-Type': 'application/json'}
 
         for idx, item in enumerate(elegibles, 1):

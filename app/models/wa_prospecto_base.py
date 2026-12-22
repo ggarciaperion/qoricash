@@ -2,7 +2,7 @@
 WaProspectoBase — Registro de prospectos sincronizados desde la Fuente de Datos (Google Sheet).
 
 Cada fila = un contacto que ya recibió un email, con teléfono disponible para WA.
-Se actualiza diariamente via sync_wa_prospectos.py (script local Mac).
+Se actualiza diariamente via sync_wa_prospectos.py (Render Worker).
 """
 from app.extensions import db
 from app.utils.formatters import now_peru
@@ -28,5 +28,17 @@ class WaProspectoBase(db.Model):
     cargo          = db.Column(db.String(150), nullable=True)
 
     fecha_wa       = db.Column(db.DateTime, nullable=True)   # Último envío WA exitoso
+
+    # ── Fase 1: Protecciones comerciales (2026-12-22) ─────────────────────────
+    # Baja específica de canal WA. Persiste ante reinicios, resincronizaciones y
+    # cambios de lote. Fuente autoritativa: este campo + WaBotSession.opt_out_wa;
+    # el más reciente gana y se propaga aquí para consistencia.
+    opt_out_wa     = db.Column(db.Boolean, default=False, nullable=False,
+                               server_default='false')
+    opt_out_at     = db.Column(db.DateTime, nullable=True)   # cuándo pidió la baja
+
+    # Solicitud global de no contactar por ningún canal de marketing.
+    no_contactar   = db.Column(db.Boolean, default=False, nullable=False,
+                               server_default='false')
 
     actualizado_en = db.Column(db.DateTime, default=now_peru, onupdate=now_peru, nullable=False)
