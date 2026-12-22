@@ -333,12 +333,13 @@ def api_heartbeat_lock():
     except ValueError:
         return jsonify({'ok': False, 'error': 'fecha inválida'}), 400
 
+    worker_id = data.get('worker_id', '') or ''
     try:
-        ok = heartbeat_schedule_lock(fecha)
+        ok = heartbeat_schedule_lock(fecha, worker_id=worker_id)
         db.session.commit()
         return jsonify({'ok': ok, 'fecha': fecha_str,
                         'activo': ok,
-                        'nota': 'lock no encontrado o ya completado' if not ok else None})
+                        'nota': 'lock no encontrado, ya completado, o worker no propietario' if not ok else None})
     except Exception as e:
         db.session.rollback()
         log.error('[schedule-lock] Error heartbeat: %s', type(e).__name__)
@@ -359,6 +360,7 @@ def api_release_lock():
     enviados   = int(data.get('enviados', 0))
     excluidos  = int(data.get('excluidos', 0))
     presupuesto= float(data.get('presupuesto_consumido', 0))
+    worker_id  = data.get('worker_id', '') or ''
 
     try:
         fecha = datetime.strptime(fecha_str, '%Y-%m-%d').date()
@@ -370,8 +372,11 @@ def api_release_lock():
         return jsonify({'ok': False, 'error': 'lock no encontrado para fecha'}), 404
 
     try:
-        release_schedule_lock(lock, enviados=enviados, excluidos=excluidos,
-                              presupuesto_consumido=presupuesto)
+        ok = release_schedule_lock(lock, enviados=enviados, excluidos=excluidos,
+                                   presupuesto_consumido=presupuesto, worker_id=worker_id)
+        if not ok:
+            db.session.rollback()
+            return jsonify({'ok': False, 'error': 'worker no es propietario del lock'}), 403
         db.session.commit()
         return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados})
     except Exception as e:

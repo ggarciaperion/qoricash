@@ -1,0 +1,770 @@
+"""
+test_wa_scheduler_completo.py — Integración completa scheduler_wa_diario.main() (12 escenarios A-L).
+
+Llama main() directamente con:
+  - Flask real + PostgreSQL local (qoricash_wa_scheduler_test)
+  - VirtualClock: controla _lima_now, time.sleep, time.time
+  - Meta mockeado → contador de llamadas
+  - TC sintético con timestamps controlados
+  - Locks de archivo mockeados (evita side effects de file system)
+  - Sheets mockeado
+
+Puerto Flask: 15781 (no colisiona con test_wa_fase2_http_real.py:15780)
+
+Escenarios:
+  A: WA_MARKETING_ENABLED=false → 0 Meta calls
+  B: volumen_inicial=0 → 0 Meta calls (OBJ 1 fail-closed)
+  C: presupuesto=0 → 0 Meta calls
+  D: Flask config unavailable (fail-closed) → 0 Meta calls (OBJ 1)
+  E: vol=25, inicio 09:30:00 → 25 Meta calls
+  F: vol=100, inicio 09:30:00 → 100 Meta calls
+  G: vol=300, inicio 09:30:01 → ≥300 Meta calls (OBJ 4 margen)
+  H: consentimiento revocado en msg 5 → se detiene
+  I: TC stale mid-run (>5 min) → mensajes omitidos; >45 min → abortar jornada (OBJ 2)
+  J: heartbeat falla en msg 15 → loop se detiene (OBJ 3)
+  K: restart post-crash → números inciertos excluidos
+  L: error 131026 → no se marca sin_whatsapp
+
+Uso:
+    cd /Users/gianpierre/Desktop/Qoricash/Sistema/qoricash
+    python3 -m pytest tests/test_wa_scheduler_completo.py -v --timeout=120
+"""
+import os
+import sys
+import time as _time_module
+import json
+import threading
+import uuid
+import pytest
+import requests as req_lib
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone, date
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch, MagicMock, call
+
+# ── Env setup (antes de cualquier import de app) ───────────────────────────────
+os.environ.setdefault('FLASK_CLI_ONLY', 'true')
+os.environ.setdefault('TESTING', 'true')
+os.environ.setdefault('WA_SUSCRIPCIONES_ACTIVAS', 'true')
+os.environ.setdefault('WA_MARKETING_ENABLED', 'true')
+os.environ.setdefault('WA_MOTOR_FASE2', 'true')
+
+_TEST_DB_URI = os.environ.get(
+    'WA_SCHEDULER_TEST_DB_URI',
+    'postgresql://localhost/qoricash_wa_scheduler_test',
+)
+_SYNC_KEY = 'test-sync-key-scheduler'
+os.environ['SYNC_API_KEY'] = _SYNC_KEY
+
+_REPO      = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_WORKER_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(_REPO))), 'Prospeccion'
+)
+for _p in [_REPO, _WORKER_DIR]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+# ── VirtualClock ──────────────────────────────────────────────────────────────
+
+class VirtualClock:
+    """
+    Reloj controlable para tests del scheduler.
+
+    Mantiene dos ejes:
+    - _lima: datetime representando hora Lima (tzinfo=utc, valores Lima)
+      Usado para mockear _lima_now().
+    - _mono: contador monotónico (float) representando time.time()
+      Usado para mockear time.time() — para control de heartbeat.
+    Ambos avanzan cuando se llama sleep().
+    """
+    def __init__(self, hour: int, minute: int, second: int = 0,
+                 year: int = 2026, month: int = 12, day: int = 22):
+        # 2026-12-22 es martes → grupo B
+        self._lima = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+        self._mono = 0.0
+
+    def sleep(self, secs: float):
+        self._lima += timedelta(seconds=secs)
+        self._mono += secs
+
+    def lima_now(self) -> datetime:
+        return self._lima
+
+    def time_time(self) -> float:
+        return self._mono
+
+    @property
+    def current_lima(self) -> datetime:
+        return self._lima
+
+
+# ── Flask fixtures ─────────────────────────────────────────────────────────────
+
+_SCHEDULER_PORT   = 15781
+_FLASK_BASE_LOCAL = f'http://127.0.0.1:{_SCHEDULER_PORT}'
+_WA_HDR           = {'X-WA-Key': _SYNC_KEY}
+
+
+@pytest.fixture(scope='module')
+def flask_app():
+    """Flask app con PostgreSQL aislado para tests del scheduler."""
+    from app import create_app
+    _app = create_app({
+        'TESTING': True,
+        'SQLALCHEMY_DATABASE_URI': _TEST_DB_URI,
+        'WTF_CSRF_ENABLED': False,
+        'SERVER_NAME': None,
+        'SECRET_KEY': 'test-scheduler-secret',
+        'SYNC_API_KEY': _SYNC_KEY,
+        'WA_MARKETING_ENABLED': True,
+    })
+    with _app.app_context():
+        from app.extensions import db
+        db.drop_all()
+        db.create_all()
+        from app.models.wa_commercial_config import WaCommercialConfig
+        WaCommercialConfig.ensure_defaults()
+        db.session.commit()
+        yield _app
+        db.session.remove()
+        db.drop_all()
+
+
+@pytest.fixture(scope='module')
+def live_server(flask_app):
+    """Flask werkzeug en hilo. Retorna URL base."""
+    from werkzeug.serving import make_server
+    srv = make_server('127.0.0.1', _SCHEDULER_PORT, flask_app)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    for _ in range(30):
+        try:
+            req_lib.get(f'{_FLASK_BASE_LOCAL}/health', timeout=1)
+            break
+        except Exception:
+            _time_module.sleep(0.2)
+    yield _FLASK_BASE_LOCAL
+    srv.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def ctx(flask_app):
+    with flask_app.app_context():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def reset_mf2_cache():
+    """Limpiar cache config motor entre tests."""
+    try:
+        import motor_wa_fase2 as mf2
+        mf2._config_cache = {}
+        mf2._config_last_fetch = None
+        mf2.FLASK_BASE = _FLASK_BASE_LOCAL
+    except ImportError:
+        pass
+    yield
+
+
+# ── Helpers de DB ──────────────────────────────────────────────────────────────
+
+def _grant_consent(num: str):
+    from app.services.wa_consent_service import grant
+    from app.extensions import db
+    c = grant(num, fuente='chatbot_wa', version_texto='v2026-12-22',
+              evidencia={'canal': 'chatbot_wa', 'ts': '2026-01-01'}, actor='test')
+    db.session.commit()
+    return c
+
+
+def _revoke_consent(num: str):
+    from app.services.wa_consent_service import revoke
+    from app.extensions import db
+    revoke(num, motivo='test_revocacion')
+    db.session.commit()
+
+
+def _make_prospecto(num: str, grupo: str = 'B'):
+    from app.models.wa_prospecto_base import WaProspectoBase
+    from app.models.wa_group import WaGroupAssignment
+    from app.extensions import db
+    p = WaProspectoBase.query.filter_by(numero=num).first()
+    if not p:
+        p = WaProspectoBase(
+            numero=num, ruc=f'RUC{num}',
+            empresa=f'Empresa {num}', nombre=f'Contacto {num}',
+        )
+        db.session.add(p)
+        db.session.flush()
+    ga = WaGroupAssignment.query.filter_by(numero=num).first()
+    if not ga:
+        db.session.add(WaGroupAssignment(numero=num, grupo=grupo))
+    else:
+        ga.grupo = grupo
+    db.session.commit()
+    return p
+
+
+def _seed_prospectos(prefix: str, count: int, grupo: str = 'B') -> list:
+    """Siembra N prospectos con consentimiento y retorna lista de números."""
+    nums = [f'519{prefix}{i:04d}' for i in range(1, count + 1)]
+    for n in nums:
+        _make_prospecto(n, grupo=grupo)
+        _grant_consent(n)
+    return nums
+
+
+def _set_config(key: str, val):
+    from app.models.wa_commercial_config import WaCommercialConfig
+    from app.extensions import db
+    WaCommercialConfig.set(key, val, usuario='test')
+    db.session.commit()
+
+
+def _mark_group_as_contacted(grupo: str):
+    """Aísla prospectos existentes del grupo movíendolos a grupo 'E' (nunca usado en tests).
+
+    Llamar ANTES de sembrar los prospectos del test → garantiza que solo
+    los recién sembrados sean elegibles. El scheduler selecciona por grupo del día;
+    mover prospectos previos a 'E' los excluye de cualquier selección futura en A-D.
+
+    Ningún test usa virtual dates que mapeen a viernes (grupo E), así que es seguro.
+    """
+    from app.extensions import db
+    try:
+        db.session.execute(
+            db.text(
+                "UPDATE wa_group_assignment SET grupo = 'E' "
+                "WHERE grupo = :grupo"
+            ),
+            {'grupo': grupo},
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+def _create_budget(presupuesto: float = 500.0):
+    from app.services.wa_budget_service import get_or_create_period
+    from app.extensions import db
+    ahora = datetime.now()
+    p = get_or_create_period(ahora.year, ahora.month)
+    p.presupuesto_soles = Decimal(str(presupuesto))
+    p.costo_confirmado = Decimal('0')
+    p.costo_reservado = Decimal('0')
+    p.costo_pendiente = Decimal('0')
+    db.session.commit()
+    return p
+
+
+def _get_jornada_state(hoy: str):
+    from app.models.wa_group import WaScheduleLock
+    lock = WaScheduleLock.query.filter_by(fecha=hoy).first()
+    if not lock:
+        return None
+    return {'estado': lock.estado, 'enviados': lock.enviados, 'worker_id': lock.worker_id}
+
+
+def _clean_schedule_lock(hoy: str):
+    from app.models.wa_group import WaScheduleLock
+    from app.extensions import db
+    WaScheduleLock.query.filter_by(fecha=hoy).delete()
+    db.session.commit()
+
+
+def _make_fresh_tc():
+    """TC fresco: timestamp = ahora UTC."""
+    return '3.7700', '3.8000', datetime.now(timezone.utc)
+
+
+# ── Informe de ejecución ───────────────────────────────────────────────────────
+
+def _report(label: str, meta_calls: list, clock: VirtualClock, hoy: str, flask_app):
+    """Genera informe estandarizado del resultado de main()."""
+    with flask_app.app_context():
+        from app.models.wa_group import WaScheduleLock
+        from app.models.wa_budget import WaBudgetReservation
+        ahora = datetime.now()
+        lock = WaScheduleLock.query.filter_by(fecha=hoy).first()
+        budget_rows = WaBudgetReservation.query.all() if hasattr(__import__('app.models.wa_budget', fromlist=['WaBudgetReservation']), 'WaBudgetReservation') else []
+
+    nums = [c[0] for c in meta_calls]
+    report = {
+        'scenario': label,
+        'meta_calls': len(meta_calls),
+        'unique_recipients': len(set(nums)),
+        'lock_estado': lock.estado if lock else None,
+        'lock_enviados': lock.enviados if lock else None,
+        'lock_worker_id': lock.worker_id if lock else None,
+    }
+    return report
+
+
+# ── run_main: orquesta el main() con todos los mocks ──────────────────────────
+
+def run_main(monkeypatch, live_server, clock: VirtualClock,
+             get_tc_fn=None, meta_fn=None, heartbeat_fn=None,
+             extra_env: dict = None, vol_dia: int = None,
+             expect_exit: bool = False):
+    """
+    Ejecuta scheduler_wa_diario.main() con reloj virtual y dependencias mockeadas.
+    
+    Retorna (meta_calls_list, exit_code_or_None).
+    meta_calls_list: lista de (numero, compra, venta) por cada llamada a _enviar_meta.
+    """
+    import scheduler_wa_diario as swd
+    import motor_wa_fase2 as mf2
+
+    # ── Env ──────────────────────────────────────────────────────────────────
+    monkeypatch.setenv('FLASK_BASE', live_server)
+    monkeypatch.setenv('WA_ACCESS_TOKEN', 'test-token-sched')
+    monkeypatch.setenv('WA_PHONE_NUMBER_ID', '1234567890')
+    monkeypatch.setenv('WA_HEARTBEAT_SEG', '1')      # heartbeat cada 1s virtual
+    monkeypatch.setenv('WA_MOTOR_FASE2', 'true')
+    monkeypatch.setenv('WA_MARKETING_ENABLED', 'true')
+    monkeypatch.setenv('WA_VENTANA_INICIO', '09:30')
+    monkeypatch.setenv('WA_VENTANA_FIN',    '14:30')
+    monkeypatch.setenv('WA_OVERHEAD_SEG',   '5')     # reducir overhead para tests
+    for k, v in (extra_env or {}).items():
+        monkeypatch.setenv(k, v)
+
+    # ── Módulos ───────────────────────────────────────────────────────────────
+    monkeypatch.setattr(swd, 'FLASK_BASE', live_server)
+    monkeypatch.setattr(mf2, 'FLASK_BASE', live_server)
+    mf2._config_cache = {}
+    mf2._config_last_fetch = None
+
+    # ── Locks de archivo ──────────────────────────────────────────────────────
+    monkeypatch.setattr(swd, '_acquire_lock', lambda: True)
+    monkeypatch.setattr(swd, '_release_lock', lambda: None)
+
+    # ── Reloj virtual ─────────────────────────────────────────────────────────
+    monkeypatch.setattr(swd, '_lima_now', clock.lima_now)
+    monkeypatch.setattr(swd.time, 'sleep', clock.sleep)
+    monkeypatch.setattr(swd.time, 'time',  clock.time_time)
+
+    # ── TC ────────────────────────────────────────────────────────────────────
+    if get_tc_fn is None:
+        def get_tc_fn():
+            return _make_fresh_tc()
+    monkeypatch.setattr(swd, '_get_tc', get_tc_fn)
+
+    # ── Meta ──────────────────────────────────────────────────────────────────
+    meta_calls = []
+    if meta_fn is None:
+        def meta_fn(numero, compra, venta, token, phone_id):
+            meta_calls.append((numero, compra, venta))
+            return True, f'waid-{len(meta_calls):04d}', 0, ''
+    else:
+        original_meta_fn = meta_fn
+        def _wrapped(numero, compra, venta, token, phone_id):
+            result = original_meta_fn(numero, compra, venta, token, phone_id)
+            meta_calls.append((numero, compra, venta))
+            return result
+        meta_fn = _wrapped
+    monkeypatch.setattr(swd, '_enviar_meta', meta_fn)
+
+    # ── Sheets ────────────────────────────────────────────────────────────────
+    monkeypatch.setattr(swd, '_get_sheets_svc', lambda: None)
+
+    # ── Heartbeat override ────────────────────────────────────────────────────
+    if heartbeat_fn is not None:
+        monkeypatch.setattr(mf2, 'heartbeat_schedule_lock', heartbeat_fn)
+
+    # ── vol_dia override en config ────────────────────────────────────────────
+    if vol_dia is not None:
+        _set_config('volumen_inicial', vol_dia)
+
+    # ── sys.argv ──────────────────────────────────────────────────────────────
+    monkeypatch.setattr(sys, 'argv', ['scheduler_wa_diario'])
+
+    # ── Recargar constantes de módulo que dependen del env ──────────────────
+    # WA_VENTANA_INICIO/FIN se leen al import, necesitamos recargar o parchear directamente
+    monkeypatch.setattr(swd, 'VENTANA_INICIO', (9, 30))
+    monkeypatch.setattr(swd, 'VENTANA_FIN',    (14, 30))
+
+    exit_code = None
+    try:
+        swd.main()
+    except SystemExit as e:
+        exit_code = e.code
+        if not expect_exit:
+            raise
+
+    return meta_calls, exit_code
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# A — WA_MARKETING_ENABLED=false → 0 envíos
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioA_MarketingOff:
+    def test_A_marketing_disabled_zero_sends(self, monkeypatch, live_server, flask_app):
+        """A: WA_MARKETING_ENABLED=false → scheduler retorna antes de cualquier envío."""
+        hoy = '2026-12-22'
+        clock = VirtualClock(9, 30)
+        _create_budget()
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 extra_env={'WA_MARKETING_ENABLED': 'false'})
+
+        assert meta_calls == [], 'A: marketing off → 0 Meta calls'
+        assert _get_jornada_state(hoy) is None, 'A: sin lock (scheduler salió antes)'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# B — volumen_inicial=0 → 0 envíos (OBJ 1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioB_VolumenCero:
+    def test_B_volumen_cero_zero_sends(self, monkeypatch, live_server, flask_app):
+        """B: volumen_inicial=0 → 0 Meta calls (no reemplazado por 25). OBJ 1."""
+        hoy = '2026-12-23'
+        clock = VirtualClock(9, 30, year=2026, month=12, day=23)
+        _create_budget()
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock, vol_dia=0)
+
+        assert meta_calls == [], f'B: vol=0 → 0 Meta calls, got {len(meta_calls)}'
+        # El lock debe quedar completado (el scheduler lo cierra limpiamente)
+        state = _get_jornada_state(hoy)
+        if state:
+            assert state['enviados'] == 0, f'B: enviados=0, got {state["enviados"]}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# C — presupuesto=0 → 0 envíos
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioC_PresupuestoAgotado:
+    def test_C_budget_exhausted_zero_sends(self, monkeypatch, live_server, flask_app):
+        """C: presupuesto mensual = 0 → verificar_presupuesto_disponible → False → 0 envíos."""
+        hoy = '2026-12-24'
+        clock = VirtualClock(9, 30, year=2026, month=12, day=24)
+        # Crear período con presupuesto 0
+        from app.services.wa_budget_service import get_or_create_period
+        from app.extensions import db
+        ahora = datetime.now()
+        p = get_or_create_period(ahora.year, ahora.month)
+        p.presupuesto_soles = Decimal('0.00')
+        p.costo_confirmado  = Decimal('0')
+        p.costo_reservado   = Decimal('0')
+        db.session.commit()
+
+        _set_config('volumen_inicial', 25)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert meta_calls == [], f'C: presupuesto=0 → 0 Meta calls, got {len(meta_calls)}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# D — Flask config no disponible → fail-closed (OBJ 1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioD_ConfigNoDisponible:
+    def test_D_config_unavailable_fail_closed(self, monkeypatch, live_server, flask_app):
+        """D: get_volumen_dia retorna None (Flask inalcanzable) → 0 envíos. OBJ 1 fail-closed."""
+        hoy = '2026-12-28'
+        clock = VirtualClock(9, 30, year=2026, month=12, day=28)
+        _create_budget()
+
+        import motor_wa_fase2 as mf2
+        monkeypatch.setattr(mf2, 'get_volumen_dia', lambda api_key: None)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert meta_calls == [], f'D: config unavailable → 0 Meta calls, got {len(meta_calls)}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# E — vol=25, inicio 09:30:00 → 25 Meta calls
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioE_Vol25:
+    def test_E_vol25_sends_25(self, monkeypatch, live_server, flask_app):
+        """E: vol=25, 25 prospectos elegibles, inicio exacto 09:30 → 25 Meta calls."""
+        hoy = '2026-12-29'
+        clock = VirtualClock(9, 30, 0, year=2026, month=12, day=29)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('40', 25, grupo='B')
+        _set_config('volumen_inicial', 25)
+        _set_config('capacidad_diaria_max', 300)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert len(meta_calls) == 25, f'E: esperado 25 envíos, got {len(meta_calls)}'
+        assert len(set(n for n, *_ in meta_calls)) == 25, 'E: 25 destinatarios únicos'
+        state = _get_jornada_state(hoy)
+        assert state is not None
+        assert state['estado'] == 'completado', f'E: estado={state["estado"]}'
+        assert state['enviados'] == 25
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# F — vol=100, inicio 09:30:00 → 100 Meta calls
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioF_Vol100:
+    def test_F_vol100_sends_100(self, monkeypatch, live_server, flask_app):
+        """F: vol=100, 100 prospectos elegibles, inicio exacto 09:30 → 100 Meta calls."""
+        hoy = '2026-12-30'
+        clock = VirtualClock(9, 30, 0, year=2026, month=12, day=30)
+        _create_budget(presupuesto=500.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('41', 100, grupo='C')
+        _set_config('volumen_inicial', 100)
+        _set_config('capacidad_diaria_max', 300)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert len(meta_calls) == 100, f'F: esperado 100 envíos, got {len(meta_calls)}'
+        assert len(set(n for n, *_ in meta_calls)) == 100
+        state = _get_jornada_state(hoy)
+        assert state['enviados'] == 100
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# G — vol=300, inicio 09:30:01 → ≥300 Meta calls (OBJ 4 margen)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioG_Vol300Margen:
+    def test_G_vol300_inicio_tardio_sends_300(self, monkeypatch, live_server, flask_app):
+        """G: vol=300, inicio 09:30:01 (1s tarde) → 300 envíos con margen OBJ 4."""
+        hoy = '2027-01-05'
+        clock = VirtualClock(9, 30, 1, year=2027, month=1, day=5)   # 1 segundo tarde, martes
+        _create_budget(presupuesto=1000.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('42', 300, grupo='B')
+        _set_config('volumen_inicial', 300)
+        _set_config('capacidad_diaria_max', 300)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        # Con OBJ 4 margen (+30), max_en_ventana = int(17999//60) + 30 = 299+30 = 329
+        # limite = min(300, 300, 329) = 300 ✓
+        assert len(meta_calls) == 300, (
+            f'G: vol=300 con inicio 1s tarde debe enviar 300 (margen OBJ 4), '
+            f'got {len(meta_calls)}'
+        )
+        state = _get_jornada_state(hoy)
+        assert state['enviados'] == 300
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# H — consentimiento revocado en msg 5 → pre-send check falla
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioH_ConsentRevokedMidRun:
+    def test_H_revoke_mid_run_stops_that_number(self, monkeypatch, live_server, flask_app):
+        """H: consent revocado después de selección → pre-send check excluye el número."""
+        hoy = '2027-01-06'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=6)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        nums = _seed_prospectos('50', 10, grupo='C')
+        _set_config('volumen_inicial', 10)
+
+        # Revocar el 5to número ANTES de main() (simula revocación entre selección y envío)
+        revoked_num = nums[4]   # 5to prospecto
+        _revoke_consent(revoked_num)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        sent_nums = [n for n, *_ in meta_calls]
+        assert revoked_num not in sent_nums, (
+            f'H: número con consent revocado no debe recibir mensaje'
+        )
+        # Los otros 9 deben enviarse
+        assert len(meta_calls) == 9, f'H: esperado 9 envíos (1 excluido), got {len(meta_calls)}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# I — TC stale mid-run (OBJ 2)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioI_TCStale:
+    def test_I_tc_stale_per_message_skip(self, monkeypatch, live_server, flask_app):
+        """I-a: TC stale >5 min pero <45 min → mensajes omitidos (sin marcar fallido). OBJ 2."""
+        hoy = '2027-01-07'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=7)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('D')
+        nums = _seed_prospectos('51', 10, grupo='D')
+        _set_config('volumen_inicial', 10)
+
+        call_count = [0]
+        def stale_after_3():
+            call_count[0] += 1
+            if call_count[0] <= 4:  # 1 inicial en main() + 3 en loop
+                # Fresco: edad = 0s
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            else:
+                # Stale: 10 min > 5 min, < 45 min → skip per message
+                return '3.77', '3.80', datetime.now(timezone.utc) - timedelta(minutes=10)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=stale_after_3)
+
+        # Solo los primeros 3 con TC fresco se envían; del 4 al 10 se omiten sin marcar
+        assert len(meta_calls) == 3, (
+            f'I-a: TC stale >5min → solo 3 envíos, got {len(meta_calls)}'
+        )
+
+    def test_I_tc_abort_global_45min(self, monkeypatch, live_server, flask_app):
+        """I-b: TC stale >45 min → abortar jornada (break loop). OBJ 2."""
+        hoy = '2027-01-11'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=11)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('52', 10, grupo='A')
+        _set_config('volumen_inicial', 10)
+
+        call_count = [0]
+        def stale_abort_after_2():
+            call_count[0] += 1
+            if call_count[0] <= 3:  # 1 inicial en main() + 2 en loop
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            else:
+                # Stale >45 min → abortar jornada
+                return '3.77', '3.80', datetime.now(timezone.utc) - timedelta(hours=1)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=stale_abort_after_2)
+
+        assert len(meta_calls) == 2, (
+            f'I-b: TC stale >45 min → abortar tras 2 envíos, got {len(meta_calls)}'
+        )
+
+    def test_I_tc_initial_absent_blocks(self, monkeypatch, live_server, flask_app):
+        """I-c: TC sin fecha_actualizacion al inicio → scheduler aborta. OBJ 2."""
+        hoy = '2027-01-12'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=12)
+        _create_budget()
+
+        def tc_no_timestamp():
+            return '', '', None
+
+        meta_calls, exit_code = run_main(monkeypatch, live_server, clock,
+                                         get_tc_fn=tc_no_timestamp,
+                                         expect_exit=True)
+
+        assert meta_calls == [], 'I-c: TC ausente al inicio → 0 envíos'
+        assert exit_code == 1, 'I-c: sys.exit(1) por TC ausente'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# J — heartbeat falla en msg 15 → loop se detiene (OBJ 3)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioJ_HeartbeatLost:
+    def test_J_heartbeat_fails_stops_loop(self, monkeypatch, live_server, flask_app):
+        """J: heartbeat retorna False en msg 15 → loop para de enviar. OBJ 3."""
+        hoy = '2027-01-13'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=13)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('60', 20, grupo='C')
+        _set_config('volumen_inicial', 20)
+
+        # Heartbeat siempre falla → loop se detiene en el primer check
+        # (con WA_HEARTBEAT_SEG=1 y clock avanzando 1s por sleep, falla tras 1 sleep)
+        heartbeat_calls = [0]
+        def mock_heartbeat(api_key, fecha_str, worker_id=''):
+            heartbeat_calls[0] += 1
+            return False   # lock perdido desde el primer heartbeat
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 heartbeat_fn=mock_heartbeat)
+
+        # Con _HEARTBEAT_SEG=1 y sleep(intervalo>1) por mensaje, heartbeat se activa
+        # tras el primer sleep → loop se detiene después de algunos mensajes
+        # Lo importante: NO envió los 20 → heartbeat detuvo el loop
+        assert len(meta_calls) < 20, (
+            f'J: heartbeat falla → loop para antes de 20 msgs, got {len(meta_calls)}'
+        )
+        assert heartbeat_calls[0] >= 1, 'J: heartbeat fue llamado'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# K — restart post-crash: números inciertos excluidos
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioK_RestartNoDuplicates:
+    def test_K_uncertain_state_excluded_on_restart(self, monkeypatch, live_server, flask_app):
+        """K: números en uncertain state del run anterior se excluyen. Sin duplicados."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-01-14'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=14)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('D')
+        nums = _seed_prospectos('70', 5, grupo='D')
+        _set_config('volumen_inicial', 5)
+
+        # Pre-escribir uncertain state (simula crash post-Meta, pre-marcar_enviado)
+        uncertain_num = nums[0]
+        uncertain_path = swd.LOG_DIR / f'wa_uncertain_{hoy}.json'
+        uncertain_path.write_text(json.dumps({uncertain_num: 'pending'}))
+
+        try:
+            meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+            sent_nums = [n for n, *_ in meta_calls]
+            assert uncertain_num not in sent_nums, (
+                f'K: número incierto {uncertain_num} no debe recibir mensaje en restart'
+            )
+            assert len(meta_calls) == 4, f'K: 5-1=4 envíos esperados, got {len(meta_calls)}'
+        finally:
+            # Limpiar uncertain file
+            if uncertain_path.exists():
+                uncertain_path.unlink()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# L — error 131026 no marca sin_whatsapp
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioL_Error131026NotSinWA:
+    def test_L_131026_not_marked_sin_whatsapp(self, monkeypatch, live_server, flask_app):
+        """L: Meta retorna 131026 (Message Undeliverable) → no se marca sin_whatsapp. T21."""
+        hoy = '2027-01-04'
+        clock = VirtualClock(9, 30, year=2027, month=1, day=4)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        nums = _seed_prospectos('80', 3, grupo='A')
+        _set_config('volumen_inicial', 3)
+
+        target_num = nums[1]  # 2do número devuelve 131026
+        def meta_131026(numero, compra, venta, token, phone_id):
+            if numero == target_num:
+                return False, '', 131026, 'Message Undeliverable'
+            return True, f'waid-{numero}', 0, ''
+
+        # Rastrear llamadas a _marcar_sin_whatsapp (no debe llamarse)
+        sin_wa_calls = []
+        import scheduler_wa_diario as swd
+        original_marcar = swd._marcar_sin_whatsapp
+        def spy_marcar(svc, phone_index, numero_e164):
+            sin_wa_calls.append(numero_e164)
+            return original_marcar(svc, phone_index, numero_e164)
+        monkeypatch.setattr(swd, '_marcar_sin_whatsapp', spy_marcar)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock, meta_fn=meta_131026)
+
+        # 131026 no llama _marcar_sin_whatsapp
+        assert target_num not in sin_wa_calls, (
+            f'L: 131026 no debe llamar _marcar_sin_whatsapp para {target_num}'
+        )
+        # Los otros 2 se envían correctamente
+        sent = [n for n, *_ in meta_calls if n != target_num]
+        assert len(sent) == 2, f'L: 2 envíos OK, got {len(sent)}'
+
+        # Verificar estado desde wa_prospecto_base (no debe tener wa_validado=False por 131026)
+        from app.models.wa_prospecto_base import WaProspectoBase
+        p = WaProspectoBase.query.filter_by(numero=target_num).first()
+        # wa_validado no debería ser False solo por 131026
+        assert p.wa_validado is not False or p.wa_validado is None, (
+            'L: 131026 no debe marcar wa_validado=False'
+        )

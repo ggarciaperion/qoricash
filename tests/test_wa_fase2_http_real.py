@@ -725,16 +725,17 @@ class TestS19TCAusente:
     def test_S19_tc_ausente_bloquea_scheduler(self):
         """S19: TC no disponible → scheduler no envía (scheduler detiene con sys.exit o return).
 
-        Se verifica que _get_tc() retorna ('', '') ante fallo de API,
-        y el scheduler verifica esto antes de enviar.
+        _get_tc() retorna ('', '', None) ante fallo de API (OBJ 2: 3-tuple con timestamp).
+        El scheduler verifica compra/venta/timestamp antes de cada envío y aborta sin fallback.
         """
         import scheduler_wa_diario as swd
         with patch('scheduler_wa_diario.requests.get') as mock_get:
             mock_get.side_effect = Exception('Conexión rechazada')
-            compra, venta = swd._get_tc()
+            compra, venta, tc_at = swd._get_tc()
         assert compra == ''
         assert venta == ''
-        # El scheduler hace: if not compra or not venta: sys.exit(1)
+        assert tc_at is None
+        # El scheduler hace: if not compra or not venta or tc_at is None: sys.exit(1) / continue
         # → se detiene antes de enviar mensajes
 
 

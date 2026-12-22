@@ -131,16 +131,28 @@ def acquire_schedule_lock(fecha, worker_id: str = None) -> Optional[WaScheduleLo
     return lock
 
 
-def heartbeat_schedule_lock(fecha) -> bool:
+def heartbeat_schedule_lock(fecha, worker_id: str = None) -> bool:
     """
     Actualiza el heartbeat del lock para indicar que el Worker sigue activo.
     Debe llamarse cada ~5 minutos durante el envío.
-    Retorna False si el lock ya no existe o fue tomado por otro Worker.
+
+    worker_id: si se proporciona, se verifica que coincida con lock.worker_id.
+    Retorna False si el lock ya no existe, fue tomado por otro Worker, o el
+    worker_id no coincide con el propietario actual (protección OBJ 3).
     """
     if isinstance(fecha, datetime):
         fecha = fecha.date()
-    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
-    if not lock or lock.estado != 'en_progreso':
+    lock = (WaScheduleLock.query
+            .filter_by(fecha=fecha, estado='en_progreso')
+            .with_for_update()
+            .first())
+    if not lock:
+        return False
+    if worker_id and lock.worker_id and lock.worker_id != worker_id:
+        log.warning(
+            '[schedule-lock] Heartbeat rechazado: worker %s no es propietario (actual: %s)',
+            worker_id[:20], lock.worker_id[:20],
+        )
         return False
     lock.heartbeat_en = now_peru()
     db.session.flush()
@@ -148,14 +160,26 @@ def heartbeat_schedule_lock(fecha) -> bool:
 
 
 def release_schedule_lock(lock: WaScheduleLock, enviados: int, excluidos: int,
-                           presupuesto_consumido=0):
-    """Marca el lock como completado."""
+                           presupuesto_consumido=0, worker_id: str = None) -> bool:
+    """
+    Marca el lock como completado.
+
+    worker_id: si se proporciona, se verifica que coincida con lock.worker_id.
+    Retorna False si el worker_id no coincide (protección OBJ 3).
+    """
+    if worker_id and lock.worker_id and lock.worker_id != worker_id:
+        log.warning(
+            '[schedule-lock] Release rechazado: worker %s no es propietario (actual: %s)',
+            worker_id[:20], lock.worker_id[:20],
+        )
+        return False
     lock.estado               = 'completado'
     lock.completado_en        = now_peru()
     lock.enviados             = enviados
     lock.excluidos            = excluidos
     lock.presupuesto_consumido= presupuesto_consumido
     db.session.flush()
+    return True
 
 
 # ── Elegibilidad Fase 2 (sin gate de fecha_email) ────────────────────────────
