@@ -2,19 +2,30 @@
 test_wa_fase1_seguridad.py — Tests WA Fase 1: Seguridad y Estabilidad
 
 Cobertura:
-  T01-T08  meta_wa_config: classify_error, build_error_msg, versión, URLs
+  T01-T08f meta_wa_config: classify_error, build_error_msg, versión, URLs,
+           clasificación correcta de códigos clave (131048/131050/131053)
   T09-T13  Webhook HMAC-SHA256: firmas válidas, inválidas, ausentes, sin secreto
   T14-T17  Protección de estado: no downgrade leido/entregado
   T18-T21  Captura de errores Meta en webhook (meta_error_code, retry_eligible)
-  T22-T25  Propagación opt_out_wa (códigos Meta, operador)
+  T22-T25  Propagación opt_out_wa (131050 único código opt-out voluntario)
   T26-T28  Kill switch WA_MARKETING_ENABLED
   T29-T31  Exclusión de clientes en api_auto_elegibles
   T32-T34  Filtros opt_out_wa y no_contactar en api_auto_elegibles
   T35-T37  api_wa_marketing_impact: conteos sin datos personales
+  T38-T45  Escenarios funcionales api_auto_elegibles: bajas WaProspectoBase,
+           bajas WaBotSession, baja posterior a sync, resync no reactiva baja
+
+Correcciones clave documentadas (Fase 1 — dic 2026):
+  - CODES_SIN_WA = frozenset() (vacío por política — ningún código es concluyente)
+  - CODES_OPT_OUT_META = {131050} (único opt-out voluntario de marketing)
+  - 131048 → TRANSIENT (spam rate limit, NO es opt-out)
+  - 131053 → PERMANENT (media upload error, NO es opt-out)
+  - 133004 → TRANSIENT (server unavailable, corregido desde PERMANENT)
 
 Uso:
     python -m pytest tests/test_wa_fase1_seguridad.py -v
     python -m pytest tests/test_wa_fase1_seguridad.py -v -k "T09"
+    python -m pytest tests/test_wa_fase1_seguridad.py -v -k "T38 or T39 or T40"
 """
 import hashlib
 import hmac as _hmac_stdlib
@@ -173,9 +184,18 @@ class TestMetaWaConfig:
         from app.services.meta_wa_config import META_VERSION
         assert META_VERSION.startswith('v'), f"META_VERSION={META_VERSION!r} sin prefijo v"
 
-    def test_T08b_codes_sin_wa_subset(self):
-        """T08b: CODES_SIN_WA ⊂ códigos PERMANENT."""
+    def test_T08b_codes_sin_wa_empty_by_policy(self):
+        """T08b: CODES_SIN_WA está vacío por política — ningún código confirma ausencia de WA.
+
+        Ningún código de error Meta es evidencia concluyente de que un número no tiene
+        WhatsApp activo. 131026/131030/131031 pueden deberse a causas temporales.
+        La clasificación 'sin_wa' debe basarse en validación directa, no en errores.
+        """
         from app.services.meta_wa_config import CODES_SIN_WA, classify_error
+        assert len(CODES_SIN_WA) == 0, (
+            f"CODES_SIN_WA debe estar vacío por política, contiene: {CODES_SIN_WA}"
+        )
+        # Invariante defensiva: si en el futuro se agrega un código, debe ser PERMANENT
         for code in CODES_SIN_WA:
             cat, retry = classify_error(code)
             assert cat == 'PERMANENT', f"code {code} debería ser PERMANENT, got {cat}"
@@ -188,6 +208,50 @@ class TestMetaWaConfig:
         assert META_VERSION in url
         assert '123456789' in url
         assert url.endswith('/messages')
+
+    def test_T08d_131048_is_transient_not_opt_out(self):
+        """T08d: 131048 (spam rate limit) → TRANSIENT, NO está en CODES_OPT_OUT_META.
+
+        Corrección: 131048 era clasificado como PERMANENT y opt-out. Es incorrecto.
+        131048 = 'Spam rate limit reached' — fallo de envío por velocidad, no baja voluntaria.
+        Debe reintentarse después de un período de espera.
+        """
+        from app.services.meta_wa_config import classify_error, CODES_OPT_OUT_META, CODES_RATE_LIMIT
+        cat, retry = classify_error(131048)
+        assert cat == 'TRANSIENT', f"131048 debe ser TRANSIENT, got {cat!r}"
+        assert retry is True,      f"131048 debe ser reintentable, got retry={retry}"
+        assert 131048 not in CODES_OPT_OUT_META, \
+            "131048 no debe estar en CODES_OPT_OUT_META — es rate limit, no opt-out voluntario"
+        assert 131048 in CODES_RATE_LIMIT, \
+            "131048 debe estar en CODES_RATE_LIMIT para indicar que requiere espera"
+
+    def test_T08e_131050_is_only_opt_out_code(self):
+        """T08e: 131050 es el ÚNICO código en CODES_OPT_OUT_META.
+
+        131050 = 'User opted out of marketing messages' — baja voluntaria explícita.
+        Es el único código que autoriza marcar opt_out_wa=True en WaProspectoBase.
+        """
+        from app.services.meta_wa_config import classify_error, CODES_OPT_OUT_META
+        assert CODES_OPT_OUT_META == frozenset({131050}), (
+            f"CODES_OPT_OUT_META debe ser {{131050}} exactamente, got {CODES_OPT_OUT_META}"
+        )
+        cat, retry = classify_error(131050)
+        assert cat == 'PERMANENT', f"131050 debe ser PERMANENT, got {cat!r}"
+        assert retry is False,     f"131050 no debe reintentarse (opt-out definitivo)"
+
+    def test_T08f_131053_is_permanent_not_opt_out(self):
+        """T08f: 131053 (media upload error) → PERMANENT, NO está en CODES_OPT_OUT_META.
+
+        Corrección: 131053 era incluido en CODES_OPT_OUT_META. Es incorrecto.
+        131053 = 'Media upload error / file too large' — problema del archivo enviado.
+        No tiene relación con la voluntad del destinatario de recibir mensajes.
+        """
+        from app.services.meta_wa_config import classify_error, CODES_OPT_OUT_META
+        cat, retry = classify_error(131053)
+        assert cat == 'PERMANENT', f"131053 debe ser PERMANENT, got {cat!r}"
+        assert retry is False,     f"131053 no debe reintentarse (error de media)"
+        assert 131053 not in CODES_OPT_OUT_META, \
+            "131053 no debe estar en CODES_OPT_OUT_META — es error de archivo, no opt-out"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -462,8 +526,13 @@ class TestWebhookErrorCapture:
             assert reg.meta_error_code == 99999
             assert reg.retry_eligible is None
 
-    def test_T21_sin_wa_code_updates_wa_validado(self, client, app):
-        """T21: Código CODES_SIN_WA (131026) → wa_validado='sin_wa' en WaProspectoBase."""
+    def test_T21_code_131026_does_not_set_sin_wa(self, client, app):
+        """T21: Código 131026 (Message Undeliverable) NO marca wa_validado='sin_wa'.
+
+        CORRECCIÓN: CODES_SIN_WA está vacío por política. 131026 puede deberse a
+        congestión, restricciones temporales u otros factores — no confirma ausencia de WA.
+        El webhook debe capturar meta_error_code/retry_eligible pero NO cambiar wa_validado.
+        """
         from app.extensions import db
         from app.models.wa_campana_prospecto import WaCampanaProspecto
         from app.models.wa_prospecto_base import WaProspectoBase
@@ -471,31 +540,50 @@ class TestWebhookErrorCapture:
 
         num9 = '900000021'
         wa_id = 'wamid.T21_sinwa'
+        original_validado = 'sin_historial'
         with app.app_context():
-            base = WaProspectoBase(
-                numero=num9, nombre='T21', empresa='Empresa T21',
-                wa_validado='sin_historial', actualizado_en=now_peru(),
-            )
-            db.session.add(base)
-            reg = WaCampanaProspecto(
-                numero=f'+51{num9}', nombre='T21', empresa='',
-                campana='TEST-T21', plantilla='p',
-                estado='enviado', wa_id=wa_id,
-                compra='3.80', venta='3.85',
-                creado_en=now_peru(), actualizado_en=now_peru(),
-            )
-            db.session.add(reg)
+            existing = WaProspectoBase.query.filter_by(numero=num9).first()
+            if not existing:
+                base = WaProspectoBase(
+                    numero=num9, nombre='T21', empresa='Empresa T21',
+                    wa_validado=original_validado, actualizado_en=now_peru(),
+                )
+                db.session.add(base)
+            else:
+                existing.wa_validado = original_validado
+            existing_reg = WaCampanaProspecto.query.filter_by(wa_id=wa_id).first()
+            if not existing_reg:
+                reg = WaCampanaProspecto(
+                    numero=f'+51{num9}', nombre='T21', empresa='',
+                    campana='TEST-T21', plantilla='p',
+                    estado='enviado', wa_id=wa_id,
+                    compra='3.80', venta='3.85',
+                    creado_en=now_peru(), actualizado_en=now_peru(),
+                )
+                db.session.add(reg)
             db.session.commit()
 
         body = self._make_failed_body(wa_id, f'51{num9}', 131026,
-                                      'Recipient not on WhatsApp')
+                                      'Message Undeliverable')
         _post_webhook(client, body)
 
         with app.app_context():
             base = WaProspectoBase.query.filter_by(numero=num9).first()
             assert base is not None
-            assert base.wa_validado == 'sin_wa', \
-                f"wa_validado={base.wa_validado} — debería ser 'sin_wa' tras 131026"
+            # 131026 no está en CODES_SIN_WA → wa_validado NO debe cambiar a 'sin_wa'
+            assert base.wa_validado != 'sin_wa', (
+                f"wa_validado fue cambiado a 'sin_wa' por código 131026 — "
+                f"viola política CODES_SIN_WA vacío"
+            )
+            # Pero meta_error_code sí debe haberse capturado en WaCampanaProspecto
+            reg = WaCampanaProspecto.query.filter_by(wa_id=wa_id).first()
+            assert reg is not None
+            assert reg.meta_error_code == 131026, (
+                f"meta_error_code={reg.meta_error_code} — debería ser 131026"
+            )
+            assert reg.retry_eligible is False, (
+                f"retry_eligible={reg.retry_eligible} — 131026 es PERMANENT (no reintentable)"
+            )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -506,7 +594,12 @@ class TestOptOutPropagation:
     """T22-T25: opt_out_wa se propaga correctamente a WaProspectoBase."""
 
     def test_T22_opt_out_meta_code_sets_opt_out(self, client, app):
-        """T22: Código 131048 (opt-out Meta) → opt_out_wa=True en WaProspectoBase."""
+        """T22: Código 131050 (opt-out voluntario) → opt_out_wa=True en WaProspectoBase.
+
+        CORRECCIÓN: El test usaba código 131048 (spam rate limit → TRANSIENT).
+        El único código que indica baja voluntaria explícita es 131050:
+        'User opted out of marketing messages'.
+        """
         from app.extensions import db
         from app.models.wa_campana_prospecto import WaCampanaProspecto
         from app.models.wa_prospecto_base import WaProspectoBase
@@ -515,20 +608,26 @@ class TestOptOutPropagation:
         num9 = '900000022'
         wa_id = 'wamid.T22_optout'
         with app.app_context():
-            base = WaProspectoBase(
-                numero=num9, nombre='T22', empresa='Empresa T22',
-                wa_validado='con_wa', opt_out_wa=False,
-                actualizado_en=now_peru(),
-            )
-            db.session.add(base)
-            reg = WaCampanaProspecto(
-                numero=f'+51{num9}', nombre='T22', empresa='',
-                campana='TEST-T22', plantilla='p',
-                estado='enviado', wa_id=wa_id,
-                compra='3.80', venta='3.85',
-                creado_en=now_peru(), actualizado_en=now_peru(),
-            )
-            db.session.add(reg)
+            existing = WaProspectoBase.query.filter_by(numero=num9).first()
+            if not existing:
+                base = WaProspectoBase(
+                    numero=num9, nombre='T22', empresa='Empresa T22',
+                    wa_validado='con_wa', opt_out_wa=False,
+                    actualizado_en=now_peru(),
+                )
+                db.session.add(base)
+            else:
+                existing.opt_out_wa = False  # reset para que el test sea idempotente
+            existing_reg = WaCampanaProspecto.query.filter_by(wa_id=wa_id).first()
+            if not existing_reg:
+                reg = WaCampanaProspecto(
+                    numero=f'+51{num9}', nombre='T22', empresa='',
+                    campana='TEST-T22', plantilla='p',
+                    estado='enviado', wa_id=wa_id,
+                    compra='3.80', venta='3.85',
+                    creado_en=now_peru(), actualizado_en=now_peru(),
+                )
+                db.session.add(reg)
             db.session.commit()
 
         body = json.dumps({
@@ -539,7 +638,8 @@ class TestOptOutPropagation:
                     "id": wa_id, "status": "failed",
                     "timestamp": "1700000000",
                     "recipient_id": f'51{num9}',
-                    "errors": [{"code": 131048, "title": "User reported/blocked business"}],
+                    # 131050: 'User opted out of marketing messages' — baja voluntaria
+                    "errors": [{"code": 131050, "title": "User opted out of marketing messages"}],
                 }]
             }}]}]
         }).encode()
@@ -548,8 +648,10 @@ class TestOptOutPropagation:
         with app.app_context():
             base = WaProspectoBase.query.filter_by(numero=num9).first()
             assert base is not None
-            assert base.opt_out_wa is True, \
-                f"opt_out_wa={base.opt_out_wa} — debería ser True tras código 131048"
+            assert base.opt_out_wa is True, (
+                f"opt_out_wa={base.opt_out_wa} — debería ser True tras código 131050 "
+                f"(único código de opt-out voluntario en CODES_OPT_OUT_META)"
+            )
 
     def test_T23_opt_out_wa_model_fields_exist(self, app):
         """T23: Columnas opt_out_wa, opt_out_at, no_contactar existen en WaProspectoBase."""
@@ -809,3 +911,232 @@ class TestMarketingImpact:
         for personal_field in ('numero', 'nombre', 'empresa', 'email'):
             assert personal_field not in data, \
                 f"Campo personal '{personal_field}' presente en respuesta de impacto"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  T38-T45  Escenarios funcionales api_auto_elegibles
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestAutoElegiblesScenarios:
+    """T38-T45: Escenarios funcionales del endpoint api_auto_elegibles.
+
+    Verifica que el sistema de exclusiones (opt_out_wa en WaProspectoBase,
+    opt_out_wa en WaBotSession) funcione correctamente en el endpoint real.
+
+    Todos los prospectos de esta clase usan el prefijo '98810XXXX' para
+    evitar colisiones con datos de otros tests.
+    """
+
+    _PFX = '9881'   # prefijo 4 dígitos + sufijo 5 dígitos = 9 dígitos (formato WaProspectoBase)
+
+    def _make_prospect(self, app, suffix: str, opt_out_wa=False, no_contactar=False):
+        """Crea/actualiza WaProspectoBase elegible con fecha_email configurada."""
+        from app.extensions import db
+        from app.models.wa_prospecto_base import WaProspectoBase
+        from app.utils.formatters import now_peru
+        num9 = f'{self._PFX}{suffix}'
+        with app.app_context():
+            p = WaProspectoBase.query.filter_by(numero=num9).first()
+            if p is None:
+                p = WaProspectoBase(
+                    numero=num9, nombre=f'Test-{suffix}', empresa='',
+                    wa_validado='con_wa',
+                    fecha_email=now_peru(),   # gate: tiene email enviado
+                    fecha_wa=None,            # sin recency filter
+                    opt_out_wa=opt_out_wa,
+                    no_contactar=no_contactar,
+                    actualizado_en=now_peru(),
+                )
+                db.session.add(p)
+            else:
+                p.opt_out_wa    = opt_out_wa
+                p.no_contactar  = no_contactar
+                p.fecha_email   = now_peru()
+                p.fecha_wa      = None
+                p.wa_validado   = 'con_wa'
+                p.actualizado_en = now_peru()
+            db.session.commit()
+        return num9
+
+    def _get_returned_nums(self, client, limite: int = 200) -> set:
+        """Llama a api_auto_elegibles y retorna set de números en 9 dígitos."""
+        resp = client.get(
+            f'{_ELEGIBLES_URL}?limite={limite}',
+            headers=_wa_key_headers(),
+        )
+        assert resp.status_code == 200, \
+            f"api_auto_elegibles devolvió {resp.status_code}: {resp.data[:300]}"
+        data = resp.get_json()
+        nums = set()
+        for p in data.get('prospectos', []):
+            n = str(p.get('numero', ''))
+            # La respuesta usa formato '51XXXXXXXXX' (E.164 sin +)
+            if n.startswith('51') and len(n) == 11:
+                nums.add(n[2:])
+            elif len(n) == 9:
+                nums.add(n)
+        return nums
+
+    def test_T38_zero_opt_outs_all_returned(self, client, app):
+        """T38: Cero bajas — todos los prospectos elegibles son retornados."""
+        n1 = self._make_prospect(app, '00001')
+        n2 = self._make_prospect(app, '00002')
+        n3 = self._make_prospect(app, '00003')
+
+        returned = self._get_returned_nums(client)
+        assert n1 in returned, f"Prospecto sin baja {n1} no fue retornado"
+        assert n2 in returned, f"Prospecto sin baja {n2} no fue retornado"
+        assert n3 in returned, f"Prospecto sin baja {n3} no fue retornado"
+
+    def test_T39_one_opt_out_base_excluded(self, client, app):
+        """T39: Una baja en WaProspectoBase → ese prospecto excluido, el resto retornado."""
+        n_ok  = self._make_prospect(app, '00011', opt_out_wa=False)
+        n_opt = self._make_prospect(app, '00012', opt_out_wa=True)
+
+        returned = self._get_returned_nums(client)
+        assert n_ok  in returned,     f"Prospecto limpio {n_ok} no fue retornado"
+        assert n_opt not in returned, f"Prospecto con opt_out_wa {n_opt} fue retornado"
+
+    def test_T40_multiple_opt_outs_base_excluded(self, client, app):
+        """T40: Múltiples bajas en WaProspectoBase → todos excluidos."""
+        n_ok   = self._make_prospect(app, '00021', opt_out_wa=False)
+        n_opt1 = self._make_prospect(app, '00022', opt_out_wa=True)
+        n_opt2 = self._make_prospect(app, '00023', opt_out_wa=True)
+
+        returned = self._get_returned_nums(client)
+        assert n_ok   in returned,     f"Prospecto limpio {n_ok} no fue retornado"
+        assert n_opt1 not in returned, f"Prospecto opt-out {n_opt1} fue retornado"
+        assert n_opt2 not in returned, f"Prospecto opt-out {n_opt2} fue retornado"
+
+    def test_T41_all_specific_opted_out_none_returned(self, client, app):
+        """T41: Todos los prospectos del grupo con baja → ninguno retornado."""
+        n1 = self._make_prospect(app, '00031', opt_out_wa=True)
+        n2 = self._make_prospect(app, '00032', opt_out_wa=True)
+
+        returned = self._get_returned_nums(client)
+        assert n1 not in returned, \
+            f"Prospecto opt-out {n1} fue retornado — debería estar excluido"
+        assert n2 not in returned, \
+            f"Prospecto opt-out {n2} fue retornado — debería estar excluido"
+
+    def test_T42_bot_session_opt_out_excluded(self, client, app):
+        """T42: Baja solo en WaBotSession — excluido aunque WaProspectoBase esté limpio.
+
+        El bot puede registrar un opt-out que aún no llegó al webhook (race condition).
+        api_auto_elegibles carga los opt-outs de WaBotSession en Python antes del loop
+        para garantizar que estos prospectos sean excluidos.
+        """
+        from app.extensions import db
+        from app.models.wa_bot_session import WaBotSession
+
+        n_clean    = self._make_prospect(app, '00041')  # WaProspectoBase limpio, sin bot
+        n_bot_baja = self._make_prospect(app, '00042')  # WaProspectoBase limpio, bot opted out
+
+        # Crear sesión de bot con opt_out_wa=True para n_bot_baja
+        with app.app_context():
+            bot = WaBotSession.query.filter_by(numero=f'+51{n_bot_baja}').first()
+            if bot is None:
+                bot = WaBotSession(numero=f'+51{n_bot_baja}', estado='inicio')
+                db.session.add(bot)
+            bot.opt_out_wa = True
+            db.session.commit()
+
+        returned = self._get_returned_nums(client)
+        assert n_clean    in returned, \
+            f"Prospecto limpio {n_clean} no fue retornado"
+        assert n_bot_baja not in returned, \
+            f"Prospecto con baja en WaBotSession {n_bot_baja} fue retornado"
+
+    def test_T43_base_opt_out_excluded_without_bot(self, client, app):
+        """T43: Baja solo en WaProspectoBase (sin WaBotSession) → excluido.
+
+        Contrasta con T42: la baja en WaProspectoBase (filtro SQL) excluye correctamente
+        incluso cuando no existe sesión de bot para ese número.
+        """
+        from app.models.wa_bot_session import WaBotSession
+
+        n_clean    = self._make_prospect(app, '00051')
+        n_base_opt = self._make_prospect(app, '00052', opt_out_wa=True)
+
+        with app.app_context():
+            # Confirmar que NO hay WaBotSession con opt_out para este número
+            bot = WaBotSession.query.filter_by(numero=f'+51{n_base_opt}').first()
+            assert bot is None or not bot.opt_out_wa, \
+                "Setup incorrecto: hay baja en bot cuando solo debería estar en base"
+
+        returned = self._get_returned_nums(client)
+        assert n_clean    in returned, \
+            f"Prospecto limpio {n_clean} no fue retornado"
+        assert n_base_opt not in returned, \
+            f"Prospecto con baja en WaProspectoBase {n_base_opt} fue retornado sin bot"
+
+    def test_T44_post_sync_opt_out_excluded(self, client, app):
+        """T44: Baja posterior a la sincronización — prospecto presente antes, ausente después.
+
+        Simula el escenario donde el webhook procesa un opt-out entre dos llamadas al
+        scheduler. La segunda llamada al endpoint debe reflejar la baja inmediatamente.
+        """
+        from app.extensions import db
+        from app.models.wa_prospecto_base import WaProspectoBase
+        from app.utils.formatters import now_peru
+
+        n = self._make_prospect(app, '00061', opt_out_wa=False)
+
+        # Verificar que está presente ANTES del opt-out
+        returned_before = self._get_returned_nums(client)
+        assert n in returned_before, \
+            f"Prospecto {n} debería estar presente antes del opt-out"
+
+        # Simular opt-out (como lo haría el webhook 131050)
+        with app.app_context():
+            base = WaProspectoBase.query.filter_by(numero=n).first()
+            base.opt_out_wa  = True
+            base.opt_out_at  = now_peru()
+            base.actualizado_en = now_peru()
+            db.session.commit()
+
+        # Verificar que está ausente DESPUÉS del opt-out
+        returned_after = self._get_returned_nums(client)
+        assert n not in returned_after, \
+            f"Prospecto {n} sigue retornado después del opt-out — exclusión no tiene efecto"
+
+    def test_T45_resync_preserves_opt_out_flag(self, client, app):
+        """T45: Resincronización no reactiva una baja — opt_out_wa es sticky ante actualización parcial.
+
+        Una "resincronización" que actualiza nombre/empresa/rubro sin modificar opt_out_wa
+        no debe reactivar al prospecto. El flag opt_out_wa debe persistir inalterado
+        a través de actualizaciones parciales del registro.
+        """
+        from app.extensions import db
+        from app.models.wa_prospecto_base import WaProspectoBase
+        from app.utils.formatters import now_peru
+
+        n = self._make_prospect(app, '00071', opt_out_wa=True)
+
+        # Confirmar excluido antes del "resync"
+        returned_before = self._get_returned_nums(client)
+        assert n not in returned_before, \
+            f"Prospecto opt-out {n} fue retornado antes del resync"
+
+        # Simular resync parcial: actualizar datos NO relacionados con opt-out
+        with app.app_context():
+            base = WaProspectoBase.query.filter_by(numero=n).first()
+            base.nombre       = 'Empresa Actualizada Resync'
+            base.empresa      = 'Razon Social SA'
+            base.rubro        = 'Importaciones'
+            base.actualizado_en = now_peru()
+            # NO se toca opt_out_wa — así debe comportarse un resync correcto
+            db.session.commit()
+
+        # Verificar que sigue excluido DESPUÉS del resync parcial
+        returned_after = self._get_returned_nums(client)
+        assert n not in returned_after, \
+            f"Prospecto {n} fue reactivado tras resync parcial — opt_out_wa no es sticky"
+
+        # Confirmar el estado en DB es el esperado
+        with app.app_context():
+            base = WaProspectoBase.query.filter_by(numero=n).first()
+            assert base.opt_out_wa is True, \
+                f"opt_out_wa={base.opt_out_wa} — debería ser True, resync lo reseteó"
+            assert base.nombre == 'Empresa Actualizada Resync', \
+                "nombre no fue actualizado por el resync"

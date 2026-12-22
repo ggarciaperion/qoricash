@@ -1,13 +1,37 @@
 """
 meta_wa_config.py — Configuración centralizada de Meta WhatsApp Business API.
 
-Único punto de verdad para la versión de Graph API, URLs base y clasificación
-de errores. Importar desde aquí en lugar de hardcodear valores en cada módulo.
+Único punto de verdad para la versión de Graph API, URLs base, normalización
+de teléfonos y clasificación de errores.
 
-Uso:
-    from app.services.meta_wa_config import META_VERSION, META_MESSAGES_URL, classify_error
+Importar desde aquí en lugar de hardcodear valores en cada módulo.
+
+Fuente oficial de códigos de error:
+  https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
+  Versión consultada: diciembre 2026.
+
+Categorías de error:
+  PERMANENT    → no reintentar; el fallo es definitivo para este destinatario/mensaje
+  TRANSIENT    → reintento permitido; fallo temporal de red, sistema o límite
+  RATE_LIMIT   → subconjunto de TRANSIENT que requiere esperar antes de reintentar
+  AUTH_ERROR   → credenciales inválidas; NO reintentar hasta resolver la configuración
+  TEMPLATE_ERR → plantilla o parámetros inválidos; corregir antes de reintentar
+  UNKNOWN      → causa desconocida; conservar estado incierto
+
+Política sobre opt-out de marketing:
+  Solo el código 131050 indica baja voluntaria explícita de mensajes de marketing
+  solicitada por el destinatario. Otros errores (131048, 131026, etc.) NO implican
+  consentimiento revocado y NO deben usarse para marcar opt_out_wa.
+
+Política sobre números sin WhatsApp (wa_validado='sin_wa'):
+  Ningún código de error proporciona evidencia concluyente de que un número
+  no tenga WhatsApp activo. Los errores de entrega (131026, 131030) pueden
+  tener causas temporales o de configuración. CODES_SIN_WA permanece vacío
+  hasta que Meta documente un código específico y definitivo para este caso.
+  La clasificación 'sin_wa' debe basarse en validación directa, no en errores.
 """
 import os
+import re
 import logging
 
 log = logging.getLogger(__name__)
@@ -15,14 +39,15 @@ log = logging.getLogger(__name__)
 # ── Versión de Meta Graph API ─────────────────────────────────────────────────
 # Configurable via META_GRAPH_API_VERSION en Render env vars.
 # v21.0: confirmada funcional en producción dic-2026 (scheduler envía mensajes).
-# Verificar periódicamente en: https://developers.facebook.com/docs/graph-api/changelog
+# Verificar periódicamente en:
+#   https://developers.facebook.com/docs/graph-api/changelog
 # Meta retira versiones ~2 años después de su lanzamiento.
 # Al actualizar: probar con mensaje de prueba manual antes de deploy.
 META_VERSION = os.environ.get('META_GRAPH_API_VERSION', 'v21.0').strip().lstrip('v')
 if not META_VERSION.startswith('v'):
     META_VERSION = 'v' + META_VERSION
 
-META_BASE_URL    = f'https://graph.facebook.com/{META_VERSION}'
+META_BASE_URL              = f'https://graph.facebook.com/{META_VERSION}'
 META_MESSAGES_URL_TEMPLATE = META_BASE_URL + '/{phone_id}/messages'
 
 
@@ -45,26 +70,85 @@ def get_phone_id() -> str:
     return pid
 
 
+def normalize_phone_9d(raw: str) -> str:
+    """
+    Normaliza un número de teléfono al formato de 9 dígitos usado en WaProspectoBase.
+
+    Acepta:  +51XXXXXXXXX  /  51XXXXXXXXX  /  XXXXXXXXX  /  con espacios o guiones
+    Retorna: 9 dígitos sin prefijos, o '' si no es un número válido.
+
+    Uso correcto del prefijo: verifica si el string COMIENZA con '51' (11 dígitos).
+    No usa str.lstrip('51') que quitaría caracteres individuales '5' y '1'.
+    """
+    if not raw:
+        return ''
+    d = re.sub(r'\D', '', str(raw))
+    # Prefijo peruano +51 (12 dígitos incluyendo el '+' ya eliminado → 11)
+    if len(d) == 11 and d.startswith('51'):
+        d = d[2:]
+    # Formato con cero inicial (inusual pero defensivo)
+    if len(d) == 10 and d.startswith('0'):
+        d = d[1:]
+    return d if len(d) == 9 else ''
+
+
 # ── Clasificación de errores Meta ─────────────────────────────────────────────
 # Fuente: https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
-# Categorías:
-#   PERMANENT     → no reintentar, marcar número/mensaje como definitivo
-#   TRANSIENT     → reintento permitido (error temporal de red/sistema)
-#   RATE_LIMIT    → respetar ventana de espera antes de reintentar
-#   AUTH_ERROR    → problema de credenciales, NO reintentar hasta resolver config
-#   TEMPLATE_ERR  → problema de plantilla/parámetros, no reintentar igual
-#   UNKNOWN       → causa desconocida, conservar incierto
+# Revisión: diciembre 2026
+#
+# Notas sobre códigos específicos:
+#
+#  131026  Message Undeliverable — no siempre implica ausencia de WhatsApp;
+#           puede deberse a congestión, restricciones temporales u otros factores.
+#           PERMANENT (no reintentar el mismo mensaje) pero NO clasifica sin_wa.
+#
+#  131030  Re-engagement window exceeded — conversación fuera de ventana de 24h.
+#           Aplica a mensajes libres; para plantillas el comportamiento varía.
+#           PERMANENT (usar plantilla de re-engagement).
+#
+#  131031  Recipient blocked / Business account restriction — puede indicar que
+#           el destinatario bloqueó al negocio o restricción sobre la cuenta.
+#           PERMANENT.
+#
+#  131042  Business Account locked temporarily — bloqueo temporal de cuenta.
+#           TRANSIENT (se resuelve solo; ya está en _TRANSIENT_CODES).
+#
+#  131045  Phone number has changed — número portado o dado de baja.
+#           PERMANENT.
+#
+#  131047  Message expired — ventana de entrega superada.
+#           PERMANENT.
+#
+#  131048  Spam rate limit reached — demasiados mensajes en poco tiempo.
+#           NO es opt-out voluntario. TRANSIENT: esperar y reintentar.
+#
+#  131049  Template paused due to quality issues — calidad bajo umbral.
+#           TEMPLATE_ERR + PERMANENT para ese template.
+#
+#  131050  User opted out of marketing messages — baja VOLUNTARIA explícita
+#           solicitada por el destinatario. ÚNICO código que autoriza marcar
+#           opt_out_wa=True. PERMANENT.
+#
+#  131053  Media upload error / file too large — error multimedia.
+#           NO es opt-out. PERMANENT (corregir el archivo/parámetros).
+#
+#  131056  Business Account not enabled for phone number — PERMANENT.
+#
+#  131057  Generic delivery error — fallo temporal sin causa específica.
+#           TRANSIENT.
+#
+#  133004  Server temporarily unavailable — TRANSIENT (movido desde PERMANENT).
 
 _PERMANENT_CODES = frozenset({
-    131026,  # Recipient phone number not part of WA (número sin WhatsApp)
-    131030,  # Re-engagement window: número sin WA activo
-    131031,  # Recipient opted out
-    131045,  # Phone number changed
-    131047,  # Message expired (recipient unavailable too long)
-    131048,  # Re-engagement message (user reported/blocked business)
-    131049,  # Template paused (quality issue — bloqueo del template)
-    131053,  # Daily marketing template message limit reached (por número)
-    131056,  # WhatsApp Business Account is not enabled for the business phone number
+    131026,  # Message Undeliverable (no siempre == sin WhatsApp; ver política arriba)
+    131030,  # Re-engagement window exceeded
+    131031,  # Recipient blocked / business account restriction
+    131045,  # Phone number has changed
+    131047,  # Message expired (delivery window exceeded)
+    131049,  # Template paused (quality issue)
+    131050,  # User opted out of marketing messages (baja voluntaria explícita)
+    131053,  # Media upload error / file too large (error multimedia, NO opt-out)
+    131056,  # WhatsApp Business Account not enabled for phone number
     132000,  # Template not found or not approved
     132001,  # Template language or locale mismatch
     132005,  # Template header format mismatch
@@ -72,7 +156,6 @@ _PERMANENT_CODES = frozenset({
     132012,  # Template parameter format mismatch
     132015,  # Template parameter count mismatch
     133000,  # Incomplete deregistration
-    133004,  # Server temporarily unavailable — bloqueo temporal
     133005,  # Two-step verification PIN mismatch
     133006,  # Phone number re-verification required
     133008,  # Account locked
@@ -91,7 +174,9 @@ _TRANSIENT_CODES = frozenset({
     131042,  # Business Account locked temporarily — transitorio
     131043,  # Business Account rate limit exceeded
     131044,  # Phone number temporarily blocked — transitorio
+    131048,  # Spam rate limit reached — NO es opt-out; esperar y reintentar
     131057,  # Generic delivery error — transitorio
+    133004,  # Server temporarily unavailable — transitorio
     500,     # Internal server error Meta
     503,     # Service unavailable
 })
@@ -105,6 +190,7 @@ _AUTH_CODES = frozenset({
 
 _TEMPLATE_CODES = frozenset({
     132000, 132001, 132005, 132007, 132012, 132015,
+    131049,  # Template paused (quality) — template issue
 })
 
 
@@ -116,7 +202,7 @@ def classify_error(code: int):
         (category: str, retry_eligible: bool|None)
         retry_eligible:
             True  → reintentable (fallo transitorio)
-            False → no reintentar (fallo permanente)
+            False → no reintentar (fallo permanente o de configuración)
             None  → desconocido / incierto
     """
     if code in _PERMANENT_CODES:
@@ -130,16 +216,25 @@ def classify_error(code: int):
     return ('UNKNOWN', None)
 
 
-# Códigos que indican definitivamente que el número NO tiene WhatsApp activo.
-# Para estos: wa_validado → 'sin_wa', NO reintentar.
-CODES_SIN_WA = frozenset({131026, 131030, 131031, 131045})
+# ── Conjuntos de acción especial ───────────────────────────────────────────────
 
-# Códigos que indican bloqueo de marketing (opt-out a nivel Meta).
-# Para estos: marcar opt_out_wa=True en WaProspectoBase, NO reintentar.
-CODES_OPT_OUT_META = frozenset({131048, 131053})
+# CODES_SIN_WA — códigos que confirman DEFINITIVAMENTE que el número no tiene
+# WhatsApp activo. VACÍO por política: ningún código de error actual de Meta
+# proporciona evidencia concluyente de ausencia de WhatsApp. Los errores de
+# entrega (131026, 131030) pueden tener causas temporales.
+# La clasificación 'sin_wa' debe basarse en validación directa, no en errores.
+# Si Meta documenta un código específico en el futuro, agregarlo aquí.
+CODES_SIN_WA = frozenset()
+
+# CODES_OPT_OUT_META — códigos que indican baja VOLUNTARIA EXPLÍCITA de mensajes
+# de marketing solicitada por el destinatario.
+# Solo 131050: "User opted out of marketing messages."
+# Para estos: marcar opt_out_wa=True en WaProspectoBase, NO reintentar marketing.
+# 131048 (spam rate limit) y 131053 (media error) se removieron — NO son opt-out.
+CODES_OPT_OUT_META = frozenset({131050})
 
 # Códigos de rate-limit que requieren espera antes de reintentar.
-CODES_RATE_LIMIT = frozenset({4, 17, 80007, 130429, 131043, 131044})
+CODES_RATE_LIMIT = frozenset({4, 17, 80007, 130429, 131043, 131044, 131048})
 
 
 def build_error_msg(code: int, title: str, message: str = '') -> str:

@@ -12,7 +12,7 @@ from app.utils.decorators import require_role
 from app.utils.formatters import now_peru
 from app.services.meta_wa_config import (
     get_messages_url, get_phone_id, classify_error, build_error_msg,
-    CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL,
+    CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL, normalize_phone_9d,
 )
 
 # ── Estado en memoria de jobs de campaña WA ───────────────────────────────────
@@ -1100,7 +1100,7 @@ def webhook_receive():
                                 registro.retry_eligible = _retry
                                 # ── Propagar opt-out de Marketing Meta ─────
                                 if _code in CODES_OPT_OUT_META:
-                                    _num9 = registro.numero.lstrip('+').lstrip('51')[-9:]
+                                    _num9 = normalize_phone_9d(registro.numero) or registro.numero[-9:]
                                     try:
                                         from app.models.wa_prospecto_base import WaProspectoBase
                                         _base = WaProspectoBase.query.filter_by(numero=_num9).first()
@@ -1113,7 +1113,7 @@ def webhook_receive():
                                 # ── Propagar sin_wa (número confirmado sin WA) ──
                                 if _code in CODES_SIN_WA:
                                     registro.wa_validado = 'sin_wa'
-                                    _num9 = registro.numero.lstrip('+').lstrip('51')[-9:]
+                                    _num9 = normalize_phone_9d(registro.numero) or registro.numero[-9:]
                                     try:
                                         from app.models.wa_prospecto_base import WaProspectoBase
                                         _base_sinwa = WaProspectoBase.query.filter_by(numero=_num9).first()
@@ -1287,7 +1287,7 @@ def webhook_receive():
                             _ses.opt_out_wa = True
                             log.info('[CRM-WA-CAMP] Opt-out automático registrado')
                             # Propagar a WaProspectoBase
-                            _num9_opt = _num.lstrip('+').lstrip('51')[-9:]
+                            _num9_opt = normalize_phone_9d(_num) or _num[-9:]
                             try:
                                 from app.models.wa_prospecto_base import WaProspectoBase as _WPB
                                 _bopt = _WPB.query.filter_by(numero=_num9_opt).first()
@@ -2674,7 +2674,7 @@ def api_wa_bloquear():
     nuevo_estado      = not bool(sesion.opt_out_wa)
     sesion.opt_out_wa = nuevo_estado
     # Propagar a WaProspectoBase (fuente autoritativa para el scheduler automático)
-    _num9 = numero_e164.lstrip('+').lstrip('51')[-9:]
+    _num9 = normalize_phone_9d(numero_e164) or numero_e164[-9:]
     try:
         from app.models.wa_prospecto_base import WaProspectoBase
         _base = WaProspectoBase.query.filter_by(numero=_num9).first()
