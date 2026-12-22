@@ -924,6 +924,16 @@
 .cc-sp-event-name { font-weight: 600; color: #24292F; margin-bottom: 1px; }
 .cc-sp-event-detail { color: #57606A; font-size: 11.5px; }
 .cc-sp-empty { font-size: 12px; color: #8C959F; font-style: italic; }
+.cc-sp-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
+.cc-sp-action-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600;
+  cursor: pointer; border: 1px solid #D1D5DA; background: #fff; color: #24292F;
+  text-decoration: none; transition: background 0.15s;
+}
+.cc-sp-action-btn:hover { background: #F3F4F6; }
+.cc-sp-action-wa { background: #22C55E; border-color: #16a34a; color: #fff; }
+.cc-sp-action-wa:hover { background: #16a34a; }
 
 /* ══════════════════════════════════════════════════════════
    17. TOAST

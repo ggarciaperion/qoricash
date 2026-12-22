@@ -199,6 +199,13 @@ class CampanaComunicacion(db.Model):
     # Dominio del destinatario para análisis (no email completo)
     gmail_message_id = db.Column(db.String(100), nullable=True)
     recibido_at      = db.Column(db.DateTime(timezone=True), nullable=False, default=_utcnow)
+    # Información comercial del contacto (nullable — histórico anterior no tiene estos datos)
+    nombre_contacto  = db.Column(db.String(150), nullable=True)
+    cargo            = db.Column(db.String(100), nullable=True)
+    email_dest       = db.Column(db.String(200), nullable=True)   # email completo — restringido a Master/Operador
+    telefono         = db.Column(db.String(30),  nullable=True)
+    telefono_alt     = db.Column(db.String(30),  nullable=True)
+    provincia        = db.Column(db.String(100), nullable=True)
 
     def __repr__(self):
         return f"<CampanaComunicacion {self.event_id}>"

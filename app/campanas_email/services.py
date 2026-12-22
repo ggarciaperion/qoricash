@@ -238,6 +238,12 @@ def _persist_comunicacion(evt: dict) -> None:
         gmail_message_id=evt.get("gmail_message_id"),
         razon_social=evt.get("razon_social"),
         ruc=evt.get("ruc"),
+        nombre_contacto=evt.get("nombre_contacto"),
+        cargo=evt.get("cargo"),
+        email_dest=evt.get("email_dest"),
+        telefono=evt.get("telefono"),
+        telefono_alt=evt.get("telefono_alt"),
+        provincia=evt.get("provincia"),
     )
     db.session.add(comm)
     _update_bandeja(evt["bandeja"], evt["fecha_jornada"])

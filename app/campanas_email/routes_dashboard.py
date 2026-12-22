@@ -2027,6 +2027,7 @@ def prospectos_lista():
             func.max(CampanaComunicacion.bandeja).label("bandeja"),
             func.max(CampanaComunicacion.sector).label("sector"),
             func.max(CampanaComunicacion.lote_id).label("lote_id"),
+            func.max(CampanaComunicacion.nombre_contacto).label("nombre_contacto"),
         )
         .group_by(CampanaComunicacion.worker_item_id)
     )
@@ -2096,12 +2097,13 @@ def prospectos_lista():
         else:
             empresa_display = f"Contacto {r.worker_item_id}"
             empresa_fuente = "id"
+        puede_ver_datos = current_user.role in _ROLES_CONTROL
         items.append({
             "id":              r.worker_item_id,
             "empresa":         empresa_display,
             "empresa_fuente":  empresa_fuente,
             "email_dominio":   r.email_dominio or "—",
-            "contacto":        "—",
+            "contacto":        r.nombre_contacto if puede_ver_datos and r.nombre_contacto else "—",
             "rubro":           r.sector or "—",
             "bandeja":         r.bandeja or "—",
             "lote":            letra,
@@ -2194,14 +2196,19 @@ def prospecto_detalle(item_id: int):
         estado = "activo"
         estado_comercial = "activo"
 
+    puede_ver_datos = current_user.role in _ROLES_CONTROL
     return jsonify({
         "ok":             True,
         "id":             item_id,
         "empresa":        latest.razon_social or latest.email_dominio or f"Empresa {item_id}",
         "email_dominio":  latest.email_dominio or "—",
         "ruc":            latest.ruc,
-        "contacto":       "—",
-        "cargo":          "—",
+        "contacto":       latest.nombre_contacto if puede_ver_datos and latest.nombre_contacto else "—",
+        "cargo":          latest.cargo or "—",
+        "email_dest":     latest.email_dest if puede_ver_datos and latest.email_dest else None,
+        "telefono":       latest.telefono if puede_ver_datos and latest.telefono else None,
+        "telefono_alt":   latest.telefono_alt if puede_ver_datos and latest.telefono_alt else None,
+        "provincia":      latest.provincia or "—",
         "rubro":          latest.sector or "—",
         "lote":           letra,
         "bandeja":        latest.bandeja or "—",

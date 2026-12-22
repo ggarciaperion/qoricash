@@ -79,6 +79,7 @@ def validate_comunicacion(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
     if not _FECHA_RE.match(fecha_jornada):
         return None, f"fecha_jornada inválida: {fecha_jornada!r}"
 
+    email_raw = str(evt.get("email", ""))
     return {
         "event_id":        event_id,
         "event_type":      "comunicacion",
@@ -88,10 +89,16 @@ def validate_comunicacion(evt: dict) -> Tuple[Optional[dict], Optional[str]]:
         "enviado_en":      _parse_dt(evt.get("enviado_en")),
         "bandeja":         bandeja,
         "sector":          str(evt.get("sector", ""))[:80] or None,
-        "email_dominio":   _extract_domain(str(evt.get("email", ""))),
+        "email_dominio":   _extract_domain(email_raw),
         "gmail_message_id": str(evt.get("gmail_message_id") or evt.get("gmail_msg_id") or "")[:100] or None,
         "razon_social":    str(evt.get("razon_social", ""))[:200] or None,
         "ruc":             str(evt.get("ruc", ""))[:20] or None,
+        "nombre_contacto": str(evt.get("nombre_contacto", ""))[:150] or None,
+        "cargo":           str(evt.get("cargo", ""))[:100] or None,
+        "email_dest":      str(evt.get("email_dest") or email_raw)[:200] or None,
+        "telefono":        str(evt.get("telefono", ""))[:30] or None,
+        "telefono_alt":    str(evt.get("telefono_alt", ""))[:30] or None,
+        "provincia":       str(evt.get("provincia", ""))[:100] or None,
     }, None
 
 
