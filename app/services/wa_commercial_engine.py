@@ -1,0 +1,286 @@
+"""
+wa_commercial_engine.py — Motor de selección comercial WA Fase 2.
+
+Cambios respecto a Fase 1:
+  - fecha_email ya NO es gate obligatorio. Un prospecto con teléfono válido y
+    consentimiento autorizado es elegible aunque nunca haya recibido email.
+  - Se incorpora WaConsent como fuente autoritativa de autorización.
+  - Grupos semanales A-E asignados equitativamente (round-robin).
+  - Se respetan: frecuencia mínima, descanso tras sin-respuestas, feriados peruanos.
+  - api_auto_elegibles en wa_prospectos.py sigue siendo el punto de entrada del Worker;
+    este módulo provee las funciones auxiliares que ese endpoint usa.
+
+Restricción de producción:
+  El caller debe verificar WA_MARKETING_ENABLED=false ANTES de llamar a elegibles_fase2().
+  Este módulo no lee variables de entorno — esa responsabilidad es del endpoint.
+"""
+from __future__ import annotations
+import logging
+from datetime import datetime, timedelta
+from typing import Optional
+
+from app.extensions import db
+from app.models.wa_prospecto_base import WaProspectoBase
+from app.models.wa_bot_session import WaBotSession
+from app.models.wa_group import WaGroupAssignment, WaScheduleLock, GRUPO_POR_DIA, GRUPOS
+from app.models.wa_commercial_config import WaCommercialConfig
+from app.services.wa_peru_holidays import es_dia_laborable
+from app.services.meta_wa_config import normalize_phone_9d
+from app.utils.formatters import now_peru
+
+log = logging.getLogger(__name__)
+
+
+# ── Días laborables y grupos ──────────────────────────────────────────────────
+
+def grupo_del_dia(fecha: datetime) -> Optional[str]:
+    """Retorna el grupo (A-E) correspondiente al día. None si no es laborable."""
+    if not es_dia_laborable(fecha.date()):
+        return None
+    return GRUPO_POR_DIA.get(fecha.weekday())
+
+
+def asignar_grupo(numero: str) -> str:
+    """
+    Asigna o recupera el grupo semanal del número.
+    Round-robin equitativo basado en conteo actual por grupo.
+    Idempotente: si ya tiene grupo asignado, lo retorna.
+    """
+    existente = WaGroupAssignment.query.filter_by(numero=numero).first()
+    if existente:
+        return existente.grupo
+
+    # Conteo actual por grupo para distribución equitativa
+    conteos = {}
+    for g in GRUPOS:
+        conteos[g] = WaGroupAssignment.query.filter_by(grupo=g).count()
+
+    grupo_min = min(conteos, key=lambda g: conteos[g])
+    asignacion = WaGroupAssignment(numero=numero, grupo=grupo_min)
+    db.session.add(asignacion)
+    db.session.flush()
+    log.debug('[engine] Número %s asignado a grupo %s', numero, grupo_min)
+    return grupo_min
+
+
+def get_schedule_lock(fecha) -> Optional[WaScheduleLock]:
+    """Busca el lock del día. None si no existe."""
+    if isinstance(fecha, datetime):
+        fecha = fecha.date()
+    return WaScheduleLock.query.filter_by(fecha=fecha).first()
+
+
+def acquire_schedule_lock(fecha, worker_id: str = None) -> Optional[WaScheduleLock]:
+    """
+    Adquiere el lock del día para idempotencia.
+    Retorna None si el día ya está completado (evita reenvíos en reinicio).
+    Retorna el lock si adquirido correctamente.
+    """
+    if isinstance(fecha, datetime):
+        fecha = fecha.date()
+    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    if lock:
+        if lock.estado == 'completado':
+            log.info('[engine] Lock %s ya COMPLETADO — no reprocesar', fecha)
+            return None
+        # En progreso o fallido: retomar
+        lock.estado      = 'en_progreso'
+        lock.iniciado_en = now_peru()
+        lock.worker_id   = worker_id
+        db.session.flush()
+        return lock
+    lock = WaScheduleLock(fecha=fecha, estado='en_progreso',
+                          iniciado_en=now_peru(), worker_id=worker_id)
+    db.session.add(lock)
+    db.session.flush()
+    return lock
+
+
+def release_schedule_lock(lock: WaScheduleLock, enviados: int, excluidos: int,
+                           presupuesto_consumido=0):
+    """Marca el lock como completado."""
+    lock.estado               = 'completado'
+    lock.completado_en        = now_peru()
+    lock.enviados             = enviados
+    lock.excluidos            = excluidos
+    lock.presupuesto_consumido= presupuesto_consumido
+    db.session.flush()
+
+
+# ── Elegibilidad Fase 2 (sin gate de fecha_email) ────────────────────────────
+
+def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict]:
+    """
+    Selecciona prospectos elegibles para el grupo del día.
+
+    Criterios de exclusión (todos evaluados):
+      1. wa_validado = 'sin_wa'           — confirmado sin WhatsApp
+      2. opt_out_wa = True                — baja canal WA
+      3. no_contactar = True              — baja global
+      4. fecha_wa reciente (recency)      — contactado dentro del periodo mínimo
+      5. Baja en WaBotSession             — opt_out registrado por chatbot
+      6. Grupo asignado != grupo del día  — no corresponde a hoy
+      7. En descanso (contactos sin resp) — WaGroupAssignment.en_descanso_hasta
+      8. Es cliente registrado            — exclusión por Client.phone/dni
+      9. Consentimiento ausente/revocado  — WaConsent.estado != 'autorizado'
+         (si WaConsent no existe → sin_autorizacion → excluido)
+
+    NOTA: fecha_email IS NOT NULL ya NO es criterio obligatorio (Fase 2).
+    Un prospecto sin email previo pero con consentimiento WA es elegible.
+    """
+    ahora = now_peru()
+    cutoff = ahora - timedelta(days=dias_recency)
+
+    # ── Consulta base en DB ────────────────────────────────────────────────
+    rows_q = (WaProspectoBase.query
+              .filter(WaProspectoBase.wa_validado != 'sin_wa')
+              .filter(WaProspectoBase.opt_out_wa  != True)
+              .filter(WaProspectoBase.no_contactar != True)
+              .filter(db.or_(
+                  WaProspectoBase.fecha_wa.is_(None),
+                  WaProspectoBase.fecha_wa < cutoff,
+              ))
+              .order_by(
+                  WaProspectoBase.wa_validado.desc(),
+                  WaProspectoBase.fecha_wa.asc().nullsfirst(),
+              )
+              .yield_per(200))
+
+    # ── Cargar listas de exclusión ────────────────────────────────────────
+    bot_optout = _cargar_bot_optout()
+    nums_clientes, rucs_clientes = _cargar_clientes()
+    nums_consent = _cargar_consents_autorizados()
+
+    # ── Cargar asignaciones de grupo para el grupo del día ────────────────
+    nums_en_grupo = _cargar_grupo(grupo)
+
+    # ── Cargar asignaciones en descanso ───────────────────────────────────
+    nums_en_descanso = _cargar_en_descanso(ahora)
+
+    resultado = []
+    for p in rows_q:
+        if len(resultado) >= limite:
+            break
+        num9 = p.numero
+        if num9 in bot_optout:
+            continue
+        if num9 in nums_clientes:
+            continue
+        if p.ruc and p.ruc in rucs_clientes:
+            continue
+        if num9 not in nums_en_grupo:
+            continue
+        if num9 in nums_en_descanso:
+            continue
+        # Verificar consentimiento
+        if num9 not in nums_consent:
+            continue
+        resultado.append({
+            'numero':  num9,
+            'empresa': p.empresa or '',
+            'nombre':  p.nombre  or '',
+            'ruc':     p.ruc     or '',
+            'rubro':   p.rubro   or '',
+            'grupo':   grupo,
+            'consent': 'autorizado',
+        })
+
+    return resultado
+
+
+# ── Helpers privados ──────────────────────────────────────────────────────────
+
+def _cargar_bot_optout() -> set:
+    nums = set()
+    for (n,) in db.session.query(WaBotSession.numero).filter(
+        WaBotSession.opt_out_wa == True
+    ).all():
+        d = normalize_phone_9d(str(n))
+        if d:
+            nums.add(d)
+    return nums
+
+
+def _cargar_clientes():
+    nums = set()
+    rucs = set()
+    try:
+        from app.models.client import Client
+        import re
+        for phone, dni in db.session.query(Client.phone, Client.dni).filter(
+            db.or_(Client.phone.isnot(None), Client.dni.isnot(None))
+        ).all():
+            if phone:
+                for tok in re.split(r'[;,]+', str(phone)):
+                    n9 = normalize_phone_9d(tok.strip())
+                    if n9:
+                        nums.add(n9)
+            if dni:
+                ruc_c = re.sub(r'\D', '', str(dni))
+                if len(ruc_c) in (8, 11):
+                    rucs.add(ruc_c)
+    except Exception as e:
+        log.warning('[engine] No se pudo cargar clientes (fail-open): %s', e)
+    return nums, rucs
+
+
+def _cargar_consents_autorizados() -> set:
+    """Retorna set de números con consent marketing_wa = 'autorizado'."""
+    from app.models.wa_consent import WaConsent
+    autorizados = set()
+    for (n,) in db.session.query(WaConsent.numero).filter_by(
+        finalidad='marketing_wa', estado='autorizado'
+    ).all():
+        autorizados.add(n)
+    return autorizados
+
+
+def _cargar_grupo(grupo: str) -> set:
+    """Números asignados al grupo dado y sin descanso."""
+    nums = set()
+    for (n,) in db.session.query(WaGroupAssignment.numero).filter_by(
+        grupo=grupo, activo=True
+    ).all():
+        nums.add(n)
+    return nums
+
+
+def _cargar_en_descanso(ahora: datetime) -> set:
+    """Números actualmente en periodo de descanso."""
+    nums = set()
+    for (n,) in db.session.query(WaGroupAssignment.numero).filter(
+        WaGroupAssignment.en_descanso_hasta > ahora
+    ).all():
+        nums.add(n)
+    return nums
+
+
+# ── Actualización post-envío ──────────────────────────────────────────────────
+
+def registrar_contacto(numero: str, respondio: bool = False):
+    """
+    Actualiza WaGroupAssignment tras un envío.
+    - Si no respondió: incrementa contactos_sin_respuesta.
+    - Si alcanza max_contactos_sin_respuesta: activa periodo de descanso.
+    - Si respondió: resetea contador.
+    """
+    ga = WaGroupAssignment.query.filter_by(numero=numero).first()
+    if not ga:
+        return
+    ahora = now_peru()
+    ga.ultimo_contacto = ahora
+    frecuencia = WaCommercialConfig.get('frecuencia_min_dias') or 7
+    ga.proximo_contacto_no_antes = ahora + timedelta(days=frecuencia)
+
+    if respondio:
+        ga.contactos_sin_respuesta = 0
+    else:
+        ga.contactos_sin_respuesta = (ga.contactos_sin_respuesta or 0) + 1
+        max_sin_resp = WaCommercialConfig.get('max_contactos_sin_respuesta') or 4
+        if ga.contactos_sin_respuesta >= max_sin_resp:
+            descanso = WaCommercialConfig.get('descanso_dias') or 90
+            ga.en_descanso_hasta       = ahora + timedelta(days=descanso)
+            ga.contactos_sin_respuesta = 0
+            log.info('[engine] %s entra en descanso %d días tras %d contactos sin respuesta',
+                     numero, descanso, max_sin_resp)
+    db.session.flush()

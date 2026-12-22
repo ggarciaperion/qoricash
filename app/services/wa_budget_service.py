@@ -1,0 +1,195 @@
+"""
+wa_budget_service.py — Control presupuestario del motor comercial WA.
+
+Flujo atómico por envío:
+  1. reservar(numero) → uuid     — bloquea S/ antes del envío
+  2. confirmar(uuid)             — acredita costo_confirmado tras Meta OK
+  3. liberar(uuid)               — revierte reserva si Meta falló / resultado incierto
+
+Alertas automáticas al pasar umbrales: 50%, 75%, 90%, 100%.
+Al alcanzar 100%, marketing bloqueado hasta que el admin amplíe presupuesto
+o inicie un nuevo periodo.
+
+Tarifa de referencia: US$ 0.0703 / mensaje en Peru (Meta marketing).
+NO usar este valor para el TC comercial de Qoricash — es solo para planificación.
+Configurar en WaCommercialConfig clave='tarifa_referencia_usd'.
+"""
+from __future__ import annotations
+import logging
+import uuid as _uuid
+from decimal import Decimal
+from typing import Optional, Tuple
+
+from app.extensions import db
+from app.models.wa_budget import WaBudgetPeriod, WaBudgetReservation
+from app.models.wa_commercial_config import WaCommercialConfig
+from app.utils.formatters import now_peru
+
+log = logging.getLogger(__name__)
+
+ALERTAS = [(50, 'alerta_50_enviada'), (75, 'alerta_75_enviada'),
+           (90, 'alerta_90_enviada'), (100, 'alerta_100_enviada')]
+
+
+def costo_por_mensaje_soles() -> Decimal:
+    """Calcula costo estimado por mensaje en S/ usando tarifa y T/C de config."""
+    tarifa = Decimal(str(WaCommercialConfig.get('tarifa_referencia_usd') or '0.0703'))
+    tc     = Decimal(str(WaCommercialConfig.get('tipo_cambio_presupuesto') or '3.75'))
+    return (tarifa * tc).quantize(Decimal('0.0001'))
+
+
+def get_or_create_period(anio: int, mes: int) -> WaBudgetPeriod:
+    """Obtiene o crea el periodo mensual. Idempotente."""
+    p = WaBudgetPeriod.query.filter_by(anio=anio, mes=mes).first()
+    if p:
+        return p
+    presupuesto = Decimal(str(WaCommercialConfig.get('presupuesto_mensual_soles') or '300.00'))
+    tarifa      = Decimal(str(WaCommercialConfig.get('tarifa_referencia_usd') or '0.0703'))
+    tc          = Decimal(str(WaCommercialConfig.get('tipo_cambio_presupuesto') or '3.75'))
+    p = WaBudgetPeriod(
+        anio=anio, mes=mes,
+        presupuesto_soles=presupuesto,
+        tarifa_usd=tarifa,
+        tipo_cambio=tc,
+    )
+    db.session.add(p)
+    db.session.flush()
+    log.info('[budget] Periodo %d-%02d creado — S/%.2f', anio, mes, presupuesto)
+    return p
+
+
+def presupuesto_disponible(anio: int, mes: int) -> Decimal:
+    """S/ disponibles. Retorna 0 si no hay periodo."""
+    p = WaBudgetPeriod.query.filter_by(anio=anio, mes=mes).first()
+    return p.presupuesto_disponible if p else Decimal('0')
+
+
+def reservar(numero: str, anio: int, mes: int,
+             campana_ref: str = None) -> Tuple[bool, Optional[str]]:
+    """
+    Reserva el costo de un mensaje ANTES de enviarlo.
+    Retorna (True, uuid) si hay presupuesto disponible.
+    Retorna (False, None) si presupuesto agotado o error.
+    Thread-safe mediante SELECT FOR UPDATE en PostgreSQL.
+    """
+    try:
+        # Lock el periodo para evitar condiciones de carrera
+        p = (WaBudgetPeriod.query
+             .filter_by(anio=anio, mes=mes)
+             .with_for_update()
+             .first())
+        if not p:
+            p = get_or_create_period(anio, mes)
+            # re-lock
+            p = (WaBudgetPeriod.query
+                 .filter_by(anio=anio, mes=mes)
+                 .with_for_update()
+                 .first())
+
+        monto = costo_por_mensaje_soles()
+        if p.presupuesto_disponible < monto:
+            log.warning('[budget] Presupuesto insuficiente %d-%02d: disp=S/%.4f requerido=S/%.4f',
+                        anio, mes, p.presupuesto_disponible, monto)
+            return False, None
+
+        reserva_uuid = str(_uuid.uuid4())
+        r = WaBudgetReservation(
+            uuid=reserva_uuid, periodo_id=p.id,
+            numero=numero, monto_reservado_soles=monto,
+            estado='pendiente', campana_ref=campana_ref,
+        )
+        db.session.add(r)
+        p.costo_reservado = (p.costo_reservado or Decimal('0')) + monto
+        db.session.flush()
+
+        _verificar_alertas(p)
+        log.debug('[budget] Reservado S/%.4f para %s uuid=%s', monto, numero, reserva_uuid[:8])
+        return True, reserva_uuid
+
+    except Exception as e:
+        log.error('[budget] Error reservando para %s: %s', numero, e)
+        db.session.rollback()
+        return False, None
+
+
+def confirmar(reserva_uuid: str) -> bool:
+    """Mueve reserva a confirmado. Llama tras Meta OK + marcar_enviado OK."""
+    try:
+        r = WaBudgetReservation.query.filter_by(uuid=reserva_uuid, estado='pendiente').first()
+        if not r:
+            return False
+        p = r.periodo
+        monto = r.monto_reservado_soles
+        p.costo_reservado  = max(Decimal('0'), (p.costo_reservado  or Decimal('0')) - monto)
+        p.costo_confirmado = (p.costo_confirmado or Decimal('0')) + monto
+        p.mensajes_enviados = (p.mensajes_enviados or 0) + 1
+        r.estado      = 'confirmado'
+        r.liberado_en = now_peru()
+        db.session.flush()
+        return True
+    except Exception as e:
+        log.error('[budget] Error confirmando reserva %s: %s', reserva_uuid[:8], e)
+        return False
+
+
+def liberar(reserva_uuid: str, estado_final: str = 'liberado') -> bool:
+    """Libera reserva (Meta falló o resultado incierto). No penaliza el presupuesto."""
+    try:
+        r = WaBudgetReservation.query.filter_by(uuid=reserva_uuid, estado='pendiente').first()
+        if not r:
+            return False
+        p = r.periodo
+        monto = r.monto_reservado_soles
+        p.costo_reservado = max(Decimal('0'), (p.costo_reservado or Decimal('0')) - monto)
+        r.estado      = estado_final
+        r.liberado_en = now_peru()
+        db.session.flush()
+        log.debug('[budget] Liberado S/%.4f uuid=%s', monto, reserva_uuid[:8])
+        return True
+    except Exception as e:
+        log.error('[budget] Error liberando reserva %s: %s', reserva_uuid[:8], e)
+        return False
+
+
+def _verificar_alertas(periodo: WaBudgetPeriod):
+    """Registra alertas al superar umbrales. Los logs son la notificación inicial."""
+    pct = periodo.porcentaje_consumido
+    for umbral, campo in ALERTAS:
+        if pct >= umbral and not getattr(periodo, campo):
+            setattr(periodo, campo, True)
+            log.warning('[budget] ALERTA %d%% — Periodo %d-%02d consumido S/%.2f/S/%.2f',
+                        umbral, periodo.anio, periodo.mes,
+                        periodo.presupuesto_comprometido, periodo.presupuesto_soles)
+
+
+def resumen_periodo(anio: int, mes: int) -> dict:
+    """Resumen del periodo para el dashboard."""
+    p = WaBudgetPeriod.query.filter_by(anio=anio, mes=mes).first()
+    costo_msg = float(costo_por_mensaje_soles())
+    if not p:
+        presupuesto = float(WaCommercialConfig.get('presupuesto_mensual_soles') or 300)
+        return {
+            'anio': anio, 'mes': mes,
+            'presupuesto_soles': presupuesto,
+            'costo_reservado': 0, 'costo_confirmado': 0,
+            'costo_pendiente': 0, 'costo_estimado': 0,
+            'presupuesto_disponible': presupuesto,
+            'mensajes_enviados': 0,
+            'costo_por_mensaje_soles': costo_msg,
+            'porcentaje_consumido': 0.0,
+            'alertas': [],
+        }
+    alertas = [u for u, c in ALERTAS if getattr(p, c)]
+    return {
+        'anio': anio, 'mes': mes,
+        'presupuesto_soles':     float(p.presupuesto_soles),
+        'costo_reservado':       float(p.costo_reservado  or 0),
+        'costo_confirmado':      float(p.costo_confirmado or 0),
+        'costo_pendiente':       float(p.costo_pendiente  or 0),
+        'costo_estimado':        float(p.costo_estimado   or 0),
+        'presupuesto_disponible': float(p.presupuesto_disponible),
+        'mensajes_enviados':     p.mensajes_enviados or 0,
+        'costo_por_mensaje_soles': costo_msg,
+        'porcentaje_consumido':  round(p.porcentaje_consumido, 1),
+        'alertas':               alertas,
+    }
