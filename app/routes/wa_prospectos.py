@@ -929,14 +929,16 @@ def api_verificar_elegible():
 
     Ante cualquier error interno, retorna elegible=false (fail-closed).
     """
-    sync_key = os.environ.get('SYNC_API_KEY', '')
-    if sync_key and request.headers.get('X-WA-Key') != sync_key:
+    # FAIL-CLOSED auth: SYNC_API_KEY vacío → siempre denegado
+    sync_key = os.environ.get('SYNC_API_KEY', '').strip()
+    if not sync_key or request.headers.get('X-WA-Key', '') != sync_key:
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
         return jsonify({'ok': True, 'elegible': False, 'motivo': 'marketing_desactivado'})
 
     numero_raw = request.args.get('numero', '').strip()
+    modo = request.args.get('modo', 'fase1').lower()
     if not numero_raw:
         return jsonify({'ok': False, 'error': 'numero requerido'}), 400
 
@@ -944,7 +946,7 @@ def api_verificar_elegible():
     if not num9:
         return jsonify({'ok': False, 'error': 'numero inválido'}), 400
 
-    # Verificar WaProspectoBase (opt_out_wa, no_contactar)
+    # ── Verificar WaProspectoBase (opt_out_wa, no_contactar) ──────────────────
     base = WaProspectoBase.query.filter_by(numero=num9).first()
     if base:
         if base.opt_out_wa:
@@ -952,17 +954,31 @@ def api_verificar_elegible():
         if base.no_contactar:
             return jsonify({'ok': True, 'elegible': False, 'motivo': 'no_contactar'})
 
-    # Verificar WaBotSession (opt_out registrado por el chatbot)
+    # ── Verificar WaBotSession (opt_out del chatbot) ───────────────────────────
     num_e164 = f'+51{num9}' if not numero_raw.startswith('+') else numero_raw
     bot = WaBotSession.query.filter_by(numero=num_e164).first()
     if not bot:
-        # Intentar también sin +
-        num_e164_alt = f'51{num9}'
-        bot = WaBotSession.query.filter_by(numero=num_e164_alt).first()
+        bot = WaBotSession.query.filter_by(numero=f'51{num9}').first()
     if bot and bot.opt_out_wa:
         return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_bot'})
 
-    # Verificar exclusión de clientes (fail-open: si falla la carga, no bloqueamos)
+    # ── Verificar consentimiento Fase 2 ───────────────────────────────────────
+    # En modo fase2: consentimiento marketing_wa debe estar autorizado.
+    # Si se revocó después de la selección inicial, el envío se bloquea aquí.
+    if modo == 'fase2':
+        try:
+            from app.models.wa_consent import WaConsent
+            consent = WaConsent.query.filter_by(
+                numero=num9, finalidad='marketing_wa'
+            ).first()
+            if not consent or consent.estado != 'autorizado':
+                motivo_c = 'sin_consentimiento' if not consent else f'consent_{consent.estado}'
+                return jsonify({'ok': True, 'elegible': False, 'motivo': motivo_c})
+        except Exception as _cc:
+            log.error('[verificar_elegible] consent check error (fail-closed): %s', _cc)
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'error_consent_check'})
+
+    # ── Verificar clientes registrados (FAIL-CLOSED en modo fase2) ────────────
     try:
         from app.models.client import Client
         clientes_q = db.session.query(Client.phone, Client.dni).filter(
@@ -978,7 +994,10 @@ def api_verificar_elegible():
                 if ruc_clean and ruc_clean == re.sub(r'\D', '', str(base.ruc)):
                     return jsonify({'ok': True, 'elegible': False, 'motivo': 'cliente'})
     except Exception as _ce:
-        log.warning('[verificar_elegible] client check failed (fail-open): %s', _ce)
+        if modo == 'fase2':
+            log.error('[verificar_elegible] client check FAILED (fail-closed fase2): %s', _ce)
+            return jsonify({'ok': True, 'elegible': False, 'motivo': 'error_client_check'})
+        log.warning('[verificar_elegible] client check failed (fail-open fase1): %s', _ce)
 
     return jsonify({'ok': True, 'elegible': True, 'motivo': None})
 

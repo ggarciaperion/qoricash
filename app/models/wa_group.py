@@ -56,15 +56,20 @@ class WaScheduleLock(db.Model):
 
     id                    = db.Column(db.Integer,       primary_key=True)
     fecha                 = db.Column(db.Date,          unique=True, nullable=False)
-    # estado: pendiente | en_progreso | completado | fallido
-    estado                = db.Column(db.String(20),    nullable=False, default='pendiente')
+    # estado: en_progreso | completado | fallido
+    estado                = db.Column(db.String(20),    nullable=False, default='en_progreso')
     iniciado_en           = db.Column(db.DateTime,      nullable=True)
     completado_en         = db.Column(db.DateTime,      nullable=True)
     enviados              = db.Column(db.Integer,       nullable=False, default=0)
     excluidos             = db.Column(db.Integer,       nullable=False, default=0)
     presupuesto_consumido = db.Column(db.Numeric(10,4), nullable=False, default=0)
     worker_id             = db.Column(db.String(100),   nullable=True)
+    # heartbeat_en: actualizado periódicamente por el Worker propietario.
+    # Si > LOCK_STALE_MIN minutos sin actualizar → lock considerado abandonado.
+    heartbeat_en          = db.Column(db.DateTime,      nullable=True)
     creado_en             = db.Column(db.DateTime,      default=now_peru, nullable=False)
+
+    LOCK_STALE_MIN = 10  # lock sin heartbeat por más de esto → considerado stale
 
     @property
     def esta_completado(self) -> bool:

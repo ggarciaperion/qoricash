@@ -345,20 +345,29 @@ class TestScheduleLock:
             assert lock2 is None, "Día completado no debe reprocesarse"
 
     def test_TM18_lock_en_progreso_retomable(self, app):
-        """TM18: Lock 'en_progreso' retomable tras reinicio."""
+        """TM18: Lock 'en_progreso' con heartbeat expirado es retomable por otro worker."""
         with app.app_context():
             from app.extensions import db
             from app.services.wa_commercial_engine import acquire_schedule_lock
+            from app.models.wa_group import WaScheduleLock
+            from datetime import timedelta
             fecha = date(2027, 1, 5)
             lock1 = acquire_schedule_lock(fecha, worker_id='w1')
             db.session.commit()
             assert lock1 is not None
             assert lock1.estado == 'en_progreso'
-            # Simular reinicio: adquirir de nuevo sin completar
+            # Simular heartbeat expirado (worker anterior caído)
+            # Usar now_peru() — misma fuente que acquire_schedule_lock
+            from app.utils.formatters import now_peru as _now_peru
+            lock_row = WaScheduleLock.query.filter_by(fecha=fecha).first()
+            lock_row.heartbeat_en = _now_peru() - timedelta(minutes=WaScheduleLock.LOCK_STALE_MIN + 1)
+            db.session.commit()
+            # Ahora w2 puede tomar el lock expirado
             lock2 = acquire_schedule_lock(fecha, worker_id='w2')
             db.session.commit()
-            assert lock2 is not None, "Lock en_progreso debe poder retomarse"
+            assert lock2 is not None, "Lock con heartbeat expirado debe poder retomarse"
             assert lock2.estado == 'en_progreso'
+            assert lock2.worker_id == 'w2'
 
 
 # ══════════════════════════════════════════════════════════════════════════════

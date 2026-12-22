@@ -50,7 +50,7 @@ from app.services import wa_consent_service as consent_svc
 from app.services import wa_budget_service as budget_svc
 from app.services.wa_commercial_engine import (
     grupo_del_dia, es_dia_laborable, registrar_contacto,
-    acquire_schedule_lock, release_schedule_lock,
+    acquire_schedule_lock, release_schedule_lock, heartbeat_schedule_lock,
 )
 from app.services.meta_wa_config import normalize_phone_9d
 from app.utils.formatters import now_peru
@@ -311,6 +311,37 @@ def api_acquire_lock():
     except Exception as e:
         db.session.rollback()
         log.error('[schedule-lock] Error acquire: %s', type(e).__name__)
+        return jsonify({'ok': False, 'error': 'Error interno'}), 500
+
+
+@wa_comercial_bp.route('/comercial/schedule-lock/heartbeat', methods=['POST'])
+@csrf.exempt
+def api_heartbeat_lock():
+    """
+    Actualiza el heartbeat del schedule lock para indicar que el Worker sigue activo.
+    El Worker debe llamar este endpoint cada ~5 minutos durante el envío.
+    Si pasan >LOCK_STALE_MIN minutos sin heartbeat, el lock se considera abandonado
+    y un nuevo Worker puede tomarlo.
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    data = request.get_json(silent=True) or {}
+    fecha_str = data.get('fecha', now_peru().strftime('%Y-%m-%d'))
+    try:
+        fecha = datetime.strptime(fecha_str, '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'fecha inválida'}), 400
+
+    try:
+        ok = heartbeat_schedule_lock(fecha)
+        db.session.commit()
+        return jsonify({'ok': ok, 'fecha': fecha_str,
+                        'activo': ok,
+                        'nota': 'lock no encontrado o ya completado' if not ok else None})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[schedule-lock] Error heartbeat: %s', type(e).__name__)
         return jsonify({'ok': False, 'error': 'Error interno'}), 500
 
 

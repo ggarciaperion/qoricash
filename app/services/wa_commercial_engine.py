@@ -74,28 +74,77 @@ def get_schedule_lock(fecha) -> Optional[WaScheduleLock]:
 
 def acquire_schedule_lock(fecha, worker_id: str = None) -> Optional[WaScheduleLock]:
     """
-    Adquiere el lock del día para idempotencia.
-    Retorna None si el día ya está completado (evita reenvíos en reinicio).
-    Retorna el lock si adquirido correctamente.
+    Adquiere el lock del día de forma atómica usando SELECT FOR UPDATE.
+
+    Garantías:
+    - Dos Workers simultáneos no pueden adquirir el lock al mismo tiempo.
+    - Si el día ya está completado → retorna None (no reprocesar).
+    - Si el lock está en_progreso y el heartbeat es reciente → retorna None
+      (otro Worker activo lo posee).
+    - Si el lock está en_progreso y el heartbeat es stale (>LOCK_STALE_MIN) →
+      se toma la propiedad (Worker previo murió o colgó).
+
+    Requiere que db.session.commit() se llame inmediatamente para publicar el lock.
     """
     if isinstance(fecha, datetime):
         fecha = fecha.date()
-    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    ahora = now_peru()
+
+    # SELECT FOR UPDATE: atómico en PostgreSQL
+    lock = (WaScheduleLock.query
+            .filter_by(fecha=fecha)
+            .with_for_update()
+            .first())
+
     if lock:
         if lock.estado == 'completado':
             log.info('[engine] Lock %s ya COMPLETADO — no reprocesar', fecha)
             return None
-        # En progreso o fallido: retomar
-        lock.estado      = 'en_progreso'
-        lock.iniciado_en = now_peru()
-        lock.worker_id   = worker_id
+        # Verificar si hay un Worker activo (heartbeat reciente)
+        if lock.heartbeat_en and lock.worker_id and lock.worker_id != worker_id:
+            stale_threshold = ahora - timedelta(minutes=WaScheduleLock.LOCK_STALE_MIN)
+            if lock.heartbeat_en > stale_threshold:
+                log.warning(
+                    '[engine] Lock %s en_progreso con Worker activo %s (heartbeat: %s) — no tomar',
+                    fecha, lock.worker_id[:20], lock.heartbeat_en,
+                )
+                return None
+            log.warning(
+                '[engine] Lock %s stale (heartbeat hace >%d min) — tomando propiedad '
+                'de Worker anterior %s',
+                fecha, WaScheduleLock.LOCK_STALE_MIN, lock.worker_id[:20],
+            )
+        # Tomar propiedad del lock
+        lock.estado       = 'en_progreso'
+        lock.iniciado_en  = ahora
+        lock.worker_id    = worker_id
+        lock.heartbeat_en = ahora
         db.session.flush()
         return lock
-    lock = WaScheduleLock(fecha=fecha, estado='en_progreso',
-                          iniciado_en=now_peru(), worker_id=worker_id)
+
+    lock = WaScheduleLock(
+        fecha=fecha, estado='en_progreso',
+        iniciado_en=ahora, worker_id=worker_id, heartbeat_en=ahora,
+    )
     db.session.add(lock)
     db.session.flush()
     return lock
+
+
+def heartbeat_schedule_lock(fecha) -> bool:
+    """
+    Actualiza el heartbeat del lock para indicar que el Worker sigue activo.
+    Debe llamarse cada ~5 minutos durante el envío.
+    Retorna False si el lock ya no existe o fue tomado por otro Worker.
+    """
+    if isinstance(fecha, datetime):
+        fecha = fecha.date()
+    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    if not lock or lock.estado != 'en_progreso':
+        return False
+    lock.heartbeat_en = now_peru()
+    db.session.flush()
+    return True
 
 
 def release_schedule_lock(lock: WaScheduleLock, enviados: int, excluidos: int,
@@ -148,7 +197,7 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
     nums_consent = _cargar_consents_autorizados()
     nums_en_grupo = _cargar_grupo(grupo)
     nums_en_descanso = _cargar_en_descanso(ahora)
-    nums_email_hoy = _cargar_email_hoy(hoy_midnight)
+    nums_email_hoy, rucs_email_hoy = _cargar_email_hoy(hoy_midnight)
 
     # ── Consulta base con rotación equitativa ─────────────────────────────────
     # LEFT JOIN con WaGroupAssignment para ordenar por último contacto
@@ -190,6 +239,8 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
         if num9 not in nums_consent:
             continue
         if num9 in nums_email_hoy:
+            continue
+        if p.ruc and p.ruc.strip() in rucs_email_hoy:
             continue
         resultado.append({
             'numero':  num9,
@@ -297,19 +348,29 @@ def _cargar_en_descanso(ahora: datetime) -> set:
     return nums
 
 
-def _cargar_email_hoy(hoy_midnight: datetime) -> set:
+def _cargar_email_hoy(hoy_midnight: datetime) -> tuple[set, set]:
     """
-    Números que ya recibieron email HOY (zona Lima).
-    Excluye misma empresa/número de recibir WA el mismo día.
-    También excluye por RUC cuando corresponda.
+    Números y RUCs que ya recibieron email HOY (zona Lima).
+    Coordina ambas campañas (email y WA) para evitar contactar la misma empresa
+    el mismo día desde ambos canales.
+
+    Retorna (nums_con_email_hoy: set, rucs_con_email_hoy: set).
+
+    Nota: si una empresa tiene múltiples teléfonos/prospectos y uno de ellos
+    recibió email hoy, todos los números del mismo RUC quedan excluidos de WA.
     """
     nums = set()
-    for (num9,) in db.session.query(WaProspectoBase.numero).filter(
+    rucs = set()
+    for num9, ruc in db.session.query(
+        WaProspectoBase.numero, WaProspectoBase.ruc
+    ).filter(
         WaProspectoBase.fecha_email >= hoy_midnight
     ).all():
         if num9:
             nums.add(num9)
-    return nums
+        if ruc and ruc.strip():
+            rucs.add(ruc.strip())
+    return nums, rucs
 
 
 # ── Actualización post-envío ──────────────────────────────────────────────────
