@@ -148,12 +148,15 @@ def heartbeat_schedule_lock(fecha, worker_id: str = None) -> bool:
             .first())
     if not lock:
         return False
-    if worker_id and lock.worker_id and lock.worker_id != worker_id:
-        log.warning(
-            '[schedule-lock] Heartbeat rechazado: worker %s no es propietario (actual: %s)',
-            worker_id[:20], lock.worker_id[:20],
-        )
-        return False
+    # OBJ 3: si el lock tiene propietario, se exige worker_id coincidente.
+    # Un worker_id vacío o incorrecto es rechazado — no se omite la verificación.
+    if lock.worker_id:
+        if not worker_id or worker_id != lock.worker_id:
+            log.warning(
+                '[schedule-lock] Heartbeat rechazado: worker "%s" no es propietario (actual: %s)',
+                (worker_id or '')[:36], lock.worker_id[:36],
+            )
+            return False
     lock.heartbeat_en = now_peru()
     db.session.flush()
     return True
@@ -164,15 +167,17 @@ def release_schedule_lock(lock: WaScheduleLock, enviados: int, excluidos: int,
     """
     Marca el lock como completado.
 
-    worker_id: si se proporciona, se verifica que coincida con lock.worker_id.
-    Retorna False si el worker_id no coincide (protección OBJ 3).
+    OBJ 3: si el lock tiene propietario, se exige worker_id coincidente.
+    Un worker_id vacío o incorrecto es rechazado.
+    Retorna False si el worker_id no coincide.
     """
-    if worker_id and lock.worker_id and lock.worker_id != worker_id:
-        log.warning(
-            '[schedule-lock] Release rechazado: worker %s no es propietario (actual: %s)',
-            worker_id[:20], lock.worker_id[:20],
-        )
-        return False
+    if lock.worker_id:
+        if not worker_id or worker_id != lock.worker_id:
+            log.warning(
+                '[schedule-lock] Release rechazado: worker "%s" no es propietario (actual: %s)',
+                (worker_id or '')[:36], lock.worker_id[:36],
+            )
+            return False
     lock.estado               = 'completado'
     lock.completado_en        = now_peru()
     lock.enviados             = enviados

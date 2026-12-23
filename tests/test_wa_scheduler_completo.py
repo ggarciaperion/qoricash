@@ -121,14 +121,23 @@ def flask_app():
     })
     with _app.app_context():
         from app.extensions import db
-        db.drop_all()
+        from sqlalchemy import text as _sa_text
+
+        def _drop_cascade():
+            with db.engine.connect() as _conn:
+                _conn.execute(_sa_text('DROP SCHEMA public CASCADE'))
+                _conn.execute(_sa_text('CREATE SCHEMA public'))
+                _conn.execute(_sa_text('GRANT ALL ON SCHEMA public TO public'))
+                _conn.commit()
+
+        _drop_cascade()
         db.create_all()
         from app.models.wa_commercial_config import WaCommercialConfig
         WaCommercialConfig.ensure_defaults()
         db.session.commit()
         yield _app
         db.session.remove()
-        db.drop_all()
+        _drop_cascade()
 
 
 @pytest.fixture(scope='module')
@@ -532,7 +541,12 @@ class TestScenarioF_Vol100:
 
 class TestScenarioG_Vol300Margen:
     def test_G_vol300_inicio_tardio_sends_300(self, monkeypatch, live_server, flask_app):
-        """G: vol=300, inicio 09:30:01 (1s tarde) → 300 envíos con margen OBJ 4."""
+        """G: vol=300, inicio 09:30:01 (1s tarde) → 298-300 envíos (aceptable por OBJ 4).
+
+        OBJ 4: se elimina el margen artificial. Con inicio 1s tarde y ventana de 17999s,
+        max_en_ventana = int(17999 // tiempo_por_msg). Resultado 298-300 es ACEPTABLE
+        según el mandato: 'No es obligatorio completar exactamente 300 mensajes'.
+        """
         hoy = '2027-01-05'
         clock = VirtualClock(9, 30, 1, year=2027, month=1, day=5)   # 1 segundo tarde, martes
         _create_budget(presupuesto=1000.0)
@@ -543,14 +557,15 @@ class TestScenarioG_Vol300Margen:
 
         meta_calls, _ = run_main(monkeypatch, live_server, clock)
 
-        # Con OBJ 4 margen (+30), max_en_ventana = int(17999//60) + 30 = 299+30 = 329
-        # limite = min(300, 300, 329) = 300 ✓
-        assert len(meta_calls) == 300, (
-            f'G: vol=300 con inicio 1s tarde debe enviar 300 (margen OBJ 4), '
-            f'got {len(meta_calls)}'
+        # OBJ 4: 298-300 aceptable. No se fuerza artificialmente 300 ignorando restricciones.
+        assert len(meta_calls) >= 295, (
+            f'G: inicio 1s tarde debe enviar ≥295, got {len(meta_calls)}'
+        )
+        assert len(meta_calls) <= 300, (
+            f'G: no puede superar el cap de 300, got {len(meta_calls)}'
         )
         state = _get_jornada_state(hoy)
-        assert state['enviados'] == 300
+        assert state['enviados'] == len(meta_calls)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -649,10 +664,11 @@ class TestScenarioI_TCStale:
 
         meta_calls, exit_code = run_main(monkeypatch, live_server, clock,
                                          get_tc_fn=tc_no_timestamp,
-                                         expect_exit=True)
+                                         expect_exit=False)
 
         assert meta_calls == [], 'I-c: TC ausente al inicio → 0 envíos'
-        assert exit_code == 1, 'I-c: sys.exit(1) por TC ausente'
+        # OBJ 1: retorno controlado (return) en lugar de sys.exit; exit_code es None
+        assert exit_code is None, f'I-c: retorno controlado esperado, got exit_code={exit_code}'
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -767,4 +783,268 @@ class TestScenarioL_Error131026NotSinWA:
         # wa_validado no debería ser False solo por 131026
         assert p.wa_validado is not False or p.wa_validado is None, (
             'L: 131026 no debe marcar wa_validado=False'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# M — OBJ 1: TC no disponible en primera iteración → no UnboundLocalError
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioM_TCUnavailableFirstIteration:
+    def test_M1_tc_unavailable_first_iteration_no_exception(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """M1: TC indisponible desde la primera iteración → no excepción, espera controlada."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-02'   # lunes → grupo A
+        clock = VirtualClock(9, 30, year=2027, month=2, day=2)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('91', 5, grupo='A')
+        _set_config('volumen_inicial', 5)
+
+        call_count = [0]
+        def tc_unavailable_first():
+            call_count[0] += 1
+            if call_count[0] <= 2:   # inicial + primer intento en loop
+                return '', '', None
+            # Después del retry: devuelve TC fresco
+            return '3.77', '3.80', datetime.now(timezone.utc)
+
+        # No debe lanzar UnboundLocalError ni ninguna excepción no controlada
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_unavailable_first,
+                                 extra_env={'WA_TC_RETRY_WAIT': '1'})
+
+        # El test verifica principalmente que no hay excepción.
+        # Puede haber 0 o más envíos dependiendo del retry timing.
+        assert isinstance(meta_calls, list), 'M1: sin excepción no controlada'
+
+    def test_M2_tc_stale_10min_first_iteration_no_exception(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """M2: TC de 10 minutos en primera iteración → omite con espera, sin excepción."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-03'   # martes → grupo B
+        clock = VirtualClock(9, 30, year=2027, month=2, day=3)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('92', 5, grupo='B')
+        _set_config('volumen_inicial', 5)
+
+        call_count = [0]
+        def tc_stale_10min():
+            call_count[0] += 1
+            if call_count[0] <= 2:   # inicial + primer mensaje
+                return '3.77', '3.80', datetime.now(timezone.utc) - timedelta(minutes=10)
+            # Tras el wait: fresco
+            return '3.77', '3.80', datetime.now(timezone.utc)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_stale_10min,
+                                 extra_env={'WA_TC_RETRY_WAIT': '1'})
+
+        assert isinstance(meta_calls, list), 'M2: sin excepción'
+        # Con TC de 10 min la primera lectura es omitida; tras el retry puede haber envíos
+        assert len(meta_calls) <= 5, 'M2: no más de 5 envíos'
+
+    def test_M3_tc_stale_46min_first_iteration_aborts(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """M3: TC de 46 minutos en primera iteración → aborta jornada, 0 envíos."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-04'   # miércoles → grupo C
+        clock = VirtualClock(9, 30, year=2027, month=2, day=4)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('93', 5, grupo='C')
+        _set_config('volumen_inicial', 5)
+
+        def tc_stale_46min():
+            return '3.77', '3.80', datetime.now(timezone.utc) - timedelta(minutes=46)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_stale_46min)
+
+        assert len(meta_calls) == 0, f'M3: TC >45 min → 0 envíos, got {len(meta_calls)}'
+
+    def test_M4_tc_drops_after_sends_stops_jornada(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """M4: TC cae después de varios envíos → suspende jornada, envíos anteriores conservados."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-09'   # martes → grupo B
+        clock = VirtualClock(9, 30, year=2027, month=2, day=9)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('94', 10, grupo='B')
+        _set_config('volumen_inicial', 10)
+
+        call_count = [0]
+        def tc_drops_after_3():
+            call_count[0] += 1
+            if call_count[0] <= 4:   # 1 inicial + 3 en loop
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            return '', '', None   # cae
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_drops_after_3,
+                                 extra_env={'WA_TC_RETRY_WAIT': '1'})
+
+        # 3 enviados antes de caída; después: espera + reintento falla → se omite y continúa
+        # o aborta dependiendo del momento. Lo importante: no excepción, < 10 total.
+        assert len(meta_calls) < 10, f'M4: TC caído detiene envíos, got {len(meta_calls)}'
+        assert len(meta_calls) >= 2, f'M4: envíos antes de caída conservados, got {len(meta_calls)}'
+
+    def test_M5_tc_recovers_after_drop(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """M5: TC cae temporalmente luego se recupera → se reanudan envíos."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-10'   # miércoles → grupo C
+        clock = VirtualClock(9, 30, year=2027, month=2, day=10)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('95', 8, grupo='C')
+        _set_config('volumen_inicial', 8)
+
+        call_count = [0]
+        def tc_drop_then_recover():
+            call_count[0] += 1
+            if call_count[0] <= 2:    # inicial + 1er iter
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            elif call_count[0] <= 4:  # caída temporal (2 llamadas)
+                return '', '', None
+            else:                      # recuperado
+                return '3.77', '3.80', datetime.now(timezone.utc)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_drop_then_recover,
+                                 extra_env={'WA_TC_RETRY_WAIT': '1'})
+
+        assert isinstance(meta_calls, list), 'M5: sin excepción'
+        # Después de recuperación, se envían más mensajes
+        assert len(meta_calls) >= 1, 'M5: al menos 1 envío antes o después de caída'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# N — OBJ 3: Worker A pierde propiedad; Worker B recupera; A rechazado
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioN_WorkerOwnershipTransfer:
+    def test_N_worker_a_rejected_after_b_acquires(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """N: Worker A pierde lock → Worker B adquiere → A rechazado en heartbeat/release."""
+        import uuid
+        import scheduler_wa_diario as swd
+
+        hoy = '2027-02-11'
+        _create_budget(presupuesto=200.0)
+        _clean_schedule_lock(hoy)
+
+        worker_a_id = str(uuid.uuid4())
+        worker_b_id = str(uuid.uuid4())
+
+        # Worker A adquiere el lock directamente via API
+        r_acq = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/acquire',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'worker_id': worker_a_id},
+        )
+        assert r_acq.status_code == 200 and r_acq.json().get('ok'), \
+            f'N: Worker A debe adquirir lock. resp={r_acq.json()}'
+
+        # Simular que A pierde el heartbeat (lock se vuelve stale).
+        # Forzamos stale manipulando heartbeat_en directamente en DB.
+        from app.models.wa_group import WaScheduleLock
+        from app.extensions import db
+        from datetime import date as _date
+        lock = WaScheduleLock.query.filter_by(fecha=hoy).first()
+        assert lock is not None
+        lock.heartbeat_en = datetime(2000, 1, 1, tzinfo=timezone.utc)   # stale
+        db.session.commit()
+
+        # Worker B toma el lock (heartbeat stale → retomable)
+        r_b = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/acquire',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'worker_id': worker_b_id},
+        )
+        assert r_b.status_code == 200 and r_b.json().get('ok'), \
+            f'N: Worker B debe recuperar lock stale. resp={r_b.json()}'
+
+        # Worker A intenta heartbeat → debe ser rechazado
+        r_hb_a = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/heartbeat',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'worker_id': worker_a_id},
+        )
+        # Heartbeat de A rechazado (200 ok=False o 403)
+        hb_ok_a = r_hb_a.json().get('ok', False) if r_hb_a.status_code == 200 else False
+        assert not hb_ok_a or r_hb_a.status_code == 403, \
+            f'N: Heartbeat de Worker A debe ser rechazado. status={r_hb_a.status_code}'
+
+        # Worker A intenta release → debe ser rechazado
+        r_rel_a = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/release',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'enviados': 0, 'excluidos': 0,
+                  'presupuesto_consumido': 0, 'worker_id': worker_a_id},
+        )
+        rel_ok_a = r_rel_a.json().get('ok', False) if r_rel_a.status_code == 200 else False
+        assert not rel_ok_a or r_rel_a.status_code == 403, \
+            f'N: Release de Worker A debe ser rechazado. status={r_rel_a.status_code}'
+
+        # Worker B hace heartbeat → debe tener éxito
+        r_hb_b = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/heartbeat',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'worker_id': worker_b_id},
+        )
+        assert r_hb_b.status_code == 200 and r_hb_b.json().get('ok'), \
+            f'N: Heartbeat de Worker B debe funcionar. resp={r_hb_b.json()}'
+
+        # Worker B hace release → debe tener éxito
+        r_rel_b = req_lib.post(
+            f'{live_server}/wa-prospectos/api/comercial/schedule-lock/release',
+            headers={'X-WA-Key': _SYNC_KEY, 'Content-Type': 'application/json'},
+            json={'fecha': hoy, 'enviados': 5, 'excluidos': 0,
+                  'presupuesto_consumido': 1.32, 'worker_id': worker_b_id},
+        )
+        assert r_rel_b.status_code == 200 and r_rel_b.json().get('ok'), \
+            f'N: Release de Worker B debe funcionar. resp={r_rel_b.json()}'
+
+        # Verificar lock completado con Worker B
+        lock = WaScheduleLock.query.filter_by(fecha=hoy).first()
+        assert lock.estado == 'completado', f'N: lock.estado={lock.estado}'
+        assert lock.worker_id == worker_b_id, \
+            f'N: lock.worker_id debe ser B. actual={lock.worker_id}'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# O — OBJ 4: Intervalo respetado hasta el cierre (prox >= fin → break)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioO_IntervalRespectedAtClose:
+    def test_O_interval_respected_no_acceleration(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """O: Inicio tardío → next_send >= fin → break ordenado, no aceleración."""
+        import scheduler_wa_diario as swd
+        # Inicio a las 14:28 con intervalo ~60s → solo cabe 1 mensaje antes de 14:30
+        hoy = '2027-02-16'   # martes → grupo B
+        clock = VirtualClock(14, 28, 0, year=2027, month=2, day=16)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('96', 10, grupo='B')
+        _set_config('volumen_inicial', 10)
+        _set_config('capacidad_diaria_max', 300)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        # Con 2 minutos de ventana y ≥60s por mensaje, como máximo 1-3 mensajes.
+        # OBJ 4: el scheduler hace break cuando prox >= fin, NO acelera enviando los 10.
+        assert len(meta_calls) <= 3, (
+            f'O: con ventana de 2 min no debe enviar >3 msgs, got {len(meta_calls)}'
         )

@@ -409,10 +409,10 @@ class TestLockAtomico:
         old_hb = now_peru() - timedelta(minutes=5)
         lock_row.heartbeat_en = old_hb
         db.session.commit()
-        # Llamar endpoint
+        # Llamar endpoint (OBJ 3: incluir worker_id coincidente)
         r = client.post(
             '/wa-prospectos/api/comercial/schedule-lock/heartbeat',
-            json={'fecha': fecha_str},
+            json={'fecha': fecha_str, 'worker_id': 'worker-HB'},
             headers={**_WA_KEY, 'Content-Type': 'application/json'},
             content_type='application/json',
         )
