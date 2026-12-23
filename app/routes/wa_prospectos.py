@@ -183,8 +183,18 @@ def _enviar_wa_meta(numero_9d, nombre, compra, venta, plantilla_cfg):
 @wa_prospectos_bp.route('/')
 @login_required
 def index():
-    from flask import redirect, url_for
-    return redirect(url_for('crm.campana_wa_panel'))
+    """Centro de Campañas WA — Fase 3."""
+    if current_user.role != 'Master':
+        from flask import abort
+        abort(403)
+    import os
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    hoy_str = now_peru().strftime('%d de %B de %Y').capitalize()
+    return render_template(
+        'wa_prospectos/centro.html',
+        wa_marketing_on=marketing_on,
+        wa_fecha_hoy=hoy_str,
+    )
 
 
 @wa_prospectos_bp.route('/api/plantillas')

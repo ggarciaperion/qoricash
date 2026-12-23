@@ -1527,10 +1527,10 @@ class TestScenarioQ_DoneFileSafety:
         """Q1: release exitoso → Flask confirma → done_file escrito."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-01'  # martes → grupo B
+        hoy = '2027-03-30'  # martes → grupo B
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=1)
+        clock = VirtualClock(9, 30, year=2027, month=3, day=30)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('B')
         _seed_prospectos('76', 3, grupo='B')

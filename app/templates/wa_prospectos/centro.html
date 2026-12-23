@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Centro de Campañas WA — QoriCash{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_centro/wa-centro.css') }}?v=1">
+{% endblock %}
+
+{% block content %}
+{# ═══════════════════════════════════════════════════════════
+   CENTRO DE CAMPAÑAS WA — QoriCash
+   Fase 3 · feature/wa-fase3-centro-campanas
+
+   data-marketing-on: 'true' | 'false'  → inyectado por Flask
+   data-user:         rol del usuario   → usado por JS para controles
+   ═══════════════════════════════════════════════════════════ #}
+<div id="wa-app"
+     data-marketing-on="{{ 'true' if wa_marketing_on else 'false' }}"
+     data-user="{{ current_user.role | default('') }}">
+
+  {# ── Cabecera ─────────────────────────────────────────── #}
+  <div class="wa-header">
+    <div class="wa-header-left">
+      <div class="wa-header-icon">
+        <i class="bi bi-whatsapp"></i>
+      </div>
+      <div>
+        <div class="wa-header-title">Centro de Campañas — WhatsApp</div>
+        <div class="wa-header-sub">
+          Motor Comercial Fase 2 · {{ wa_fecha_hoy }}
+          {% if not wa_marketing_on %}
+          &nbsp;<span style="color:#DC2626;font-weight:700">WA_MARKETING_ENABLED=false</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    <div class="wa-header-right">
+      <div id="wa-status-chip" class="wa-status-chip">
+        <span class="wa-dot"></span>Cargando…
+      </div>
+      {% if current_user.role == 'Master' %}
+      <button id="wa-btn-pause" class="btn-wa btn-wa-secondary" disabled>
+        <i class="bi bi-pause-fill"></i> Pausar
+      </button>
+      {% endif %}
+    </div>
+  </div>
+
+  {# ── Navegación de pestañas ───────────────────────────── #}
+  <nav class="wa-nav" role="tablist" aria-label="Vistas del centro de campañas WA">
+    <button class="wa-nav-btn active" data-w-nav="resumen" role="tab" aria-selected="true">
+      <i class="bi bi-speedometer2"></i> Resumen
+    </button>
+    <button class="wa-nav-btn" data-w-nav="jornadas" role="tab">
+      <i class="bi bi-collection"></i> Jornadas
+    </button>
+    <button class="wa-nav-btn" data-w-nav="calendario" role="tab">
+      <i class="bi bi-calendar3"></i> Calendario
+    </button>
+    <button class="wa-nav-btn" data-w-nav="prospectos" role="tab">
+      <i class="bi bi-people"></i> Prospectos
+    </button>
+    <button class="wa-nav-btn" data-w-nav="suscripciones" role="tab">
+      <i class="bi bi-check-circle"></i> Suscripciones
+    </button>
+    <button class="wa-nav-btn" data-w-nav="presupuesto" role="tab">
+      <i class="bi bi-wallet2"></i> Presupuesto
+    </button>
+    <button class="wa-nav-btn" data-w-nav="conversiones" role="tab">
+      <i class="bi bi-graph-up-arrow"></i> Conversiones
+    </button>
+    <button class="wa-nav-btn" data-w-nav="configuracion" role="tab">
+      <i class="bi bi-sliders"></i> Configuración
+    </button>
+    <button class="wa-nav-btn" data-w-nav="salud" role="tab">
+      <i class="bi bi-activity"></i> Salud
+    </button>
+  </nav>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 1: RESUMEN
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-resumen" class="wa-view active">
+    <div style="text-align:center;padding:40px 0;color:var(--wa-text-3)">
+      <div class="wa-skeleton wa-skeleton-block" style="margin-bottom:12px"></div>
+      <div class="wa-skeleton wa-skeleton-line"></div>
+    </div>
+  </div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 2: JORNADAS
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-jornadas" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 3: CALENDARIO
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-calendario" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 4: PROSPECTOS
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-prospectos" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 5: SUSCRIPCIONES
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-suscripciones" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 6: PRESUPUESTO
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-presupuesto" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 7: CONVERSIONES
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-conversiones" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 8: CONFIGURACIÓN
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-configuracion" class="wa-view"></div>
+
+  {# ══════════════════════════════════════════════════════
+     VISTA 9: SALUD
+     ══════════════════════════════════════════════════════ #}
+  <div id="wav-salud" class="wa-view"></div>
+
+</div>{# /wa-app #}
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='wa_centro/wa-centro.js') }}?v=1"></script>
+{% endblock %}
