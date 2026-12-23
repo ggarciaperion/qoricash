@@ -37,6 +37,7 @@ DEFAULTS: dict = {
     # costo_por_mensaje en PEN: tarifa_referencia_usd * tipo_cambio_presupuesto ≈ 0.2639
     # Se actualiza automáticamente por el motor o manualmente desde el CRM.
     'costo_por_mensaje':            ('0.2639',   'float',   'Costo estimado por mensaje en PEN (usado para conciliación local)'),
+    'pausa_activa':                 ('false',    'boolean', 'Pausa dinámica de envíos WA (sin reinicio del proceso — independiente de chatbot/email)'),
 }
 
 

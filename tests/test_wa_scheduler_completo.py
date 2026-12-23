@@ -314,13 +314,20 @@ def _report(label: str, meta_calls: list, clock: VirtualClock, hoy: str, flask_a
 
 def run_main(monkeypatch, live_server, clock: VirtualClock,
              get_tc_fn=None, meta_fn=None, heartbeat_fn=None,
+             check_pausa_fn=None,
              extra_env: dict = None, vol_dia: int = None,
              expect_exit: bool = False):
     """
     Ejecuta scheduler_wa_diario.main() con reloj virtual y dependencias mockeadas.
-    
+
+    Parámetros adicionales:
+      check_pausa_fn: si se pasa, reemplaza motor_wa_fase2.check_pausa_activa.
+                      Permite simular pausa dinámica sin usar la DB de config.
+
     Retorna (meta_calls_list, exit_code_or_None).
-    meta_calls_list: lista de (numero, compra, venta) por cada llamada a _enviar_meta.
+    meta_calls_list: lista de (numero, compra, venta, timestamp_lima) por cada
+                     llamada a _enviar_meta — timestamp = clock.lima_now() al momento
+                     del envío (para verificar intervalo en test O).
     """
     import scheduler_wa_diario as swd
     import motor_wa_fase2 as mf2
@@ -343,6 +350,7 @@ def run_main(monkeypatch, live_server, clock: VirtualClock,
     monkeypatch.setattr(mf2, 'FLASK_BASE', live_server)
     mf2._config_cache = {}
     mf2._config_last_fetch = None
+    mf2._pausa_cache = None  # reset pausa cache entre tests
 
     # ── Locks de archivo ──────────────────────────────────────────────────────
     monkeypatch.setattr(swd, '_acquire_lock', lambda: True)
@@ -360,16 +368,16 @@ def run_main(monkeypatch, live_server, clock: VirtualClock,
     monkeypatch.setattr(swd, '_get_tc', get_tc_fn)
 
     # ── Meta ──────────────────────────────────────────────────────────────────
-    meta_calls = []
+    meta_calls = []  # cada entrada: (numero, compra, venta, timestamp_lima)
     if meta_fn is None:
         def meta_fn(numero, compra, venta, token, phone_id):
-            meta_calls.append((numero, compra, venta))
+            meta_calls.append((numero, compra, venta, clock.lima_now()))
             return True, f'waid-{len(meta_calls):04d}', 0, ''
     else:
         original_meta_fn = meta_fn
         def _wrapped(numero, compra, venta, token, phone_id):
             result = original_meta_fn(numero, compra, venta, token, phone_id)
-            meta_calls.append((numero, compra, venta))
+            meta_calls.append((numero, compra, venta, clock.lima_now()))
             return result
         meta_fn = _wrapped
     monkeypatch.setattr(swd, '_enviar_meta', meta_fn)
@@ -380,6 +388,10 @@ def run_main(monkeypatch, live_server, clock: VirtualClock,
     # ── Heartbeat override ────────────────────────────────────────────────────
     if heartbeat_fn is not None:
         monkeypatch.setattr(mf2, 'heartbeat_schedule_lock', heartbeat_fn)
+
+    # ── Pausa comercial override ───────────────────────────────────────────────
+    if check_pausa_fn is not None:
+        monkeypatch.setattr(mf2, 'check_pausa_activa', check_pausa_fn)
 
     # ── vol_dia override en config ────────────────────────────────────────────
     if vol_dia is not None:
@@ -1048,3 +1060,375 @@ class TestScenarioO_IntervalRespectedAtClose:
         assert len(meta_calls) <= 3, (
             f'O: con ventana de 2 min no debe enviar >3 msgs, got {len(meta_calls)}'
         )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# O (REVISED) — OBJ 4: Intervalo respetado hasta el cierre con timestamps
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioO_IntervalEnforcement:
+    """OBJ 4: Intervalo respetado; timestamps virtuales verifican que no hay aceleración."""
+
+    def test_O2_at_least_one_send_interval_respected_no_sends_after_close(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """O2: Inicio 14:28 → ≥1 envío, intervalo ≥45s entre mensajes consecutivos,
+        ningún envío en 14:30 o después, no se envían los 10 prospectos disponibles."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-02-23'   # lunes → grupo A
+        clock = VirtualClock(14, 28, 0, year=2027, month=2, day=23)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('97', 10, grupo='A')
+        _set_config('volumen_inicial', 10)
+        _set_config('capacidad_diaria_max', 300)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        FIN = datetime(2027, 2, 23, 14, 30, 0, tzinfo=timezone.utc)
+
+        # 1. Al menos un envío cuando hay capacidad, consentimiento, presupuesto y TC
+        assert len(meta_calls) >= 1, 'O2: debe haber al menos 1 envío'
+
+        # 2. Ningún envío en 14:30 o después
+        for num, compra, venta, ts in meta_calls:
+            assert ts < FIN, (
+                f'O2: envío a {num} registrado a las {ts.strftime("%H:%M:%S")} '
+                f'(≥ cierre de ventana 14:30)'
+            )
+
+        # 3. No envió los 10 prospectos disponibles (prox >= fin hizo break)
+        assert len(meta_calls) <= 3, (
+            f'O2: con ventana de 2 min no debe enviar >3 msgs, got {len(meta_calls)}'
+        )
+
+        # 4. Intervalo entre envíos consecutivos ≥ intervalo mínimo (45s)
+        if len(meta_calls) >= 2:
+            for idx in range(1, len(meta_calls)):
+                prev_ts = meta_calls[idx - 1][3]
+                curr_ts = meta_calls[idx][3]
+                gap = (curr_ts - prev_ts).total_seconds()
+                assert gap >= 45, (
+                    f'O2: intervalo entre msgs {idx-1} y {idx} fue {gap:.0f}s < 45s '
+                    f'— aceleración detectada'
+                )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# P — OBJ 1: Comprobación final pre-envío (ventana cerrada durante validación)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioP_PreSendWindowCheck:
+    """OBJ 1: Verificación de ventana inmediatamente antes de llamar a Meta.
+    Protege contra latencia acumulada en TC fetch, elegibilidad y reserva."""
+
+    def test_P1_tc_fetch_crosses_window(self, monkeypatch, live_server, flask_app):
+        """P1: TC fetch tarda 2s y cruza las 14:30 → la comprobación pre-envío lo detecta.
+        No se llama a Meta. _verificar_elegible mockeado para que el flujo llegue al check."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-03-03'   # lunes → grupo A
+        # Inicio en 14:29:59: window check pasa (14:29:59 < 14:30)
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=3)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('71', 3, grupo='A')
+        _set_config('volumen_inicial', 3)
+
+        tc_calls = [0]
+        def tc_with_latency():
+            tc_calls[0] += 1
+            if tc_calls[0] == 1:
+                # Pre-loop: sin latencia
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            # En el bucle: 2s de latencia → cruza 14:30
+            clock.sleep(2)
+            return '3.77', '3.80', datetime.now(timezone.utc)
+
+        # Mock eligibilidad para que el flujo llegue a la comprobación pre-envío
+        monkeypatch.setattr(swd, '_verificar_elegible',
+                            lambda api_key, num: (True, None))
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_with_latency)
+
+        assert len(meta_calls) == 0, (
+            f'P1: TC fetch cruza ventana → 0 Meta calls, got {len(meta_calls)}'
+        )
+
+    def test_P2_eligibility_check_crosses_window(self, monkeypatch, live_server, flask_app):
+        """P2: Verificación de elegibilidad tarda 2s y cruza las 14:30
+        → comprobación pre-envío detiene el flujo. 0 Meta calls."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-03-04'   # martes → grupo B
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=4)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('72', 3, grupo='B')
+        _set_config('volumen_inicial', 3)
+
+        def eligibility_with_latency(api_key, numero):
+            clock.sleep(2)   # 14:29:59 + 2s = 14:30:01 → cruza ventana
+            return True, None
+
+        monkeypatch.setattr(swd, '_verificar_elegible', eligibility_with_latency)
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert len(meta_calls) == 0, (
+            f'P2: elegibilidad cruza ventana → 0 Meta calls, got {len(meta_calls)}'
+        )
+
+    def test_P3_budget_reservation_crosses_window_releases_budget(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """P3: Reserva presupuestaria tarda 2s y cruza las 14:30.
+        → 0 Meta calls. La reserva debe liberarse (estado='cancelado')."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-03-05'   # miércoles → grupo C
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=5)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('73', 3, grupo='C')
+        _set_config('volumen_inicial', 3)
+
+        reservas_creadas   = []
+        reservas_liberadas = []
+
+        # Eligibilidad: OK para que llegue a reservar_presupuesto
+        monkeypatch.setattr(swd, '_verificar_elegible',
+                            lambda api_key, num: (True, None))
+
+        def mock_reservar(api_key, numero):
+            clock.sleep(2)   # 14:29:59 + 2s = 14:30:01
+            rid = f'test-rid-{numero}'
+            reservas_creadas.append(rid)
+            return True, rid
+
+        def mock_liberar(api_key, reserva_id, estado='cancelado'):
+            reservas_liberadas.append((reserva_id, estado))
+
+        monkeypatch.setattr(mf2, 'reservar_presupuesto', mock_reservar)
+        monkeypatch.setattr(mf2, 'liberar_presupuesto',  mock_liberar)
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert len(meta_calls) == 0, (
+            f'P3: reserva cruza ventana → 0 Meta calls, got {len(meta_calls)}'
+        )
+        assert len(reservas_creadas) >= 1, 'P3: debe haberse intentado reservar'
+        assert len(reservas_liberadas) >= 1, 'P3: reserva debe liberarse al cancelar'
+        for _, estado in reservas_liberadas:
+            assert estado == 'cancelado', f'P3: estado liberación debe ser cancelado, got {estado}'
+
+    def test_P4_exact_window_boundary_no_send(self, monkeypatch, live_server, flask_app):
+        """P4: Latencias acumuladas llevan el reloj exactamente a 14:30:00
+        → comprobación pre-envío lo detecta (>=). 0 Meta calls."""
+        import scheduler_wa_diario as swd
+        hoy = '2027-03-06'   # jueves → grupo D
+        # 14:29:58: window check pasa
+        clock = VirtualClock(14, 29, 58, year=2027, month=3, day=6)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('D')
+        _seed_prospectos('74', 3, grupo='D')
+        _set_config('volumen_inicial', 3)
+
+        # TC avanza 1s → 14:29:59
+        tc_calls = [0]
+        def tc_1s():
+            tc_calls[0] += 1
+            if tc_calls[0] == 1:
+                return '3.77', '3.80', datetime.now(timezone.utc)
+            clock.sleep(1)
+            return '3.77', '3.80', datetime.now(timezone.utc)
+
+        # Elegibilidad avanza 1s → 14:30:00
+        def eligibility_1s(api_key, num):
+            clock.sleep(1)
+            return True, None
+
+        monkeypatch.setattr(swd, '_verificar_elegible', eligibility_1s)
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 get_tc_fn=tc_1s)
+
+        assert len(meta_calls) == 0, (
+            f'P4: reloj exactamente 14:30:00 → 0 Meta calls, got {len(meta_calls)}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# P5 — OBJ 2: Pausa comercial dinámica (pausa_activa en DB)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestScenarioP5_DynamicPause:
+    def test_P5_pause_after_10th_send_stops_remaining_90(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """P5: 100 prospectos; después del décimo envío se activa la pausa comercial.
+        Resultado esperado: exactamente 10 Meta calls, 90 no enviados.
+        Diferencia pausa dinámica vs env var:
+          - pausa_activa=True → DB-backed, reversible desde CRM sin reinicio.
+          - WA_MARKETING_ENABLED=false → kill switch Render, requiere restart."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-03-09'   # martes → grupo B
+        clock = VirtualClock(9, 30, year=2027, month=3, day=9)
+        _create_budget(presupuesto=1000.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('75', 100, grupo='B')
+        _set_config('volumen_inicial', 100)
+        _set_config('capacidad_diaria_max', 200)
+
+        sends_so_far = [0]
+
+        def pausa_after_10(api_key: str) -> bool:
+            """Activa pausa inmediatamente después del décimo envío."""
+            return sends_so_far[0] >= 10
+
+        def counting_meta(numero, compra, venta, token, phone_id):
+            sends_so_far[0] += 1
+            return True, f'waid-{sends_so_far[0]:04d}', 0, ''
+
+        meta_calls, _ = run_main(
+            monkeypatch, live_server, clock,
+            meta_fn=counting_meta,
+            check_pausa_fn=pausa_after_10,
+        )
+
+        assert len(meta_calls) == 10, (
+            f'P5: pausa después del 10mo → exactamente 10 Meta calls, got {len(meta_calls)}'
+        )
+        sent_nums = {n for n, *_ in meta_calls}
+        assert len(sent_nums) == 10, 'P5: 10 destinatarios únicos'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Q — OBJ 4: done_file solo cuando Flask confirma cierre exitoso
+# ══════════════════════════════════════════════════════════════════════════════
+
+import tempfile
+
+class TestScenarioQ_DoneFileSafety:
+    """OBJ 4: wa_done_{hoy}.lock solo se escribe cuando Flask confirma release."""
+
+    def _make_tmp_log(self):
+        from pathlib import Path
+        return Path(tempfile.mkdtemp(prefix='wa_sched_test_'))
+
+    def test_Q1_release_ok_writes_done_file(self, monkeypatch, live_server, flask_app):
+        """Q1: release exitoso → Flask confirma → done_file escrito."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-04-01'  # martes → grupo B
+        log_dir = self._make_tmp_log()
+        monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=1)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('76', 3, grupo='B')
+        _set_config('volumen_inicial', 3)
+
+        monkeypatch.setattr(mf2, 'release_schedule_lock',
+                            lambda api_key, fecha, **kw: True)
+
+        run_main(monkeypatch, live_server, clock)
+
+        done = log_dir / f'wa_done_{hoy}.lock'
+        assert done.exists(), 'Q1: release ok → done_file debe existir'
+
+    def test_Q2_release_rejected_no_done_file(self, monkeypatch, live_server, flask_app):
+        """Q2: Flask rechaza release (propietario diferente) → done_file NO escrito."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-04-02'  # miércoles → grupo C
+        log_dir = self._make_tmp_log()
+        monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=2)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('77', 3, grupo='C')
+        _set_config('volumen_inicial', 3)
+
+        monkeypatch.setattr(mf2, 'release_schedule_lock',
+                            lambda api_key, fecha, **kw: False)
+
+        run_main(monkeypatch, live_server, clock)
+
+        done = log_dir / f'wa_done_{hoy}.lock'
+        assert not done.exists(), 'Q2: release rechazado → done_file NO debe existir'
+
+    def test_Q3_release_exception_no_done_file(self, monkeypatch, live_server, flask_app):
+        """Q3: release lanza excepción (timeout, error de red) → done_file NO escrito.
+        OBJ 4: la excepción ahora setea _ownership_lost=True antes de intentar done_file."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-04-03'  # jueves → grupo D
+        log_dir = self._make_tmp_log()
+        monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=3)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('D')
+        _seed_prospectos('78', 3, grupo='D')
+        _set_config('volumen_inicial', 3)
+
+        import requests as req_mod
+        def release_timeout(*args, **kwargs):
+            raise req_mod.exceptions.Timeout('Timeout simulado en release')
+
+        monkeypatch.setattr(mf2, 'release_schedule_lock', release_timeout)
+
+        run_main(monkeypatch, live_server, clock)
+
+        done = log_dir / f'wa_done_{hoy}.lock'
+        assert not done.exists(), (
+            'Q3: excepción en release → done_file NO debe existir '
+            '(Flask no confirmó cierre)'
+        )
+
+    def test_Q4_pausa_comercial_no_done_file(self, monkeypatch, live_server, flask_app):
+        """Q4: pausa comercial → scheduler detiene envíos; done_file NO escrito.
+        La pausa es reversible: sin done_file el scheduler puede reintentar hoy."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-04-07'  # lunes → grupo A
+        log_dir = self._make_tmp_log()
+        monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=7)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('79', 5, grupo='A')
+        _set_config('volumen_inicial', 5)
+
+        monkeypatch.setattr(mf2, 'release_schedule_lock',
+                            lambda api_key, fecha, **kw: True)
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock,
+                                 check_pausa_fn=lambda api_key: True)
+
+        done = log_dir / f'wa_done_{hoy}.lock'
+        assert len(meta_calls) == 0, f'Q4: pausa desde inicio → 0 envíos, got {len(meta_calls)}'
+        assert not done.exists(), 'Q4: pausa comercial → done_file NO debe existir (reversible)'
+
+    def test_Q5_ownership_lost_no_done_file(self, monkeypatch, live_server, flask_app):
+        """Q5: heartbeat falla (otro Worker tomó la jornada) → done_file NO escrito.
+        El Worker alternativo debe gestionar el cierre."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+        hoy = '2027-04-08'  # martes → grupo B
+        log_dir = self._make_tmp_log()
+        monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=8)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('80', 5, grupo='B')
+        _set_config('volumen_inicial', 5)
+
+        def heartbeat_fails(api_key, fecha, worker_id):
+            return False   # ownership perdida en el primer heartbeat
+
+        meta_calls, _ = run_main(
+            monkeypatch, live_server, clock,
+            heartbeat_fn=heartbeat_fails,
+            extra_env={'WA_HEARTBEAT_SEG': '0'},
+        )
+
+        done = log_dir / f'wa_done_{hoy}.lock'
+        assert not done.exists(), 'Q5: ownership perdida → done_file NO debe existir'
