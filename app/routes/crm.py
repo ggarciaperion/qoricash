@@ -1267,27 +1267,59 @@ def webhook_receive():
 
         # Si una conversación marcada como "resuelta" recibe nuevo mensaje, resetear estado
         # También detectar opt-out de campaña WA (palabras clave de baja)
-        _OPT_OUT_KEYWORDS = {
-            'stop', 'detener', 'parar', 'baja', 'no me interesa',
-            'no gracias', 'salir', 'cancelar suscripcion', 'cancelar suscripción',
-            'no enviar', 'no más', 'no mas', 'eliminar', 'darme de baja',
-        }
+        # Opt-out keywords: palabras EXACTAS (no subcadenas) para evitar falsos positivos.
+        # "baja" en "baja el dólar" NO debe activar opt-out.
+        # Se usa split en tokens y comparación exacta.
+        import re as _re_opt
+        _OPT_OUT_TOKENS_EXACTOS = frozenset({
+            'stop', 'baja', 'unsub', 'unsubscribe', 'detener',
+        })
+        _OPT_OUT_FRASES = [
+            ['no', 'mas'],
+            ['no', 'más'],
+            ['no', 'quiero', 'recibir'],
+            ['no', 'deseo', 'recibir'],
+            ['darme', 'de', 'baja'],
+            ['cancelar', 'suscripcion'],
+            ['cancelar', 'suscripción'],
+            ['quiero', 'baja'],
+            ['dejar', 'de', 'recibir'],
+            ['no', 'quiero', 'mensajes'],
+        ]
+        _CONTEXTO_FINANCIERO_OPT = frozenset({
+            'dolar', 'dólar', 'euro', 'operacion', 'operación',
+            'transaccion', 'transacción', 'cotizacion', 'cotización',
+            'mercado', 'bajara', 'bajará', 'subira', 'subirá',
+        })
+
+        def _es_optout_wa(texto_raw: str) -> bool:
+            toks = [t for t in _re_opt.split(r'[^\w]+', texto_raw.lower().strip()) if t]
+            if set(toks) & _CONTEXTO_FINANCIERO_OPT:
+                return False
+            if set(toks) & _OPT_OUT_TOKENS_EXACTOS:
+                return True
+            n = None
+            for frase in _OPT_OUT_FRASES:
+                nf = len(frase)
+                for i in range(len(toks) - nf + 1):
+                    if toks[i:i+nf] == frase:
+                        return True
+            return False
+
         try:
             from app.models.wa_bot_session import WaBotSession
             for msg in messages:
                 _num  = f"+{msg.get('from', '')}"
+                _num9_opt = normalize_phone_9d(_num) or _num[-9:]
                 _ses  = WaBotSession.query.filter_by(numero=_num).first()
                 if _ses:
                     if getattr(_ses, 'estado_atencion', '') == 'resuelto':
                         _ses.estado_atencion = 'bot'
-                    # Opt-out de campaña
                     if msg.get('type') == 'text':
-                        _txt_lower = msg.get('text', {}).get('body', '').strip().lower()
-                        if any(_kw in _txt_lower for _kw in _OPT_OUT_KEYWORDS):
+                        _txt = msg.get('text', {}).get('body', '').strip()
+                        if _es_optout_wa(_txt):
                             _ses.opt_out_wa = True
-                            log.info('[CRM-WA-CAMP] Opt-out automático registrado')
-                            # Propagar a WaProspectoBase
-                            _num9_opt = normalize_phone_9d(_num) or _num[-9:]
+                            log.info('[CRM-WA-CAMP] Opt-out automático registrado para %s', _num9_opt[-4:])
                             try:
                                 from app.models.wa_prospecto_base import WaProspectoBase as _WPB
                                 _bopt = _WPB.query.filter_by(numero=_num9_opt).first()
@@ -1297,6 +1329,41 @@ def webhook_receive():
                                     _bopt.actualizado_en = now_peru()
                             except Exception as _oe2:
                                 log.warning('[CRM-WA-CAMP] No se pudo propagar opt_out: %s', _oe2)
+
+                        # ── Conectar con servicio de suscripción Fase 2 ───────────
+                        # El servicio gestiona sus propios estados y persiste en WaConsent.
+                        # Solo actúa si reconoce el mensaje como comando de suscripción.
+                        try:
+                            from app.services.wa_suscripcion_service import chatbot_procesar_mensaje
+                            _resp_suscripcion = chatbot_procesar_mensaje(_num9_opt, _txt)
+                            if _resp_suscripcion:
+                                # Enviar respuesta al usuario vía WA (best-effort)
+                                try:
+                                    from app.services.meta_wa_config import (
+                                        get_messages_url, get_phone_id,
+                                    )
+                                    _wa_token = os.environ.get('WA_ACCESS_TOKEN', '')
+                                    if _wa_token:
+                                        import requests as _req_wa
+                                        _req_wa.post(
+                                            get_messages_url(),
+                                            headers={'Authorization': f'Bearer {_wa_token}',
+                                                     'Content-Type': 'application/json'},
+                                            json={
+                                                'messaging_product': 'whatsapp',
+                                                'to': msg.get('from', ''),
+                                                'type': 'text',
+                                                'text': {'body': _resp_suscripcion},
+                                            },
+                                            timeout=5,
+                                        )
+                                except Exception as _wa_err:
+                                    log.warning('[CRM-WA-SUSCRIPCION] No se pudo enviar respuesta: %s',
+                                                _wa_err)
+                        except Exception as _sus_err:
+                            log.warning('[CRM-WA-SUSCRIPCION] Error procesando suscripcion: %s',
+                                        _sus_err)
+
             db.session.commit()
         except Exception as _er:
             log.warning(f'[CRM Webhook] Error reseteando estado resuelto: {_er}')
