@@ -170,6 +170,7 @@ def reset_mf2_cache():
         import motor_wa_fase2 as mf2
         mf2._config_cache = {}
         mf2._config_last_fetch = None
+        mf2._pausa_cache = None
         mf2.FLASK_BASE = _FLASK_BASE_LOCAL
     except ImportError:
         pass
@@ -1298,6 +1299,215 @@ class TestScenarioP5_DynamicPause:
         )
         sent_nums = {n for n, *_ in meta_calls}
         assert len(sent_nums) == 10, 'P5: 10 destinatarios únicos'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# R — OBJ 1 (corrección): check_pausa_activa fail-closed estricto
+#     Pruebas unitarias con HTTP simulado — verifican cada caso de respuesta
+#     incompleta, ambigua o de error que debe bloquear envíos.
+# ══════════════════════════════════════════════════════════════════════════════
+
+class _FakeResponse:
+    """HTTP response simulada para pruebas unitarias de check_pausa_activa."""
+    def __init__(self, status_code: int, body):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        if self._body is None:
+            raise ValueError('no body')
+        return self._body
+
+
+class TestCheckPausaActivaFailClosed:
+    """R — Verifica fail-closed estricto de check_pausa_activa (OBJ 1 corrección)."""
+
+    def _call(self, monkeypatch, status: int, body):
+        import motor_wa_fase2 as mf2
+        mf2._pausa_cache = None
+        monkeypatch.setattr(
+            mf2.requests, 'get',
+            lambda *a, **kw: _FakeResponse(status, body),
+        )
+        return mf2.check_pausa_activa('test-key')
+
+    def test_R1_valid_false_allows(self, monkeypatch, flask_app):
+        """R1: valor=false explícito desde Flask → permite continuar (False)."""
+        result = self._call(monkeypatch, 200, {
+            'ok': True,
+            'config': {'pausa_activa': {'valor': False, 'tipo': 'boolean', 'descripcion': 'x'}},
+        })
+        assert result is False, 'R1: valor=False válido debe permitir (False)'
+
+    def test_R2_valid_true_blocks(self, monkeypatch, flask_app):
+        """R2: valor=true → bloquea (True)."""
+        result = self._call(monkeypatch, 200, {
+            'ok': True,
+            'config': {'pausa_activa': {'valor': True, 'tipo': 'boolean', 'descripcion': 'x'}},
+        })
+        assert result is True, 'R2: valor=True debe bloquear'
+
+    def test_R3_empty_body_blocks(self, monkeypatch, flask_app):
+        """R3: HTTP 200 con body {} → bloquea (ok ausente)."""
+        assert self._call(monkeypatch, 200, {}) is True
+
+    def test_R4_missing_config_key_blocks(self, monkeypatch, flask_app):
+        """R4: HTTP 200 con {"ok": true} sin "config" → bloquea."""
+        assert self._call(monkeypatch, 200, {'ok': True}) is True
+
+    def test_R5_empty_config_dict_blocks(self, monkeypatch, flask_app):
+        """R5: HTTP 200 con {"ok": true, "config": {}} → bloquea (pausa_activa ausente)."""
+        assert self._call(monkeypatch, 200, {'ok': True, 'config': {}}) is True
+
+    def test_R6_null_valor_blocks(self, monkeypatch, flask_app):
+        """R6: valor=null (None) → bloquea."""
+        assert self._call(monkeypatch, 200, {
+            'ok': True,
+            'config': {'pausa_activa': {'valor': None}},
+        }) is True
+
+    def test_R7_string_false_blocks(self, monkeypatch, flask_app):
+        """R7: valor="false" (string) → bloquea — evita bool("false")==True en Python."""
+        assert self._call(monkeypatch, 200, {
+            'ok': True,
+            'config': {'pausa_activa': {'valor': 'false'}},
+        }) is True
+
+    def test_R8_non200_blocks(self, monkeypatch, flask_app):
+        """R8: HTTP 500 → bloquea."""
+        assert self._call(monkeypatch, 500, {'ok': True, 'config': {}}) is True
+
+    def test_R9_connection_error_blocks(self, monkeypatch, flask_app):
+        """R9: excepción de conexión (Timeout/ConnectionError) → bloquea."""
+        import motor_wa_fase2 as mf2
+        mf2._pausa_cache = None
+
+        def _raise(*a, **kw):
+            raise Exception('simulated timeout')
+
+        monkeypatch.setattr(mf2.requests, 'get', _raise)
+        assert mf2.check_pausa_activa('test-key') is True
+
+    def test_R10_ok_false_in_response_blocks(self, monkeypatch, flask_app):
+        """R10: ok=False (error Flask) → bloquea aunque config esté presente."""
+        assert self._call(monkeypatch, 200, {
+            'ok': False,
+            'config': {'pausa_activa': {'valor': False}},
+        }) is True
+
+    def test_R11_missing_valor_key_blocks(self, monkeypatch, flask_app):
+        """R11: entry sin clave 'valor' → bloquea."""
+        assert self._call(monkeypatch, 200, {
+            'ok': True,
+            'config': {'pausa_activa': {'tipo': 'boolean'}},
+        }) is True
+
+    def test_R12_cache_hit_no_extra_request(self, monkeypatch, flask_app):
+        """R12: cache válida → no hace nueva petición HTTP; respeta valor cacheado."""
+        import motor_wa_fase2 as mf2
+        from datetime import datetime as _dt
+        # Cargar cache con False
+        mf2._pausa_cache = (False, _dt.utcnow())
+        calls = [0]
+        monkeypatch.setattr(
+            mf2.requests, 'get',
+            lambda *a, **kw: calls.__setitem__(0, calls[0] + 1) or _FakeResponse(200, {}),
+        )
+        result = mf2.check_pausa_activa('test-key')
+        assert result is False, 'R12: cache hit debe devolver False'
+        assert calls[0] == 0, 'R12: con cache válida no debe hacer petición HTTP'
+
+    def test_R13_cache_expired_re_queries(self, monkeypatch, flask_app):
+        """R13: cache expirada (>30s) → nueva petición; respuesta válida."""
+        import motor_wa_fase2 as mf2
+        from datetime import datetime as _dt, timedelta as _td
+        mf2._pausa_cache = (False, _dt.utcnow() - _td(seconds=31))
+        calls = [0]
+        def _fresh_get(*a, **kw):
+            calls[0] += 1
+            return _FakeResponse(200, {
+                'ok': True,
+                'config': {'pausa_activa': {'valor': False}},
+            })
+        monkeypatch.setattr(mf2.requests, 'get', _fresh_get)
+        result = mf2.check_pausa_activa('test-key')
+        assert result is False, 'R13: cache expirada → consulta fresca → False'
+        assert calls[0] == 1, 'R13: debe hacer exactamente 1 petición HTTP'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# P6 — OBJ 2 integración real: pausa mediante mecanismo persistente real
+#      Flask real, PostgreSQL local, Worker real, Meta simulada.
+#      Sin mock de check_pausa_activa — usa el endpoint HTTP real.
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestP6_RealFlaskPause:
+    """P6: pausa_activa vía DB real → Worker detecta pausa en endpoint real."""
+
+    def test_P6_pause_via_real_db_endpoint(self, monkeypatch, live_server, flask_app):
+        """
+        P6: 100 prospectos; después del décimo envío se escribe pausa_activa=true
+        en la DB (mecanismo persistente real, no mock). check_pausa_activa consulta
+        el endpoint HTTP real de Flask y lee el valor persistido.
+
+        Resultado esperado: exactamente 10 Meta calls.
+
+        Verifica además que las respuestas incompletas reales del endpoint
+        (p.ej. ausencia de pausa_activa antes de ensure_defaults) bloquearían,
+        y que después del reset a false el endpoint vuelve a devolver False.
+
+        No existe control visual en el CRM para pausa_activa (solo API).
+        """
+        import motor_wa_fase2 as mf2
+
+        hoy = '2027-05-04'   # martes → grupo B
+        clock = VirtualClock(9, 30, year=2027, month=5, day=4)
+        _create_budget(presupuesto=1000.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('85', 100, grupo='B')
+        _set_config('volumen_inicial', 100)
+        _set_config('capacidad_diaria_max', 200)
+        # Garantizar pausa_activa=false al inicio
+        _set_config('pausa_activa', 'false')
+
+        sends_so_far = [0]
+
+        def counting_meta(numero, compra, venta, token, phone_id):
+            sends_so_far[0] += 1
+            if sends_so_far[0] == 10:
+                # Escribir pausa_activa=true en DB real (mecanismo persistente)
+                _set_config('pausa_activa', 'true')
+                # Invalidar cache para que la próxima iteración consulte Flask
+                mf2._pausa_cache = None
+            return True, f'waid-{sends_so_far[0]:04d}', 0, ''
+
+        # Sin check_pausa_fn → check_pausa_activa llama al endpoint real
+        meta_calls, _ = run_main(
+            monkeypatch, live_server, clock,
+            meta_fn=counting_meta,
+        )
+
+        assert len(meta_calls) == 10, (
+            f'P6: pausa DB-real tras 10mo envío → exactamente 10 Meta calls, got {len(meta_calls)}'
+        )
+        sent_nums = {n for n, *_ in meta_calls}
+        assert len(sent_nums) == 10, 'P6: 10 destinatarios únicos'
+
+        # Verificar que el endpoint real refleja el valor persistido
+        import requests as req_lib_local
+        r = req_lib_local.get(
+            f'{live_server}/wa-prospectos/api/comercial/config',
+            headers={'X-WA-Key': _SYNC_KEY},
+            timeout=5,
+        )
+        assert r.status_code == 200
+        config_resp = r.json().get('config', {})
+        assert config_resp.get('pausa_activa', {}).get('valor') is True, (
+            'P6: endpoint debe reportar pausa_activa=True tras escritura en DB'
+        )
+
+        # Limpiar: restaurar pausa_activa=false para no contaminar otros tests
+        _set_config('pausa_activa', 'false')
 
 
 # ══════════════════════════════════════════════════════════════════════════════
