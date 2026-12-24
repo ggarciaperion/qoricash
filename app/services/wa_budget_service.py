@@ -162,36 +162,54 @@ def _verificar_alertas(periodo: WaBudgetPeriod):
                         periodo.presupuesto_comprometido, periodo.presupuesto_soles)
 
 
+_MESES_ES = ['', 'ene', 'feb', 'mar', 'abr', 'may', 'jun',
+             'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
+
+
 def resumen_periodo(anio: int, mes: int) -> dict:
     """Resumen del periodo para el dashboard."""
     p = WaBudgetPeriod.query.filter_by(anio=anio, mes=mes).first()
     costo_msg = float(costo_por_mensaje_soles())
+    periodo_label = f'{_MESES_ES[mes] if 1 <= mes <= 12 else mes}/{anio}'
     if not p:
         presupuesto = float(WaCommercialConfig.get('presupuesto_mensual_soles') or 300)
         return {
             'anio': anio, 'mes': mes,
+            'periodo': periodo_label,
             'presupuesto_soles': presupuesto,
             'costo_reservado': 0, 'costo_confirmado': 0,
             'costo_pendiente': 0, 'costo_estimado': 0,
             'presupuesto_disponible': presupuesto,
             'mensajes_enviados': 0,
+            'dias_con_envio': 0,
             'costo_por_mensaje_soles': costo_msg,
             'porcentaje_consumido': 0.0,
             'alertas': [],
+            # Aliases esperados por el frontend
+            'consumido_soles': 0.0,
+            'saldo_soles': presupuesto,
         }
+    confirmado = float(p.costo_confirmado or 0)
+    disponible = float(p.presupuesto_disponible)
     alertas = [u for u, c in ALERTAS if getattr(p, c)]
+    dias_con_envio = getattr(p, 'dias_con_envio', None) or 0
     return {
         'anio': anio, 'mes': mes,
+        'periodo': periodo_label,
         'presupuesto_soles':     float(p.presupuesto_soles),
         'costo_reservado':       float(p.costo_reservado  or 0),
-        'costo_confirmado':      float(p.costo_confirmado or 0),
+        'costo_confirmado':      confirmado,
         'costo_pendiente':       float(p.costo_pendiente  or 0),
         'costo_estimado':        float(p.costo_estimado   or 0),
-        'presupuesto_disponible': float(p.presupuesto_disponible),
+        'presupuesto_disponible': disponible,
         'mensajes_enviados':     p.mensajes_enviados or 0,
+        'dias_con_envio':        dias_con_envio,
         'costo_por_mensaje_soles': costo_msg,
         'porcentaje_consumido':  round(p.porcentaje_consumido, 1),
         'alertas':               alertas,
+        # Aliases esperados por el frontend
+        'consumido_soles': confirmado,
+        'saldo_soles': disponible,
     }
 
 

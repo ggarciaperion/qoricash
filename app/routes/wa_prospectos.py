@@ -192,7 +192,12 @@ def index():
         abort(403)
     import os
     marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
-    hoy_str = now_peru().strftime('%d de %B de %Y').capitalize()
+    _MESES_ES = [
+        '', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+        'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+    ]
+    _hoy = now_peru()
+    hoy_str = f'{_hoy.day} de {_MESES_ES[_hoy.month]} de {_hoy.year}'
     return render_template(
         'wa_prospectos/centro.html',
         wa_marketing_on=marketing_on,
