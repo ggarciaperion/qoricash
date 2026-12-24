@@ -1260,7 +1260,7 @@ def initialize_extensions(flask_app):
         from flask import request, jsonify, redirect, url_for
         if request.is_json or request.headers.get('X-CSRFToken') or request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             return jsonify({'success': False, 'message': 'Sesión expirada. Por favor recarga la página e inicia sesión nuevamente.', 'session_expired': True}), 401
-        return redirect(url_for('auth.login'))
+        return redirect(url_for('auth.login', next=request.path))
 
     @flask_app.before_request
     def enforce_single_session():
@@ -1302,7 +1302,7 @@ def initialize_extensions(flask_app):
                     'session_expired': True,
                     'message': 'Sesión expirada. Por favor inicia sesión nuevamente.',
                 }), 401
-            resp = redirect(url_for('auth.login'))
+            resp = redirect(url_for('auth.login', next=request.path))
             resp.delete_cookie('remember_token')
             resp.delete_cookie(flask_app.config.get('REMEMBER_COOKIE_NAME', 'remember_token'))
             return resp
@@ -1318,7 +1318,7 @@ def initialize_extensions(flask_app):
                     'message': 'Tu sesión fue cerrada porque iniciaste sesión en otro dispositivo.',
                 }), 401
             # Eliminar remember_token explícitamente para cortar el bucle de redirección
-            resp = redirect(url_for('auth.login') + '?kicked=1')
+            resp = redirect(url_for('auth.login', next=request.path) + '&kicked=1')
             resp.delete_cookie('remember_token')
             resp.delete_cookie(flask_app.config.get('REMEMBER_COOKIE_NAME', 'remember_token'))
             return resp
