@@ -161,6 +161,13 @@
                 <span class="sidebar-link-text">Campañas Email</span>
             </a>
             {% endif %}
+            {% if current_user.role in ['Master', 'Presidente de Negocios', 'Trader', 'Operador', 'Middle Office'] %}
+            <a class="sidebar-link {% if request.endpoint and request.endpoint.startswith('wa_prospectos') %}active{% endif %}"
+               href="{{ url_for('wa_prospectos.index') }}">
+                <i class="bi bi-whatsapp"></i>
+                <span class="sidebar-link-text">Campañas WhatsApp</span>
+            </a>
+            {% endif %}
 
 
 
