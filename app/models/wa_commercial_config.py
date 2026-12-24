@@ -12,7 +12,7 @@ Claves predeterminadas:
   descanso_dias                 90         int    Días de descanso tras alcanzar max sin respuesta
   dias_operativos               1,2,3,4,5  str    Días (0=dom,1=lun,...,6=sab) — solo lun-vie
   ventana_inicio                09:30      str    Inicio ventana Lima HH:MM
-  ventana_fin                   12:30      str    Fin ventana Lima HH:MM
+  ventana_fin                   14:30      str    Fin ventana Lima HH:MM
   presupuesto_mensual_soles     300.00     float  Presupuesto mensual en S/
   tarifa_referencia_usd         0.0703     float  Costo estimado por mensaje (Meta Peru marketing)
   moneda_facturacion            USD        str    Moneda de facturación Meta
@@ -29,7 +29,7 @@ DEFAULTS: dict = {
     'descanso_dias':                ('90',       'integer', 'Días de descanso tras agotar contactos sin respuesta'),
     'dias_operativos':              ('1,2,3,4,5','string',  'Días operativos (0=dom,1=lun,…,6=sab)'),
     'ventana_inicio':               ('09:30',    'string',  'Inicio de ventana de envío Lima HH:MM'),
-    'ventana_fin':                  ('12:30',    'string',  'Fin de ventana de envío Lima HH:MM'),
+    'ventana_fin':                  ('14:30',    'string',  'Fin de ventana de envío Lima HH:MM'),
     'presupuesto_mensual_soles':    ('300.00',   'float',   'Presupuesto mensual en Soles'),
     'tarifa_referencia_usd':        ('0.0703',   'float',   'Tarifa de referencia por mensaje en USD (Peru marketing)'),
     'moneda_facturacion':           ('USD',      'string',  'Moneda de facturación Meta'),
@@ -100,12 +100,35 @@ class WaCommercialConfig(db.Model):
 
     @staticmethod
     def ensure_defaults():
-        """Inserta defaults que falten. Idempotente."""
+        """Inserta defaults que falten y sincroniza valores obsoletos. Idempotente."""
         for clave, (valor, tipo, desc) in DEFAULTS.items():
             if not db.session.get(WaCommercialConfig, clave):
                 db.session.add(WaCommercialConfig(
                     clave=clave, valor=valor, tipo=tipo, descripcion=desc,
                 ))
+        db.session.flush()
+        WaCommercialConfig.sync_stale_defaults()
+
+    @staticmethod
+    def sync_stale_defaults():
+        """
+        Actualiza filas con valores obsoletos de versiones anteriores.
+        Idempotente — solo toca filas cuyo valor coincide exactamente con el
+        valor antiguo conocido y cuyo modificado_por es None (no fue editado manualmente).
+
+        Cambios cubiertos:
+          ventana_fin: '12:30' → '14:30' (Fase 3 — fuente única de verdad)
+        """
+        _STALE = {
+            'ventana_fin': ('12:30', '14:30'),
+        }
+        for clave, (old_val, new_val) in _STALE.items():
+            row = db.session.get(WaCommercialConfig, clave)
+            if row and row.valor == old_val and row.modificado_por is None:
+                row.valor_anterior = row.valor
+                row.valor = new_val
+                row.modificado_por = 'sistema:sync_defaults_fase3'
+                row.actualizado_en = now_peru()
         db.session.flush()
 
     def __repr__(self):

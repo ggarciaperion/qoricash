@@ -160,6 +160,18 @@ def live_server(flask_app):
 @pytest.fixture(autouse=True)
 def ctx(flask_app):
     with flask_app.app_context():
+        from app.extensions import db
+        from sqlalchemy import text as _sa_text
+        # Limpiar state compartido antes de cada test (OBJ 8 Fase 3)
+        try:
+            db.session.execute(_sa_text('DELETE FROM wa_schedule_lock'))
+            try:
+                db.session.execute(_sa_text('DELETE FROM wa_budget_reservation'))
+            except Exception:
+                pass
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
         yield
 
 
@@ -809,8 +821,8 @@ class TestScenarioM_TCUnavailableFirstIteration:
     ):
         """M1: TC indisponible desde la primera iteración → no excepción, espera controlada."""
         import scheduler_wa_diario as swd
-        hoy = '2027-02-02'   # lunes → grupo A
-        clock = VirtualClock(9, 30, year=2027, month=2, day=2)
+        hoy = '2027-02-01'   # lunes → grupo A
+        clock = VirtualClock(9, 30, year=2027, month=2, day=1)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('A')
         _seed_prospectos('91', 5, grupo='A')
@@ -838,8 +850,8 @@ class TestScenarioM_TCUnavailableFirstIteration:
     ):
         """M2: TC de 10 minutos en primera iteración → omite con espera, sin excepción."""
         import scheduler_wa_diario as swd
-        hoy = '2027-02-03'   # martes → grupo B
-        clock = VirtualClock(9, 30, year=2027, month=2, day=3)
+        hoy = '2027-02-02'   # martes → grupo B
+        clock = VirtualClock(9, 30, year=2027, month=2, day=2)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('B')
         _seed_prospectos('92', 5, grupo='B')
@@ -866,8 +878,8 @@ class TestScenarioM_TCUnavailableFirstIteration:
     ):
         """M3: TC de 46 minutos en primera iteración → aborta jornada, 0 envíos."""
         import scheduler_wa_diario as swd
-        hoy = '2027-02-04'   # miércoles → grupo C
-        clock = VirtualClock(9, 30, year=2027, month=2, day=4)
+        hoy = '2027-02-03'   # miércoles → grupo C
+        clock = VirtualClock(9, 30, year=2027, month=2, day=3)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('C')
         _seed_prospectos('93', 5, grupo='C')
@@ -1076,8 +1088,8 @@ class TestScenarioO_IntervalEnforcement:
         """O2: Inicio 14:28 → ≥1 envío, intervalo ≥45s entre mensajes consecutivos,
         ningún envío en 14:30 o después, no se envían los 10 prospectos disponibles."""
         import scheduler_wa_diario as swd
-        hoy = '2027-02-23'   # lunes → grupo A
-        clock = VirtualClock(14, 28, 0, year=2027, month=2, day=23)
+        hoy = '2027-02-22'   # lunes → grupo A
+        clock = VirtualClock(14, 28, 0, year=2027, month=2, day=22)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('A')
         _seed_prospectos('97', 10, grupo='A')
@@ -1086,7 +1098,7 @@ class TestScenarioO_IntervalEnforcement:
 
         meta_calls, _ = run_main(monkeypatch, live_server, clock)
 
-        FIN = datetime(2027, 2, 23, 14, 30, 0, tzinfo=timezone.utc)
+        FIN = datetime(2027, 2, 22, 14, 30, 0, tzinfo=timezone.utc)
 
         # 1. Al menos un envío cuando hay capacidad, consentimiento, presupuesto y TC
         assert len(meta_calls) >= 1, 'O2: debe haber al menos 1 envío'
@@ -1127,9 +1139,9 @@ class TestScenarioP_PreSendWindowCheck:
         """P1: TC fetch tarda 2s y cruza las 14:30 → la comprobación pre-envío lo detecta.
         No se llama a Meta. _verificar_elegible mockeado para que el flujo llegue al check."""
         import scheduler_wa_diario as swd
-        hoy = '2027-03-03'   # lunes → grupo A
+        hoy = '2027-03-01'   # lunes → grupo A
         # Inicio en 14:29:59: window check pasa (14:29:59 < 14:30)
-        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=3)
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=1)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('A')
         _seed_prospectos('71', 3, grupo='A')
@@ -1160,8 +1172,8 @@ class TestScenarioP_PreSendWindowCheck:
         """P2: Verificación de elegibilidad tarda 2s y cruza las 14:30
         → comprobación pre-envío detiene el flujo. 0 Meta calls."""
         import scheduler_wa_diario as swd
-        hoy = '2027-03-04'   # martes → grupo B
-        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=4)
+        hoy = '2027-03-02'   # martes → grupo B
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=2)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('B')
         _seed_prospectos('72', 3, grupo='B')
@@ -1185,8 +1197,8 @@ class TestScenarioP_PreSendWindowCheck:
         → 0 Meta calls. La reserva debe liberarse (estado='cancelado')."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-03-05'   # miércoles → grupo C
-        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=5)
+        hoy = '2027-03-03'   # miércoles → grupo C
+        clock = VirtualClock(14, 29, 59, year=2027, month=3, day=3)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('C')
         _seed_prospectos('73', 3, grupo='C')
@@ -1224,9 +1236,9 @@ class TestScenarioP_PreSendWindowCheck:
         """P4: Latencias acumuladas llevan el reloj exactamente a 14:30:00
         → comprobación pre-envío lo detecta (>=). 0 Meta calls."""
         import scheduler_wa_diario as swd
-        hoy = '2027-03-06'   # jueves → grupo D
+        hoy = '2027-03-04'   # jueves → grupo D
         # 14:29:58: window check pasa
-        clock = VirtualClock(14, 29, 58, year=2027, month=3, day=6)
+        clock = VirtualClock(14, 29, 58, year=2027, month=3, day=4)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('D')
         _seed_prospectos('74', 3, grupo='D')
@@ -1527,10 +1539,10 @@ class TestScenarioQ_DoneFileSafety:
         """Q1: release exitoso → Flask confirma → done_file escrito."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-01'  # martes → grupo B
+        hoy = '2027-03-30'  # martes → grupo B
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=1)
+        clock = VirtualClock(9, 30, year=2027, month=3, day=30)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('B')
         _seed_prospectos('76', 3, grupo='B')
@@ -1548,10 +1560,10 @@ class TestScenarioQ_DoneFileSafety:
         """Q2: Flask rechaza release (propietario diferente) → done_file NO escrito."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-02'  # miércoles → grupo C
+        hoy = '2027-04-07'  # miércoles → grupo C
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=2)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=7)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('C')
         _seed_prospectos('77', 3, grupo='C')
@@ -1570,10 +1582,10 @@ class TestScenarioQ_DoneFileSafety:
         OBJ 4: la excepción ahora setea _ownership_lost=True antes de intentar done_file."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-03'  # jueves → grupo D
+        hoy = '2027-04-01'  # jueves → grupo D
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=3)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=1)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('D')
         _seed_prospectos('78', 3, grupo='D')
@@ -1598,10 +1610,10 @@ class TestScenarioQ_DoneFileSafety:
         La pausa es reversible: sin done_file el scheduler puede reintentar hoy."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-07'  # lunes → grupo A
+        hoy = '2027-04-05'  # lunes → grupo A
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=7)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=5)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('A')
         _seed_prospectos('79', 5, grupo='A')
@@ -1622,10 +1634,10 @@ class TestScenarioQ_DoneFileSafety:
         El Worker alternativo debe gestionar el cierre."""
         import scheduler_wa_diario as swd
         import motor_wa_fase2 as mf2
-        hoy = '2027-04-08'  # martes → grupo B
+        hoy = '2027-04-06'  # martes → grupo B
         log_dir = self._make_tmp_log()
         monkeypatch.setattr(swd, 'LOG_DIR', log_dir)
-        clock = VirtualClock(9, 30, year=2027, month=4, day=8)
+        clock = VirtualClock(9, 30, year=2027, month=4, day=6)
         _create_budget(presupuesto=200.0)
         _mark_group_as_contacted('B')
         _seed_prospectos('80', 5, grupo='B')
@@ -1642,3 +1654,125 @@ class TestScenarioQ_DoneFileSafety:
 
         done = log_dir / f'wa_done_{hoy}.lock'
         assert not done.exists(), 'Q5: ownership perdida → done_file NO debe existir'
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# OBJ2_VentanaDinamica — Ventana inicio/fin actualizable desde Flask (OBJ 2 Fase 3)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestOBJ2_VentanaDinamica:
+    """
+    OBJ 2 Fase 3: Ventana de envío actualizable desde Flask sin reiniciar Render.
+    Bug: ini se recalculaba desde Flask pero no se re-verificaba ahora < ini.
+    Fix: re-check + sleep + early-exit si ventana ya cerrada.
+    """
+
+    def test_R1_flask_ini_posterior_no_envia_antes(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """R1: Render=09:30, Flask=11:00, ahora=09:35 → 0 envíos antes de las 11:00.
+        El scheduler debe esperar el delta (11:00-09:35) antes de enviar."""
+        import scheduler_wa_diario as swd
+
+        hoy = '2027-05-10'   # lunes → grupo A
+        clock = VirtualClock(9, 35, year=2027, month=5, day=10)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('A')
+        _seed_prospectos('R1', 3, grupo='A')
+        _set_config('volumen_inicial', 3)
+        # Flask config: ventana_inicio=11:00 (posterior a ahora=09:35)
+        _set_config('ventana_inicio', '11:00')
+
+        sleeps_registrados = []
+        # Interceptar clock.sleep ANTES de run_main: run_main hace
+        # monkeypatch.setattr(swd.time, 'sleep', clock.sleep), así que si
+        # reemplazamos clock.sleep por una función instrumentada, run_main
+        # propagará esa versión a swd.time.sleep automáticamente.
+        orig_clock_sleep = clock.sleep
+        def recording_sleep(s):
+            sleeps_registrados.append(float(s))
+            orig_clock_sleep(s)
+        clock.sleep = recording_sleep
+
+        # Con ventana de inicio a 11:00 y ahora=09:35 → hay un sleep grande (~5100s)
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        # Debe haber al menos un sleep significativo (re-check de inicio)
+        sleeps_mayores_1min = [s for s in sleeps_registrados if s > 60]
+        assert len(sleeps_mayores_1min) >= 1, (
+            f'R1: debe haber sleep de re-check de ventana Flask (>60s), '
+            f'got sleeps={sleeps_registrados}'
+        )
+
+    def test_R2_flask_fin_ya_cerrado_sin_envios(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """R2: Flask ventana_fin=09:00, ahora=09:35 → ventana ya cerrada → 0 envíos."""
+        import scheduler_wa_diario as swd
+
+        hoy = '2027-05-11'   # martes → grupo B
+        clock = VirtualClock(9, 35, year=2027, month=5, day=11)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('B')
+        _seed_prospectos('R2', 3, grupo='B')
+        _set_config('volumen_inicial', 3)
+        # Flask config: ventana_fin=09:00 → ya pasó (ahora=09:35)
+        _set_config('ventana_fin', '09:00')
+
+        meta_calls, _ = run_main(monkeypatch, live_server, clock)
+
+        assert len(meta_calls) == 0, (
+            f'R2: ventana Flask cerrada (fin=09:00, ahora=09:35) → 0 envíos, '
+            f'got {len(meta_calls)}'
+        )
+
+    def test_R3_horario_invalido_usa_env_var(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """R3: ventana_inicio con valor inválido ('XX:YY') → se usa env var, sin crash."""
+        import scheduler_wa_diario as swd
+
+        hoy = '2027-05-12'   # miércoles → grupo C
+        clock = VirtualClock(9, 30, year=2027, month=5, day=12)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('C')
+        _seed_prospectos('R3', 3, grupo='C')
+        _set_config('volumen_inicial', 3)
+        # Valor inválido
+        _set_config('ventana_inicio', 'XX:YY')
+
+        # No debe lanzar excepción
+        try:
+            meta_calls, _ = run_main(monkeypatch, live_server, clock)
+            assert isinstance(meta_calls, list), 'R3: sin excepción con horario inválido'
+        except Exception as e:
+            raise AssertionError(
+                f'R3: horario inválido causó excepción no controlada: {e}'
+            ) from e
+
+    def test_R4_config_flask_no_disponible_usa_env_var(
+        self, monkeypatch, live_server, flask_app
+    ):
+        """R4: Flask no responde → scheduler usa env vars de Render, no crash."""
+        import scheduler_wa_diario as swd
+        import motor_wa_fase2 as mf2
+
+        hoy = '2027-05-13'   # jueves → grupo D
+        clock = VirtualClock(9, 30, year=2027, month=5, day=13)
+        _create_budget(presupuesto=200.0)
+        _mark_group_as_contacted('D')
+        _seed_prospectos('R4', 3, grupo='D')
+        _set_config('volumen_inicial', 3)
+
+        # Flask no responde → get_config_caps retorna dict vacío
+        def flask_unavailable(api_key):
+            return {}
+        monkeypatch.setattr(mf2, 'get_config', flask_unavailable)
+
+        try:
+            meta_calls, _ = run_main(monkeypatch, live_server, clock)
+            assert isinstance(meta_calls, list), 'R4: sin excepción cuando Flask no responde'
+        except Exception as e:
+            raise AssertionError(
+                f'R4: Flask no disponible causó excepción no controlada: {e}'
+            ) from e

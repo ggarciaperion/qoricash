@@ -4,6 +4,7 @@ wa_comercial.py — Endpoints del motor comercial WA Fase 2.
 Rutas:
   GET  /wa-prospectos/api/comercial/config              Lee configuración comercial
   PUT  /wa-prospectos/api/comercial/config              Actualiza parámetro (solo Master)
+  GET  /wa-prospectos/api/comercial/config/historial    Historial de cambios de config
   GET  /wa-prospectos/api/comercial/presupuesto/<a>/<m> Estado presupuestario del mes
   POST /wa-prospectos/api/comercial/presupuesto/reservar  Reserva pre-envío (Worker)
   POST /wa-prospectos/api/comercial/presupuesto/confirmar Confirma reserva (Worker)
@@ -15,14 +16,21 @@ Rutas:
   DELETE /wa-prospectos/api/consent                     Revocar consentimiento
   GET  /wa-prospectos/api/consent/<numero>              Estado del consentimiento
   GET  /wa-prospectos/api/dashboard/resumen             Tab 1 — Resumen ejecutivo
+  GET  /wa-prospectos/api/dashboard/estado              Estado real multi-factor de campaña
   GET  /wa-prospectos/api/dashboard/campanas            Tab 2 — Métricas de campañas
-  GET  /wa-prospectos/api/dashboard/calendario          Tab 3 — Calendario de envíos
-  GET  /wa-prospectos/api/dashboard/prospectos          Tab 4 — Universo de prospectos
-  GET  /wa-prospectos/api/dashboard/suscripciones       Tab 5 — Consentimientos
+  GET  /wa-prospectos/api/dashboard/jornadas/<fecha>    Detalle de una jornada
+  GET  /wa-prospectos/api/dashboard/calendario          Tab 3 — 14 días próximos
+  GET  /wa-prospectos/api/dashboard/calendario/mensual  Tab 3 — Calendario mensual
+  GET  /wa-prospectos/api/dashboard/prospectos          Tab 4 — Resumen de universo
+  GET  /wa-prospectos/api/dashboard/prospectos/lista    Tab 4 — Tabla paginada/filtrable
+  GET  /wa-prospectos/api/dashboard/prospectos/<id>     Tab 4 — Ficha individual
+  GET  /wa-prospectos/api/dashboard/suscripciones       Tab 5 — Resumen de consentimientos
+  GET  /wa-prospectos/api/dashboard/suscripciones/lista Tab 5 — Tabla paginada
+  GET  /wa-prospectos/api/dashboard/suscripcion/info    Tab 5 — URL y QR de suscripción
   GET  /wa-prospectos/api/dashboard/presupuesto         Tab 6 — Detalle presupuestario
   GET  /wa-prospectos/api/dashboard/conversiones        Tab 7 — Conversiones
   GET  /wa-prospectos/api/dashboard/configuracion       Tab 8 — Configuración actual
-  GET  /wa-prospectos/api/dashboard/salud               Tab 9 — Estado del sistema
+  GET  /wa-prospectos/api/dashboard/salud               Tab 9 — Estado de salud
 
 Autenticación:
   Worker:    X-WA-Key   header (SYNC_API_KEY — requerida, fail-closed si no configurada)
@@ -85,6 +93,21 @@ def _check_admin() -> bool:
         return False
 
 
+def _check_view() -> bool:
+    """
+    Acceso lectura al Centro de Campañas WA.
+    Roles permitidos: Master, Presidente de Negocios, Trader, Operador, Middle Office.
+    Los números de teléfono siempre se devuelven enmascarados (_mask_num).
+    """
+    try:
+        from flask_login import current_user
+        return current_user.is_authenticated and current_user.role in (
+            'Master', 'Presidente de Negocios', 'Trader', 'Operador', 'Middle Office',
+        )
+    except Exception:
+        return False
+
+
 def _mask_num(numero: str) -> str:
     """Trunca el número para logs: solo últimos 4 dígitos."""
     return f'***{numero[-4:]}' if len(numero) >= 4 else '***'
@@ -98,7 +121,7 @@ def _mask_num(numero: str) -> str:
 @csrf.exempt
 def get_config():
     """Lee todos los parámetros comerciales actuales."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     config = {}
@@ -164,7 +187,7 @@ def update_config():
 @csrf.exempt
 def get_presupuesto(anio, mes):
     """Estado presupuestario del mes."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
     return jsonify({'ok': True, 'presupuesto': budget_svc.resumen_periodo(anio, mes)})
 
@@ -481,7 +504,7 @@ def revocar_consent():
 @csrf.exempt
 def get_consent_estado(numero):
     """Estado de consentimiento de un número."""
-    if not _check_wa_key() and not _check_admin():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     num9 = normalize_phone_9d(numero)
@@ -502,7 +525,7 @@ def get_consent_estado(numero):
 @csrf.exempt
 def dashboard_resumen():
     """Tab 1 — Resumen ejecutivo del motor comercial."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     hoy = now_peru()
@@ -558,7 +581,7 @@ def dashboard_resumen():
 @csrf.exempt
 def dashboard_campanas():
     """Tab 2 — Métricas de campañas WA."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     from app.models.wa_campana_prospecto import WaCampanaProspecto
@@ -594,7 +617,7 @@ def dashboard_campanas():
 @csrf.exempt
 def dashboard_calendario():
     """Tab 3 — Próximos días laborables y grupos."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     from app.services.wa_peru_holidays import es_dia_laborable, is_feriado
@@ -624,7 +647,7 @@ def dashboard_calendario():
 @csrf.exempt
 def dashboard_prospectos():
     """Tab 4 — Universo de prospectos WA."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     total      = WaProspectoBase.query.count()
@@ -655,7 +678,7 @@ def dashboard_prospectos():
 @csrf.exempt
 def dashboard_suscripciones():
     """Tab 5 — Estado de consentimientos."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     from sqlalchemy import func
@@ -682,7 +705,7 @@ def dashboard_suscripciones():
 @csrf.exempt
 def dashboard_presupuesto():
     """Tab 6 — Detalle presupuestario."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     hoy      = now_peru()
@@ -712,7 +735,7 @@ def dashboard_presupuesto():
 @csrf.exempt
 def dashboard_conversiones():
     """Tab 7 — Conversiones (datos parciales — requiere tracking adicional)."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     return jsonify({
@@ -737,7 +760,7 @@ def dashboard_conversiones():
 @csrf.exempt
 def dashboard_configuracion():
     """Tab 8 — Configuración comercial vigente."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     config = {k: WaCommercialConfig.get(k) for k in DEFAULTS}
@@ -749,7 +772,7 @@ def dashboard_configuracion():
 @csrf.exempt
 def dashboard_salud():
     """Tab 9 — Estado de salud del sistema WA."""
-    if not _check_admin() and not _check_wa_key():
+    if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     hoy = now_peru()
@@ -789,4 +812,654 @@ def dashboard_salud():
         'reservas_huerfanas': huerfanas,
         'sync_key_configurada': sync_key_ok,
         'flask_sha': os.environ.get('RENDER_GIT_COMMIT', 'local')[:8],
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  HISTORIAL DE CONFIGURACIÓN
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/comercial/config/historial', methods=['GET'])
+@csrf.exempt
+def config_historial():
+    """Historial de cambios de configuración comercial (OBJ 1 Fase 3)."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    historial = []
+    for clave, (default_val, tipo, desc) in DEFAULTS.items():
+        cfg = WaCommercialConfig.query.filter_by(clave=clave).first()
+        if cfg:
+            historial.append({
+                'clave':          clave,
+                'descripcion':    desc,
+                'tipo':           tipo,
+                'valor_actual':   cfg.valor,
+                'valor_anterior': cfg.valor_anterior,
+                'modificado_por': cfg.modificado_por,
+                'actualizado_en': cfg.actualizado_en.isoformat() if cfg.actualizado_en else None,
+                'creado_en':      cfg.creado_en.isoformat() if cfg.creado_en else None,
+            })
+        else:
+            historial.append({
+                'clave':          clave,
+                'descripcion':    desc,
+                'tipo':           tipo,
+                'valor_actual':   default_val,
+                'valor_anterior': None,
+                'modificado_por': None,
+                'actualizado_en': None,
+                'creado_en':      None,
+                'nota':           'usando valor por defecto (nunca modificado)',
+            })
+
+    return jsonify({'ok': True, 'historial': historial})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  ESTADO MULTI-FACTOR DE CAMPAÑA (OBJ 7)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/estado', methods=['GET'])
+@csrf.exempt
+def dashboard_estado():
+    """
+    Estado real multi-factor de la campaña (OBJ 7 Fase 3).
+    Evalúa en orden: kill switch → pausa → consentimientos → presupuesto →
+    día laborable → ventana horaria → lock → programada.
+    """
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    hoy = now_peru()
+    factores = {}
+
+    # Factor 1: Kill switch de entorno
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    factores['marketing_habilitado'] = marketing_on
+    if not marketing_on:
+        return jsonify({
+            'ok': True,
+            'estado': 'marketing_deshabilitado',
+            'label': 'Marketing deshabilitado',
+            'descripcion': 'WA_MARKETING_ENABLED=false — el motor no envía mensajes',
+            'factores': factores,
+        })
+
+    # Factor 2: Pausa activa desde CRM
+    pausa_val = WaCommercialConfig.get('pausa_activa')
+    pausa_activa = bool(pausa_val and str(pausa_val).lower() in ('1', 'true', 'yes'))
+    factores['pausa_activa'] = pausa_activa
+    if pausa_activa:
+        return jsonify({
+            'ok': True,
+            'estado': 'campaña_pausada',
+            'label': 'Campaña pausada',
+            'descripcion': 'El motor está pausado manualmente desde el CRM',
+            'factores': factores,
+        })
+
+    # Factor 3: Consentimientos autorizados
+    autorizados = WaConsent.query.filter_by(
+        finalidad='marketing_wa', estado='autorizado'
+    ).count()
+    factores['suscriptores_autorizados'] = autorizados
+    if autorizados == 0:
+        return jsonify({
+            'ok': True,
+            'estado': 'sin_suscriptores',
+            'label': 'Sin suscriptores autorizados',
+            'descripcion': '0 contactos con consentimiento activo para marketing WA',
+            'factores': factores,
+        })
+
+    # Factor 4: Presupuesto disponible
+    try:
+        presupuesto = budget_svc.resumen_periodo(hoy.year, hoy.month)
+        saldo = float(presupuesto.get('saldo_soles', 0))
+    except Exception:
+        saldo = 0.0
+    factores['saldo_disponible_soles'] = saldo
+    if saldo <= 0:
+        return jsonify({
+            'ok': True,
+            'estado': 'presupuesto_agotado',
+            'label': 'Presupuesto agotado',
+            'descripcion': f'Saldo disponible: S/ {saldo:.2f}',
+            'factores': factores,
+        })
+
+    # Factor 5: Día laborable
+    es_lab = es_dia_laborable(hoy.date())
+    factores['es_dia_laborable'] = es_lab
+    if not es_lab:
+        return jsonify({
+            'ok': True,
+            'estado': 'fuera_de_horario',
+            'label': 'Fuera de horario',
+            'descripcion': f'{hoy.strftime("%A")} — día no operativo',
+            'factores': factores,
+        })
+
+    # Factor 6: Ventana horaria
+    ventana_ini = WaCommercialConfig.get('ventana_inicio') or '09:30'
+    ventana_fin_val = WaCommercialConfig.get('ventana_fin') or '17:30'
+    factores['ventana'] = f'{ventana_ini}–{ventana_fin_val}'
+    try:
+        from datetime import time as _dtime
+        h_ini, m_ini = map(int, str(ventana_ini).split(':'))
+        h_fin, m_fin = map(int, str(ventana_fin_val).split(':'))
+        ahora_t = hoy.time().replace(second=0, microsecond=0)
+        ini_t = _dtime(h_ini, m_ini)
+        fin_t = _dtime(h_fin, m_fin)
+        en_ventana = ini_t <= ahora_t <= fin_t
+        factores['en_ventana_horaria'] = en_ventana
+        if not en_ventana:
+            if ahora_t < ini_t:
+                return jsonify({
+                    'ok': True,
+                    'estado': 'programada',
+                    'label': 'Programada',
+                    'descripcion': f'La jornada comienza a las {ventana_ini}',
+                    'factores': factores,
+                })
+            else:
+                return jsonify({
+                    'ok': True,
+                    'estado': 'finalizada',
+                    'label': 'Finalizada',
+                    'descripcion': f'La ventana operativa cerró a las {ventana_fin_val}',
+                    'factores': factores,
+                })
+    except Exception:
+        factores['ventana'] = 'no_determinada'
+        factores['en_ventana_horaria'] = None
+
+    # Factor 7: Lock del día
+    lock = WaScheduleLock.query.filter_by(fecha=hoy.date()).first()
+    factores['lock_estado'] = lock.estado if lock else None
+    grupo_hoy = grupo_del_dia(hoy)
+    factores['grupo_hoy'] = grupo_hoy
+
+    if lock and lock.estado == 'en_progreso':
+        return jsonify({
+            'ok': True,
+            'estado': 'en_ejecucion',
+            'label': 'En ejecución',
+            'descripcion': f'Jornada grupo {grupo_hoy} activa — {lock.enviados or 0} enviados',
+            'factores': factores,
+        })
+    if lock and lock.estado == 'completado':
+        return jsonify({
+            'ok': True,
+            'estado': 'finalizada',
+            'label': 'Finalizada',
+            'descripcion': f'Jornada grupo {grupo_hoy} completada — {lock.enviados or 0} enviados',
+            'factores': factores,
+        })
+
+    return jsonify({
+        'ok': True,
+        'estado': 'programada',
+        'label': 'Programada',
+        'descripcion': f'El Worker enviará al grupo {grupo_hoy} cuando arranque',
+        'factores': factores,
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  CALENDARIO MENSUAL (OBJ 6)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/calendario/mensual', methods=['GET'])
+@csrf.exempt
+def dashboard_calendario_mensual():
+    """Tab 3 — Calendario mensual con grupos, feriados y jornadas (OBJ 6)."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    import calendar as _cal
+    from datetime import timedelta
+    from app.services.wa_peru_holidays import es_dia_laborable as _es_lab, is_feriado
+
+    hoy = now_peru().date()
+    try:
+        anio = int(request.args.get('anio', hoy.year))
+        mes  = int(request.args.get('mes', hoy.month))
+        if not (1 <= mes <= 12) or anio < 2020:
+            raise ValueError
+    except (ValueError, TypeError):
+        anio, mes = hoy.year, hoy.month
+
+    primer_dia = date(anio, mes, 1)
+    ultimo_dia = date(anio, mes, _cal.monthrange(anio, mes)[1])
+
+    locks_mes = {
+        lock.fecha: lock
+        for lock in WaScheduleLock.query.filter(
+            WaScheduleLock.fecha >= primer_dia,
+            WaScheduleLock.fecha <= ultimo_dia,
+        ).all()
+    }
+
+    dias = []
+    d = primer_dia
+    while d <= ultimo_dia:
+        laborable = _es_lab(d)
+        lock = locks_mes.get(d)
+        dias.append({
+            'fecha':        d.isoformat(),
+            'dia_semana':   d.isoweekday(),   # 1=lunes, 7=domingo
+            'laborable':    laborable,
+            'feriado':      is_feriado(d),
+            'es_hoy':       d == hoy,
+            'grupo':        grupo_del_dia(datetime.combine(d, datetime.min.time())) if laborable else None,
+            'estado_ejecucion':      lock.estado if lock else None,
+            'enviados':              lock.enviados if lock else None,
+            'presupuesto_consumido': float(lock.presupuesto_consumido) if lock and lock.presupuesto_consumido else None,
+        })
+        d += timedelta(days=1)
+
+    presupuesto_mes = budget_svc.resumen_periodo(anio, mes)
+    return jsonify({
+        'ok': True,
+        'anio': anio,
+        'mes': mes,
+        'dias': dias,
+        'presupuesto_mes': presupuesto_mes,
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  DETALLE DE JORNADA (OBJ 6)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/jornadas/<fecha_str>', methods=['GET'])
+@csrf.exempt
+def dashboard_jornada_detalle(fecha_str):
+    """Ficha detallada de una jornada específica (OBJ 6)."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.models.wa_campana_prospecto import WaCampanaProspecto
+    from app.services.wa_peru_holidays import es_dia_laborable as _es_lab
+
+    try:
+        fecha_d = datetime.strptime(fecha_str, '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'ok': False, 'error': 'fecha inválida (YYYY-MM-DD)'}), 400
+
+    lock = WaScheduleLock.query.filter_by(fecha=fecha_d).first()
+    laborable = _es_lab(fecha_d)
+    grupo = grupo_del_dia(datetime.combine(fecha_d, datetime.min.time())) if laborable else None
+
+    fecha_ini = datetime.combine(fecha_d, datetime.min.time())
+    fecha_fin = datetime.combine(fecha_d, datetime.max.time())
+
+    registros = WaCampanaProspecto.query.filter(
+        WaCampanaProspecto.fecha_envio >= fecha_ini,
+        WaCampanaProspecto.fecha_envio <= fecha_fin,
+    ).all()
+
+    enviados    = sum(1 for r in registros if r.estado == 'enviado')
+    fallidos    = sum(1 for r in registros if r.estado == 'fallido')
+    entregados  = sum(1 for r in registros if r.fecha_entregado)
+    leidos      = sum(1 for r in registros if r.fecha_leido)
+    respondidos = sum(1 for r in registros if r.respondio_en)
+
+    return jsonify({
+        'ok': True,
+        'fecha': fecha_str,
+        'laborable': laborable,
+        'grupo': grupo,
+        'lock': {
+            'estado':                lock.estado,
+            'iniciado_en':           lock.iniciado_en.isoformat() if lock.iniciado_en else None,
+            'completado_en':         lock.completado_en.isoformat() if lock.completado_en else None,
+            'enviados':              lock.enviados,
+            'excluidos':             lock.excluidos,
+            'presupuesto_consumido': float(lock.presupuesto_consumido) if lock.presupuesto_consumido else 0.0,
+            'worker_id':             lock.worker_id,
+        } if lock else None,
+        'metricas': {
+            'total_registros': len(registros),
+            'enviados':        enviados,
+            'fallidos':        fallidos,
+            'entregados':      entregados,
+            'leidos':          leidos,
+            'respondidos':     respondidos,
+            'tasa_entrega':    round(entregados / enviados * 100, 1) if enviados else 0,
+            'tasa_lectura':    round(leidos / entregados * 100, 1) if entregados else 0,
+            'tasa_respuesta':  round(respondidos / enviados * 100, 1) if enviados else 0,
+        },
+        'nota': 'entregados/leidos requieren webhook de estado Meta',
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  TABLA PAGINADA DE PROSPECTOS (OBJ 3)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/prospectos/lista', methods=['GET'])
+@csrf.exempt
+def dashboard_prospectos_lista():
+    """Tab 4 — Tabla paginada/filtrable de prospectos (OBJ 3). Números enmascarados."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    page      = max(1, int(request.args.get('page', 1)))
+    per_page  = min(100, max(10, int(request.args.get('per_page', 25))))
+    q         = request.args.get('q', '').strip()
+    grupo_f   = request.args.get('grupo', '').strip().upper()
+    consent_f = request.args.get('consentimiento', '').strip()
+    estado_f  = request.args.get('estado_comercial', '').strip()
+
+    base_q = WaProspectoBase.query
+    if q:
+        like = f'%{q}%'
+        base_q = base_q.filter(
+            db.or_(
+                WaProspectoBase.empresa.ilike(like),
+                WaProspectoBase.ruc.ilike(like),
+                WaProspectoBase.nombre.ilike(like),
+            )
+        )
+    if estado_f:
+        base_q = base_q.filter(WaProspectoBase.resultado.ilike(f'%{estado_f}%'))
+
+    total  = base_q.count()
+    pag    = base_q.order_by(WaProspectoBase.id.desc()).paginate(
+        page=page, per_page=per_page, error_out=False
+    )
+
+    numeros = [p.numero for p in pag.items if p.numero]
+    grupos_map, consentos_map = {}, {}
+    if numeros:
+        for a in WaGroupAssignment.query.filter(WaGroupAssignment.numero.in_(numeros)).all():
+            grupos_map[a.numero] = a
+        for c in WaConsent.query.filter(
+            WaConsent.numero.in_(numeros), WaConsent.finalidad == 'marketing_wa'
+        ).order_by(WaConsent.id.asc()).all():
+            consentos_map[c.numero] = c   # última asignada gana (asc → sobrescribe con más nuevo)
+
+    items = []
+    for p in pag.items:
+        ga = grupos_map.get(p.numero)
+        c  = consentos_map.get(p.numero)
+        estado_consent = c.estado if c else 'sin_autorizacion'
+
+        # Filtros post-fetch (grupo y consentimiento)
+        if grupo_f and (not ga or ga.grupo != grupo_f):
+            continue
+        if consent_f and estado_consent != consent_f:
+            continue
+
+        items.append({
+            'id':               p.id,
+            'numero':           _mask_num(p.numero) if p.numero else None,
+            'empresa':          p.empresa,
+            'ruc':              p.ruc,
+            'contacto':         p.nombre,
+            'cargo':            p.cargo,
+            'email':            p.email,
+            'rubro':            p.rubro,
+            'grupo':            ga.grupo if ga else None,
+            'consentimiento':   estado_consent,
+            'ultimo_wa':        p.fecha_wa.isoformat() if p.fecha_wa else None,
+            'ultimo_email':     p.fecha_email.isoformat() if p.fecha_email else None,
+            'proximo_no_antes': ga.proximo_contacto_no_antes.isoformat()
+                                if ga and ga.proximo_contacto_no_antes else None,
+            'estado_comercial': p.resultado,
+            'opt_out_wa':       p.opt_out_wa,
+            'no_contactar':     p.no_contactar,
+        })
+
+    return jsonify({
+        'ok': True,
+        'total': total,
+        'page': page,
+        'per_page': per_page,
+        'pages': (total + per_page - 1) // per_page,
+        'items': items,
+        'nota': 'numeros enmascarados por seguridad PII',
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  FICHA INDIVIDUAL DE PROSPECTO (OBJ 3)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/prospectos/<int:prospecto_id>', methods=['GET'])
+@csrf.exempt
+def dashboard_prospecto_ficha(prospecto_id):
+    """Ficha individual de prospecto con historial WA (OBJ 3). Número enmascarado."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.models.wa_campana_prospecto import WaCampanaProspecto
+
+    p = WaProspectoBase.query.get(prospecto_id)
+    if not p:
+        return jsonify({'ok': False, 'error': 'prospecto no encontrado'}), 404
+
+    ga = WaGroupAssignment.query.filter_by(numero=p.numero).first()
+    consents = WaConsent.query.filter_by(
+        numero=p.numero, finalidad='marketing_wa'
+    ).order_by(WaConsent.id.desc()).all()
+
+    historial_wa = WaCampanaProspecto.query.filter_by(
+        numero=p.numero
+    ).order_by(WaCampanaProspecto.fecha_envio.desc()).limit(50).all()
+
+    n_comunicaciones = WaCampanaProspecto.query.filter_by(
+        numero=p.numero, estado='enviado'
+    ).count()
+
+    return jsonify({
+        'ok': True,
+        'ficha': {
+            'id':           p.id,
+            'numero':       _mask_num(p.numero) if p.numero else None,
+            'empresa':      p.empresa,
+            'ruc':          p.ruc,
+            'contacto':     p.nombre,
+            'cargo':        p.cargo,
+            'email':        p.email,
+            'rubro':        p.rubro,
+            'resultado':    p.resultado,
+            'opt_out_wa':   p.opt_out_wa,
+            'no_contactar': p.no_contactar,
+            'wa_validado':  p.wa_validado,
+            'fecha_wa':     p.fecha_wa.isoformat() if p.fecha_wa else None,
+            'fecha_email':  p.fecha_email.isoformat() if p.fecha_email else None,
+            'n_comunicaciones': n_comunicaciones,
+        },
+        'grupo': {
+            'grupo':                   ga.grupo,
+            'contactos_sin_respuesta': ga.contactos_sin_respuesta,
+            'ultimo_contacto':         ga.ultimo_contacto.isoformat() if ga.ultimo_contacto else None,
+            'proximo_no_antes':        ga.proximo_contacto_no_antes.isoformat() if ga.proximo_contacto_no_antes else None,
+            'en_descanso_hasta':       ga.en_descanso_hasta.isoformat() if ga.en_descanso_hasta else None,
+            'activo':                  ga.activo,
+        } if ga else None,
+        'consentimiento_actual': {
+            'estado':           consents[0].estado,
+            'fuente':           consents[0].fuente,
+            'version_texto':    consents[0].version_texto,
+            'fecha_aceptacion': consents[0].fecha_aceptacion.isoformat() if consents[0].fecha_aceptacion else None,
+            'fecha_revocacion': consents[0].fecha_revocacion.isoformat()
+                                if hasattr(consents[0], 'fecha_revocacion') and consents[0].fecha_revocacion else None,
+        } if consents else {'estado': 'sin_autorizacion'},
+        'historial_consentimientos': [
+            {
+                'estado':  c.estado,
+                'fuente':  c.fuente,
+                'version': c.version_texto,
+                'fecha':   c.fecha_aceptacion.isoformat() if c.fecha_aceptacion else None,
+            }
+            for c in consents
+        ],
+        'historial_wa': [
+            {
+                'campana':       hw.campana,
+                'estado':        hw.estado,
+                'fecha_envio':   hw.fecha_envio.isoformat() if hw.fecha_envio else None,
+                'fecha_leido':   hw.fecha_leido.isoformat() if hw.fecha_leido else None,
+                'respondio_en':  hw.respondio_en.isoformat() if hw.respondio_en else None,
+                'respuesta_btn': hw.respuesta_btn,
+                'error_code':    hw.meta_error_code,
+                'error_msg':     hw.error_msg,
+            }
+            for hw in historial_wa
+        ],
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  TABLA PAGINADA DE SUSCRIPCIONES (OBJ 4)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/suscripciones/lista', methods=['GET'])
+@csrf.exempt
+def dashboard_suscripciones_lista():
+    """Tab 5 — Tabla paginada de consentimientos de marketing (OBJ 4)."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    page     = max(1, int(request.args.get('page', 1)))
+    per_page = min(100, max(10, int(request.args.get('per_page', 25))))
+    estado_f = request.args.get('estado', '').strip()
+    fuente_f = request.args.get('fuente', '').strip()
+
+    q = WaConsent.query.filter_by(finalidad='marketing_wa')
+    if estado_f:
+        q = q.filter_by(estado=estado_f)
+    if fuente_f:
+        q = q.filter_by(fuente=fuente_f)
+
+    total = q.count()
+    pag   = q.order_by(WaConsent.id.desc()).paginate(
+        page=page, per_page=per_page, error_out=False
+    )
+
+    items = []
+    for c in pag.items:
+        p = WaProspectoBase.query.filter_by(numero=c.numero).first() if c.numero else None
+        items.append({
+            'uuid':              c.uuid,
+            'numero':            _mask_num(c.numero) if c.numero else None,
+            'empresa':           c.empresa or (p.empresa if p else None),
+            'ruc':               c.ruc or (p.ruc if p else None),
+            'contacto':          p.nombre if p else None,
+            'estado':            c.estado,
+            'fuente':            c.fuente,
+            'version_texto':     c.version_texto,
+            'canal':             c.canal,
+            'fecha_aceptacion':  c.fecha_aceptacion.isoformat() if c.fecha_aceptacion else None,
+            'fecha_revocacion':  c.fecha_revocacion.isoformat()
+                                 if hasattr(c, 'fecha_revocacion') and c.fecha_revocacion else None,
+            'motivo_revocacion': c.motivo_revocacion if hasattr(c, 'motivo_revocacion') else None,
+        })
+
+    return jsonify({
+        'ok': True,
+        'total': total,
+        'page': page,
+        'per_page': per_page,
+        'pages': (total + per_page - 1) // per_page,
+        'items': items,
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  INFO DE MECANISMOS DE SUSCRIPCIÓN (OBJ 4)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/suscripcion/info', methods=['GET'])
+@csrf.exempt
+def dashboard_suscripcion_info():
+    """Tab 5 — URL, QR, resumen de mecanismos de suscripción (OBJ 4)."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.services.wa_suscripcion_service import VERSION_TEXTO_ACTUAL, POLITICA_URL, suscripciones_activas
+
+    base_url = request.host_url.rstrip('/')
+    suscripcion_url = f'{base_url}/wa-prospectos/suscripcion'
+    activas = suscripciones_activas()
+
+    hoy = now_peru()
+    inicio_mes = hoy.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    total      = WaConsent.query.filter_by(finalidad='marketing_wa').count()
+    autorizados = WaConsent.query.filter_by(finalidad='marketing_wa', estado='autorizado').count()
+    pendientes  = WaConsent.query.filter_by(finalidad='marketing_wa', estado='pendiente').count()
+    sin_auth    = WaConsent.query.filter_by(finalidad='marketing_wa', estado='sin_autorizacion').count()
+    revocados   = WaConsent.query.filter_by(finalidad='marketing_wa', estado='revocado').count()
+    nuevas_mes  = WaConsent.query.filter(
+        WaConsent.finalidad == 'marketing_wa',
+        WaConsent.estado == 'autorizado',
+        WaConsent.fecha_aceptacion >= inicio_mes,
+    ).count()
+
+    bajas_mes = 0
+    if hasattr(WaConsent, 'fecha_revocacion'):
+        bajas_mes = WaConsent.query.filter(
+            WaConsent.finalidad == 'marketing_wa',
+            WaConsent.estado == 'revocado',
+            WaConsent.fecha_revocacion >= inicio_mes,
+        ).count()
+
+    tasa = round(autorizados / total * 100, 1) if total else 0.0
+
+    return jsonify({
+        'ok': True,
+        'suscripciones_activas': activas,
+        'version_texto': VERSION_TEXTO_ACTUAL,
+        'politica_url': POLITICA_URL,
+        'suscripcion_url': suscripcion_url,
+        'resumen': {
+            'total': total,
+            'autorizados': autorizados,
+            'pendientes': pendientes,
+            'sin_autorizacion': sin_auth,
+            'revocados': revocados,
+            'nuevas_mes': nuevas_mes,
+            'bajas_mes': bajas_mes,
+            'tasa_autorizacion': tasa,
+        },
+        'mecanismos': {
+            'chatbot_wa': {
+                'estado': 'preparado_sin_activar',
+                'descripcion': 'Chatbot WA — solicita consentimiento al iniciar conversación',
+            },
+            'web_form': {
+                'estado': 'preparado_sin_activar',
+                'url': suscripcion_url,
+                'descripcion': 'Formulario web — enlace directo para suscripción',
+            },
+            'link_directo': {
+                'estado': 'disponible',
+                'url': suscripcion_url,
+                'descripcion': 'URL directa para compartir',
+            },
+            'qr': {
+                'estado': 'disponible',
+                'url': suscripcion_url,
+                'descripcion': 'QR generado en frontend — apunta a la URL de suscripción',
+            },
+        },
+        'texto_propuesto': (
+            '¿Te gustaría recibir semanalmente el tipo de cambio de Qoricash '
+            'y nuestras novedades comerciales directamente por WhatsApp?'
+        ),
+        'acciones_propuestas': [
+            'Sí, deseo suscribirme',
+            'No, gracias',
+        ],
+        'nota_legal': (
+            'El consentimiento debe ser expreso, verificable, específico y revocable. '
+            'Se registra: versión del texto aceptado, fecha, fuente, número y evidencia. '
+            'NUNCA convertir contactos existentes en suscriptores automáticamente.'
+        ),
     })
