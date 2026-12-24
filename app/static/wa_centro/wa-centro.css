@@ -442,3 +442,226 @@
   .wa-cal-grid { grid-template-columns: repeat(3, 1fr); }
   .wa-today-val { font-size: 20px; }
 }
+
+/* ══════════════════════════════════════════════════════════
+   13. STATUS CHIP ESTADOS ADICIONALES (OBJ 7)
+   ══════════════════════════════════════════════════════════ */
+.wa-status-chip.warn    { background: var(--wa-amber-bg); border-color: var(--wa-amber-brd); color: var(--wa-amber); }
+.wa-status-chip.gray    { background: var(--wa-surface-3); border-color: var(--wa-border); color: var(--wa-text-3); }
+.wa-status-chip.sched   { background: rgba(37, 99, 235, .08); border-color: rgba(37,99,235,.22); color: #2563EB; }
+.wa-status-chip.active  { background: var(--wa-green-bg); border-color: var(--wa-green-brd); color: var(--wa-green); }
+.wa-status-chip.done    { background: var(--wa-surface-2); border-color: var(--wa-border); color: var(--wa-text-3); }
+.wa-status-chip.unknown { background: var(--wa-surface-2); border-color: var(--wa-border); color: var(--wa-text-3); }
+
+/* ══════════════════════════════════════════════════════════
+   14. SIDE PANEL / OVERLAY (OBJ 3)
+   ══════════════════════════════════════════════════════════ */
+.wa-panel-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0,0,0,.35);
+  z-index: 1100;
+  align-items: flex-start; justify-content: flex-end;
+}
+.wa-panel-overlay.active { display: flex; }
+
+.wa-side-panel {
+  position: relative; height: 100vh; overflow-y: auto;
+  width: 420px; max-width: 95vw;
+  background: #fff;
+  box-shadow: -4px 0 24px rgba(0,0,0,.14);
+}
+.wa-side-panel-close {
+  position: sticky; top: 0; float: right;
+  background: var(--wa-surface-2); border: none; cursor: pointer;
+  padding: 10px; font-size: 16px; color: var(--wa-text-3);
+  transition: color var(--wa-t); z-index: 1;
+}
+.wa-side-panel-close:hover { color: var(--wa-text); }
+.wa-side-panel-body { padding: 20px; clear: both; }
+
+.wa-ficha-grid { display: flex; flex-direction: column; gap: 0; }
+.wa-ficha-row {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  padding: 7px 0; border-bottom: 1px solid var(--wa-border-2);
+  gap: 8px;
+}
+.wa-ficha-label { font-size: 11px; color: var(--wa-text-3); flex-shrink: 0; min-width: 120px; }
+.wa-ficha-value { font-size: 12px; color: var(--wa-text); text-align: right; }
+
+.wa-ficha-hist { display: flex; flex-direction: column; gap: 8px; }
+.wa-ficha-hist-item {
+  padding: 8px; background: var(--wa-surface-2);
+  border-radius: var(--wa-r-sm); border: 1px solid var(--wa-border-2);
+}
+
+/* ══════════════════════════════════════════════════════════
+   15. MODAL (OBJ 1 / OBJ 6)
+   ══════════════════════════════════════════════════════════ */
+.wa-modal-wrap {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0,0,0,.4);
+  z-index: 1200;
+  align-items: center; justify-content: center;
+  padding: 20px;
+}
+.wa-modal-wrap.active { display: flex; }
+
+.wa-modal {
+  background: #fff;
+  border-radius: var(--wa-r-xl);
+  box-shadow: 0 20px 60px rgba(0,0,0,.2);
+  width: 100%; max-width: 580px;
+  max-height: 85vh; overflow-y: auto;
+}
+.wa-modal-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 20px; border-bottom: 1px solid var(--wa-border-2);
+}
+.wa-modal-title  { font-size: 15px; font-weight: 700; color: var(--wa-text); }
+.wa-modal-body   { padding: 18px 20px; }
+.wa-modal-footer { padding: 14px 20px; border-top: 1px solid var(--wa-border-2); display: flex; justify-content: flex-end; gap: 8px; }
+.wa-modal-info-grid { display: flex; flex-direction: column; gap: 2px; }
+
+/* ══════════════════════════════════════════════════════════
+   16. TOAST (OBJ 1 / OBJ 4)
+   ══════════════════════════════════════════════════════════ */
+.wa-toast-wrap {
+  position: fixed; bottom: 24px; right: 24px;
+  z-index: 1300; display: flex; flex-direction: column; gap: 8px;
+}
+.wa-toast {
+  padding: 10px 16px; border-radius: var(--wa-r);
+  font-size: 12px; font-weight: 600;
+  box-shadow: var(--wa-sh-md);
+  animation: wa-toast-in .2s ease;
+}
+@keyframes wa-toast-in { from { opacity:0; transform: translateY(8px); } }
+.wa-toast-ok   { background: var(--wa-green); color: #fff; }
+.wa-toast-err  { background: var(--wa-red);   color: #fff; }
+.wa-toast-warn { background: var(--wa-amber); color: #fff; }
+.wa-toast-info { background: var(--wa-text);  color: #fff; }
+
+/* ══════════════════════════════════════════════════════════
+   17. CALENDARIO MENSUAL (OBJ 6)
+   ══════════════════════════════════════════════════════════ */
+.wa-cal-mensual-header {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 12px;
+}
+.wa-cal-mes-label {
+  flex: 1; text-align: center; font-size: 15px; font-weight: 700; color: var(--wa-text);
+}
+.wa-cal-mensual-grid {
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px;
+  margin-bottom: 16px;
+}
+.wa-cal-dow {
+  font-size: 10px; font-weight: 700; color: var(--wa-text-3);
+  text-align: center; padding: 4px 0; letter-spacing: .5px;
+}
+.wa-cal-dia {
+  border: 1px solid var(--wa-border-2); border-radius: var(--wa-r-sm);
+  padding: 6px 4px; text-align: center; min-height: 52px;
+  font-size: 11px; cursor: default;
+  transition: border-color var(--wa-t), background var(--wa-t);
+}
+.wa-cal-dia.laborable { background: var(--wa-surface); }
+.wa-cal-dia.no-lab    { background: var(--wa-surface-2); }
+.wa-cal-dia.feriado   { background: var(--wa-amber-bg); }
+.wa-cal-dia.hoy       { border-color: var(--wa-q); background: var(--wa-q-bg); }
+.wa-cal-dia.ejecutado { border-color: var(--wa-green-brd); }
+.wa-cal-dia.ejecutado:hover { background: var(--wa-green-bg); }
+.wa-cal-dia-num  { font-size: 13px; font-weight: 700; color: var(--wa-text); }
+.wa-cal-dia.no-lab .wa-cal-dia-num { color: var(--wa-text-4); }
+.wa-cal-dia-grupo  { font-size: 9px; font-weight: 700; color: var(--wa-q); letter-spacing: .5px; margin-top: 2px; }
+.wa-cal-dia-enviados { font-size: 9px; color: var(--wa-green); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════════════
+   18. TOOLBAR / INPUTS / PAGINATION (OBJ 3 / OBJ 4)
+   ══════════════════════════════════════════════════════════ */
+.wa-table-toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.wa-input {
+  padding: 7px 10px; font-size: 12px;
+  border: 1px solid var(--wa-border); border-radius: var(--wa-r-sm);
+  background: var(--wa-surface); color: var(--wa-text);
+  transition: border-color var(--wa-t);
+  outline: none;
+}
+.wa-input:focus { border-color: var(--wa-q); box-shadow: 0 0 0 3px var(--wa-q-bg); }
+.wa-select {
+  padding: 7px 10px; font-size: 12px;
+  border: 1px solid var(--wa-border); border-radius: var(--wa-r-sm);
+  background: var(--wa-surface); color: var(--wa-text);
+  outline: none; cursor: pointer;
+}
+.wa-pagination {
+  display: flex; align-items: center; gap: 8px; justify-content: center;
+  padding: 12px 0;
+}
+.btn-sm { padding: 5px 10px !important; font-size: 11px !important; }
+
+/* ══════════════════════════════════════════════════════════
+   19. SIMULADOR PRESUPUESTO (OBJ 5)
+   ══════════════════════════════════════════════════════════ */
+.wa-sim-scenarios {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px;
+}
+.wa-sim-btn { transition: all var(--wa-t); }
+.wa-sim-btn:hover { background: var(--wa-q); border-color: var(--wa-q); color: #fff; }
+
+.wa-sim-inputs {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
+  margin-bottom: 14px;
+}
+.wa-sim-field { display: flex; flex-direction: column; gap: 4px; }
+.wa-sim-field label { font-size: 11px; color: var(--wa-text-3); font-weight: 600; }
+
+.wa-sim-resultado { }
+.wa-sim-out-grid {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
+  padding: 14px; background: var(--wa-surface-2);
+  border-radius: var(--wa-r); border: 1px solid var(--wa-border-2);
+}
+.wa-sim-out-item { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.wa-sim-out-label { font-size: 10px; color: var(--wa-text-3); text-align: center; }
+.wa-sim-out-val   { font-size: 16px; font-weight: 800; color: var(--wa-text); }
+
+/* ══════════════════════════════════════════════════════════
+   20. CONFIG ROW EDIT MODE (OBJ 1)
+   ══════════════════════════════════════════════════════════ */
+.wa-config-row-edit {
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  padding: 12px 0;
+}
+.wa-config-info { }
+
+/* ══════════════════════════════════════════════════════════
+   21. KPI GRID SMALL (modales)
+   ══════════════════════════════════════════════════════════ */
+.wa-kpi-grid-sm { grid-template-columns: repeat(4, 1fr) !important; }
+
+/* ══════════════════════════════════════════════════════════
+   22. RESPONSIVE ADDITIONS
+   ══════════════════════════════════════════════════════════ */
+@media (max-width: 1100px) {
+  .wa-sim-inputs   { grid-template-columns: repeat(3, 1fr); }
+  .wa-sim-out-grid { grid-template-columns: repeat(3, 1fr); }
+  .wa-kpi-grid-sm  { grid-template-columns: repeat(2, 1fr) !important; }
+}
+@media (max-width: 768px) {
+  .wa-cal-mensual-grid { gap: 2px; }
+  .wa-sim-inputs       { grid-template-columns: repeat(2, 1fr); }
+  .wa-sim-out-grid     { grid-template-columns: repeat(2, 1fr); }
+  .wa-side-panel       { width: 100vw; }
+  .wa-cal-dia          { min-height: 40px; padding: 4px 2px; }
+}
+@media (max-width: 480px) {
+  .wa-sim-inputs   { grid-template-columns: 1fr; }
+  .wa-sim-out-grid { grid-template-columns: 1fr 1fr; }
+  .wa-cal-mensual-grid { grid-template-columns: repeat(7, 1fr); font-size: 9px; }
+  .wa-cal-dia-num  { font-size: 11px; }
+}

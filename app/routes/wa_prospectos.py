@@ -184,7 +184,10 @@ def _enviar_wa_meta(numero_9d, nombre, compra, venta, plantilla_cfg):
 @login_required
 def index():
     """Centro de Campañas WA — Fase 3."""
-    if current_user.role != 'Master':
+    _ROLES_PERMITIDOS = {
+        'Master', 'Presidente de Negocios', 'Trader', 'Operador', 'Middle Office',
+    }
+    if current_user.role not in _ROLES_PERMITIDOS:
         from flask import abort
         abort(403)
     import os
