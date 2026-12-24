@@ -371,29 +371,67 @@ const Views = {
   async jornadas() {
     const el = $('#wav-jornadas');
     el.innerHTML = _loadingSkeleton();
-    const [d, calData] = await Promise.all([API.jornadas(), API.calendario()]);
+    const d = await API.jornadas();
     if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
 
-    const t = d.totales || {};
-    const dias = (calData && calData.ok && calData.dias) ? calData.dias : [];
-    const ejecutadas = dias.filter(d => d.estado_ejecucion).reverse();
+    const t  = d.totales || {};
+    const ts = d.tasas   || {};
+    const jornadas = d.jornadas_motor_nuevo || [];
+
+    // KPIs históricos del motor anterior
+    const totalHist = t.total || 0;
+    const intentos  = totalHist - (t.pendientes || 0);
+    const fmtTasa = v => v != null ? _fmt(v, 1) + '%' : 'Sin datos';
 
     el.innerHTML = `
-      <div class="wa-kpi-grid" style="margin-bottom:16px">
-        ${_kpi('Total Registros', _fmt(t.total), '', '')}
-        ${_kpi('Enviados', _fmt(t.enviados), '', 'green')}
-        ${_kpi('Fallidos', _fmt(t.fallidos), '', 'red')}
-        ${_kpi('Tasa Éxito', _fmt(d.tasa_exito, 1) + '%', '', d.tasa_exito >= 90 ? 'green' : 'amber')}
+      <div class="wa-alert wa-alert-info" style="margin-bottom:12px">
+        <i class="bi bi-info-circle-fill"></i>
+        <span><strong>Historial:</strong> ${_fmt(totalHist)} registros del motor anterior.
+        <strong>Jornadas recientes:</strong> motor nuevo (últimos 30 días).</span>
       </div>
-      <div class="wa-panel">
-        <div class="wa-panel-header"><span class="wa-panel-title">Jornadas Recientes</span>
+      <div class="wa-panel" style="margin-bottom:16px">
+        <div class="wa-panel-header">
+          <span class="wa-panel-title">Estados — Motor Anterior</span>
+          <span style="font-size:11px;color:var(--wa-text-4)">Total acumulado histórico</span>
+        </div>
+        <div class="wa-panel-body">
+          <div class="wa-kpi-grid">
+            ${_kpi('Total registros', _fmt(totalHist), 'acumulado', '')}
+            ${_kpi('En tránsito', _fmt(t.enviados), 'pendiente de entrega', '')}
+            ${_kpi('Entregados', _fmt(t.entregados), '', 'green')}
+            ${_kpi('Leídos', _fmt(t.leidos), '', 'green')}
+          </div>
+          <div class="wa-kpi-grid" style="margin-top:0">
+            ${_kpi('Respondidos', _fmt(t.respondidos), '', 'green')}
+            ${_kpi('Fallidos', _fmt(t.fallidos), '', 'red')}
+            ${_kpi('Pendientes', _fmt(t.pendientes), 'en cola', '')}
+            ${_kpi('Intentos', _fmt(intentos), 'excl. pendientes', '')}
+          </div>
+          <div class="wa-kpi-grid" style="margin-top:0">
+            ${_kpi('Tasa de entrega', fmtTasa(ts.tasa_entrega),
+                   '(entregados+leídos+resp.) / salientes', ts.tasa_entrega >= 80 ? 'green' : 'amber')}
+            ${_kpi('Tasa de lectura', fmtTasa(ts.tasa_lectura),
+                   'leídos / con entrega confirmada', ts.tasa_lectura >= 50 ? 'green' : 'amber')}
+            ${_kpi('Tasa de respuesta', fmtTasa(ts.tasa_respuesta),
+                   'respondidos / con entrega confirmada', 'green')}
+            ${_kpi('Tasa de fallos', fmtTasa(ts.tasa_fallo),
+                   'fallidos / mensajes salientes', ts.tasa_fallo > 20 ? 'red' : 'amber')}
+          </div>
+        </div>
+      </div>
+      <div class="wa-panel" style="margin-bottom:16px">
+        <div class="wa-panel-header">
+          <span class="wa-panel-title">Jornadas Recientes — Motor Nuevo</span>
           <span style="font-size:11px;color:var(--wa-text-4)">Clic para ver detalle</span>
         </div>
         <div class="wa-panel-body">
-          ${ejecutadas.length ? _jornadasListHtml(ejecutadas) : '<p style="color:var(--wa-text-3);font-size:12px">Sin jornadas ejecutadas en los últimos 14 días.</p>'}
+          ${jornadas.length
+            ? _jornadasMotorNuevoHtml(jornadas)
+            : '<p style="color:var(--wa-text-3);font-size:12px">Sin jornadas registradas en los últimos 30 días (motor nuevo).</p>'
+          }
         </div>
       </div>
-      <div class="wa-panel" style="margin-top:16px">
+      <div class="wa-panel">
         <div class="wa-panel-header"><span class="wa-panel-title">Top Errores Meta</span></div>
         <div class="wa-panel-body">${_topErroresHtml(d.top_errores_meta)}</div>
       </div>`;
@@ -753,7 +791,7 @@ const Views = {
         <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sp" ${d.page<=1?'disabled':''}>
           <i class="bi bi-chevron-left"></i>
         </button>
-        <span style="font-size:12px;color:var(--wa-text-3)">Pág. ${d.page}/${d.pages}</span>
+        <span style="font-size:12px;color:var(--wa-text-3)">Pág. ${d.page || 1}/${d.pages || 1}</span>
         <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sn"
                 ${d.page>=d.pages?'disabled':''}>
           <i class="bi bi-chevron-right"></i>
@@ -873,11 +911,13 @@ const Views = {
             </div>
             <div class="wa-sim-field">
               <label>Tarifa USD/msg</label>
-              <input class="wa-input" type="number" id="wa-sim-tarifa" value="0.0288" step="0.0001">
+              <input class="wa-input" type="number" id="wa-sim-tarifa"
+                     value="${(d.tarifa_referencia_usd || 0.0703).toFixed(4)}" step="0.0001">
             </div>
             <div class="wa-sim-field">
               <label>Tipo de cambio</label>
-              <input class="wa-input" type="number" id="wa-sim-tc" value="3.78" step="0.01">
+              <input class="wa-input" type="number" id="wa-sim-tc"
+                     value="${(d.tipo_cambio_presupuesto || 3.75).toFixed(2)}" step="0.01">
             </div>
             <div class="wa-sim-field">
               <label>Presupuesto (S/)</label>
@@ -1057,13 +1097,38 @@ const Views = {
     if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
 
     const tc = d.tipo_cambio || {};
+    // Etiqueta motor WA — no mostrar "DESACTIVADO" como error técnico
+    const motorLabel = d.marketing_activo ? 'Activo' : 'Marketing desactivado (kill switch)';
+    const motorState = d.marketing_activo ? 'ok' : 'warn';
+
+    // Etiqueta TC enriquecida
+    let tcLabel = tc.info || '—';
+    let tcState = tc.disponible ? 'ok' : (tc.estado === 'desactualizado' ? 'warn' : 'gray');
+
     el.innerHTML = `
       <div class="wa-health-grid">
-        ${_healthItem('bi-toggle-on', 'Motor WA', d.marketing_activo ? 'Activo' : 'DESACTIVADO', d.marketing_activo ? 'ok' : 'err')}
-        ${_healthItem('bi-currency-exchange', 'Tipo de Cambio', tc.info || '—', tc.disponible ? 'ok' : 'err')}
-        ${_healthItem('bi-key-fill', 'SYNC_API_KEY', d.sync_key_configurada ? 'Configurada' : 'NO CONFIGURADA', d.sync_key_configurada ? 'ok' : 'warn')}
-        ${_healthItem('bi-bookmark-x', 'Reservas Huérfanas', _fmt(d.reservas_huerfanas), d.reservas_huerfanas > 0 ? 'warn' : 'ok')}
+        ${_healthItem('bi-toggle-on', 'Motor WA', motorLabel, motorState)}
+        ${_healthItem('bi-currency-exchange', 'Tipo de Cambio', tcLabel, tcState)}
+        ${_healthItem('bi-key-fill', 'SYNC_API_KEY',
+           d.sync_key_configurada ? 'Configurada' : 'No configurada',
+           d.sync_key_configurada ? 'ok' : 'warn')}
+        ${_healthItem('bi-bookmark-x', 'Reservas huérfanas', _fmt(d.reservas_huerfanas),
+           d.reservas_huerfanas > 0 ? 'warn' : 'ok')}
       </div>
+      ${tc.compra || tc.venta ? `
+      <div class="wa-panel" style="margin-top:16px">
+        <div class="wa-panel-header"><span class="wa-panel-title">Tipo de Cambio Datatec</span></div>
+        <div class="wa-panel-body">
+          <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+            ${_infoRow('Compra', tc.compra != null ? _fmt(tc.compra, 4) : '—')}
+            ${_infoRow('Venta', tc.venta != null ? _fmt(tc.venta, 4) : '—')}
+            ${_infoRow('Fuente', tc.fuente || '—')}
+            ${_infoRow('Actualizado', tc.actualizado_en ? new Date(tc.actualizado_en).toLocaleString('es-PE') : '—')}
+            ${_infoRow('Antigüedad', tc.antiguedad_min != null ? tc.antiguedad_min + ' min' : '—')}
+            ${_infoRow('Estado TC', tc.estado ? tc.estado.replace(/_/g,' ') : '—')}
+          </div>
+        </div>
+      </div>` : ''}
       <div class="wa-panel" style="margin-top:16px">
         <div class="wa-panel-header"><span class="wa-panel-title">Información del Despliegue</span></div>
         <div class="wa-panel-body">
@@ -1151,8 +1216,14 @@ function _kpi(label, value, sub, color) {
   </div>`;
 }
 function _lockEstado(estado) {
-  const map = { completado:'✓', en_progreso:'▶', en_curso:'▶', sin_ejecucion:'·' };
-  return map[estado] || (estado || '·');
+  const map = {
+    completado:   '✓',
+    en_progreso:  '▶',
+    en_curso:     '▶',
+    sin_ejecucion:'Sin jornada',
+    null:         '—',
+  };
+  return map[estado] || (estado || '—');
 }
 
 function _estadoBanner(est) {
@@ -1178,20 +1249,42 @@ function _estadoBanner(est) {
 function _motorFactoresHtml(est) {
   if (!est || !est.ok) return '<p style="color:var(--wa-text-3);font-size:12px">Estado no verificable.</p>';
   const f = est.factores || {};
+
+  // Cuando marketing está desactivado por variable de entorno, solo mostrar ese factor
+  if (est.estado === 'marketing_deshabilitado') {
+    return `<div style="padding:8px 0">
+      <div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--wa-border-2)">
+        <span style="font-size:12px;color:var(--wa-text-3)">Marketing WA</span>
+        <span class="wa-chip wa-chip-red" style="font-size:10px">Desactivado</span>
+      </div>
+      <p style="font-size:11px;color:var(--wa-text-4);margin-top:8px;line-height:1.5">
+        WA_MARKETING_ENABLED=false — el motor no envía mensajes.<br>
+        Los demás factores no se evalúan mientras el kill switch esté activo.
+      </p>
+    </div>`;
+  }
+
   const items = [
-    ['Marketing WA', f.marketing_habilitado, f.marketing_habilitado ? 'ok' : 'err'],
-    ['Pausa activa', !f.pausa_activa, !f.pausa_activa ? 'ok' : 'warn'],
-    ['Suscriptores', f.suscriptores_autorizados > 0, `${_fmt(f.suscriptores_autorizados)} autorizados`],
-    ['Presupuesto', (f.saldo_disponible_soles || 0) > 0, _fmtS(f.saldo_disponible_soles)],
-    ['Día laborable', f.es_dia_laborable, f.es_dia_laborable ? 'ok' : 'gray'],
-    ['Ventana horaria', f.en_ventana_horaria, f.ventana || '—'],
-    ['Grupo', null, f.grupo_hoy || '—'],
+    ['Marketing WA',    f.marketing_habilitado,
+      f.marketing_habilitado ? 'Activo' : 'Desactivado'],
+    ['Pausa comercial', !f.pausa_activa,
+      f.pausa_activa ? 'Pausada' : 'Sin pausa'],
+    ['Suscriptores',    f.suscriptores_autorizados > 0,
+      f.suscriptores_autorizados != null ? `${_fmt(f.suscriptores_autorizados)} autorizados` : '—'],
+    ['Presupuesto',     (f.saldo_disponible_soles || 0) > 0,
+      f.saldo_disponible_soles != null ? _fmtS(f.saldo_disponible_soles) : '—'],
+    ['Día laborable',   f.es_dia_laborable,
+      f.es_dia_laborable != null ? (f.es_dia_laborable ? 'Sí' : 'No') : '—'],
+    ['Ventana horaria', f.en_ventana_horaria,
+      f.ventana || '—'],
+    ['Grupo programado', null,
+      f.grupo_hoy || '—'],
   ];
   return items.map(([label, bool, disp]) => `
     <div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--wa-border-2)">
       <span style="font-size:12px;color:var(--wa-text-3)">${label}</span>
       <span class="wa-chip wa-chip-${bool === true ? 'green' : bool === false ? 'red' : 'gray'}" style="font-size:10px">
-        ${typeof disp === 'string' ? disp : (bool ? 'Sí' : bool === false ? 'No' : '—')}
+        ${disp}
       </span>
     </div>`).join('');
 }
@@ -1248,6 +1341,21 @@ function _topErroresHtml(errores) {
       `<tr><td><code>${e.code}</code></td><td>${_fmt(e.n)}</td></tr>`
     ).join('')}</tbody>
   </table>`;
+}
+
+function _jornadasMotorNuevoHtml(jornadas) {
+  return jornadas.map(j => `
+    <div class="wa-jornada-row" onclick="WA.Views._showJornadaModal('${j.fecha}')"
+         style="cursor:pointer;padding:10px 0;border-bottom:1px solid var(--wa-border-2);display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <div style="font-size:12px;font-weight:600;color:var(--wa-text)">${_fmtDate(j.fecha + 'T00:00:00')}</div>
+        <div style="font-size:11px;color:var(--wa-text-3)">Worker: ${j.worker_id || '—'}</div>
+      </div>
+      <div style="text-align:right">
+        ${_chip(_lockEstadoLabel(j.estado), j.estado === 'completado' ? 'green' : 'amber')}
+        ${j.enviados != null ? `<div style="font-size:11px;color:var(--wa-text-3);margin-top:4px">${_fmt(j.enviados)} enviados</div>` : ''}
+      </div>
+    </div>`).join('');
 }
 
 function _jornadasListHtml(dias) {
@@ -1354,19 +1462,19 @@ function _mecanismosHtml(mecan) {
 /* Config form helpers */
 function _cfgFieldsHtml(cfg, histItems, editable) {
   const defs = {
-    volumen_inicial:             ['Volumen inicial (msgs/día)', 'number', 'Mensajes a enviar por jornada'],
-    capacidad_diaria_max:        ['Capacidad diaria máx.', 'number', 'Tope absoluto por jornada'],
-    frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos'],
-    max_contactos_sin_respuesta: ['Máx. sin respuesta', 'number', 'Antes de activar descanso'],
-    descanso_dias:               ['Días de descanso', 'number', 'Período de descanso post-máx'],
-    dias_operativos:             ['Días operativos', 'text', 'ej: 1,2,3,4,5 (Lun-Vie)'],
-    ventana_inicio:              ['Ventana inicio', 'text', 'HH:MM ej: 09:30'],
-    ventana_fin:                 ['Ventana fin', 'text', 'HH:MM ej: 17:30'],
-    presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado para el mes'],
-    tarifa_referencia_usd:       ['Tarifa referencia (USD/msg)', 'number', 'Referencia Meta API'],
-    costo_por_mensaje:           ['Costo por mensaje (S/)', 'number', 'Calculado automáticamente'],
+    volumen_inicial:             ['Volumen inicial diario', 'number', 'Mensajes a enviar por jornada'],
+    capacidad_diaria_max:        ['Capacidad diaria máxima', 'number', 'Tope absoluto por jornada'],
+    frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos al mismo número'],
+    max_contactos_sin_respuesta: ['Máx. intentos sin respuesta', 'number', 'Intentos antes de activar período de descanso'],
+    descanso_dias:               ['Días de descanso', 'number', 'Pausa automática tras superar máx. intentos'],
+    dias_operativos:             ['Días operativos', 'text', 'Días activos: 1=Lun … 5=Vie (ej: 1,2,3,4,5)'],
+    ventana_inicio:              ['Ventana de envío — inicio', 'text', 'Hora de inicio HH:MM (ej: 09:30)'],
+    ventana_fin:                 ['Ventana de envío — fin', 'text', 'Hora de cierre HH:MM (ej: 17:30)'],
+    presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado al período en soles'],
+    tarifa_referencia_usd:       ['Tarifa Meta API (USD/msg)', 'number', 'Tarifa de referencia Meta para Perú'],
+    tipo_cambio_presupuesto:     ['Tipo de cambio presupuestal', 'number', 'T/C USD→PEN usado para calcular costo'],
   };
-  return Object.entries(defs).map(([key, [label, type, hint]]) => {
+  const rows = Object.entries(defs).map(([key, [label, type, hint]]) => {
     const item = cfg[key];
     const val = item && item.valor !== undefined ? item.valor : '';
     const hist = histItems.find(h => h.clave === key);
@@ -1388,7 +1496,20 @@ function _cfgFieldsHtml(cfg, histItems, editable) {
         : `<span class="wa-chip wa-chip-gray" style="font-size:11px">${val !== '' ? val : '—'}</span>`
       }
     </div>`;
-  }).join('');
+  });
+  // Costo por mensaje — siempre de solo lectura (derivado: tarifa × T/C)
+  const tarifa = (cfg.tarifa_referencia_usd && cfg.tarifa_referencia_usd.valor) || 0.0703;
+  const tc     = (cfg.tipo_cambio_presupuesto && cfg.tipo_cambio_presupuesto.valor) || 3.75;
+  const costoD = (tarifa * tc).toFixed(4);
+  rows.push(`<div class="wa-config-row wa-config-row-edit">
+    <div class="wa-config-info">
+      <div class="wa-config-key">costo_por_mensaje</div>
+      <div class="wa-config-desc">Costo por mensaje (S/) <span style="color:var(--wa-text-4)">Derivado: tarifa × T/C — solo lectura</span></div>
+      <div style="font-size:10px;color:var(--wa-text-4)">${tarifa} USD × ${tc} = S/ ${costoD}</div>
+    </div>
+    <span class="wa-chip wa-chip-blue" style="font-size:11px">S/ ${costoD}</span>
+  </div>`);
+  return rows.join('');
 }
 
 function _capacidadHtml(cfg) {

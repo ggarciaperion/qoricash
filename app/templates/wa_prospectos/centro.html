@@ -26,9 +26,9 @@
       <div>
         <div class="wa-header-title">Centro de Campañas — WhatsApp</div>
         <div class="wa-header-sub">
-          Motor Comercial Fase 2 · {{ wa_fecha_hoy }}
+          {{ wa_fecha_hoy }}
           {% if not wa_marketing_on %}
-          &nbsp;<span style="color:#DC2626;font-weight:700">WA_MARKETING_ENABLED=false</span>
+          &nbsp;<span style="color:#DC2626;font-weight:700">— Marketing desactivado</span>
           {% endif %}
         </div>
       </div>

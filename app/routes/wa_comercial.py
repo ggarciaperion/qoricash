@@ -587,10 +587,27 @@ def dashboard_campanas():
     from app.models.wa_campana_prospecto import WaCampanaProspecto
     from sqlalchemy import func
 
-    total     = WaCampanaProspecto.query.count()
-    enviados  = WaCampanaProspecto.query.filter_by(estado='enviado').count()
-    fallidos  = WaCampanaProspecto.query.filter_by(estado='fallido').count()
-    pendientes= WaCampanaProspecto.query.filter_by(estado='pendiente').count()
+    # ── Contadores por estado ─────────────────────────────────────────────────
+    total      = WaCampanaProspecto.query.count()
+    enviados   = WaCampanaProspecto.query.filter_by(estado='enviado').count()
+    entregados = WaCampanaProspecto.query.filter_by(estado='entregado').count()
+    leidos     = WaCampanaProspecto.query.filter_by(estado='leido').count()
+    respondidos= WaCampanaProspecto.query.filter_by(estado='respondido').count()
+    fallidos   = WaCampanaProspecto.query.filter_by(estado='fallido').count()
+    pendientes = WaCampanaProspecto.query.filter_by(estado='pendiente').count()
+
+    # intentos = todos los que salieron del estado pendiente
+    intentos   = total - pendientes
+    # entrega confirmada = entregado + leido + respondido
+    con_entrega = entregados + leidos + respondidos
+    # mensajes salientes = enviados + entregados + leidos + respondidos + fallidos
+    mensajes_salientes = enviados + entregados + leidos + respondidos + fallidos
+
+    tasa_exito    = round(con_entrega / mensajes_salientes * 100, 1) if mensajes_salientes else None
+    tasa_entrega  = round(con_entrega / mensajes_salientes * 100, 1) if mensajes_salientes else None
+    tasa_lectura  = round(leidos / con_entrega * 100, 1) if con_entrega else None
+    tasa_respuesta= round(respondidos / con_entrega * 100, 1) if con_entrega else None
+    tasa_fallo    = round(fallidos / mensajes_salientes * 100, 1) if mensajes_salientes else None
 
     top_errores = db.session.query(
         WaCampanaProspecto.meta_error_code,
@@ -601,15 +618,54 @@ def dashboard_campanas():
         func.count().desc()
     ).limit(5).all()
 
+    # ── Jornadas del motor nuevo (WaScheduleLock) ─────────────────────────────
+    from app.models.wa_group import WaScheduleLock
+    from datetime import timedelta
+    hoy = now_peru()
+    fecha_desde = (hoy - timedelta(days=30)).date()
+    locks_recientes = WaScheduleLock.query.filter(
+        WaScheduleLock.fecha >= fecha_desde
+    ).order_by(WaScheduleLock.fecha.desc()).limit(30).all()
+
+    jornadas_motor_nuevo = [
+        {
+            'fecha':     str(lk.fecha),
+            'estado':    lk.estado,
+            'enviados':  lk.enviados,
+            'excluidos': lk.excluidos,
+            'worker_id': lk.worker_id,
+        }
+        for lk in locks_recientes if lk.estado
+    ]
+
     return jsonify({
         'ok': True,
         'totales': {
-            'total': total, 'enviados': enviados,
-            'fallidos': fallidos, 'pendientes': pendientes,
+            'total':       total,
+            'enviados':    enviados,    # pendiente de entrega
+            'entregados':  entregados,
+            'leidos':      leidos,
+            'respondidos': respondidos,
+            'fallidos':    fallidos,
+            'pendientes':  pendientes,
         },
-        'tasa_exito': round(enviados / total * 100, 1) if total else 0,
+        'tasas': {
+            'tasa_entrega':   tasa_entrega,
+            'tasa_lectura':   tasa_lectura,
+            'tasa_respuesta': tasa_respuesta,
+            'tasa_fallo':     tasa_fallo,
+        },
+        # Alias legacy para compatibilidad con frontend existente
+        'tasa_exito': tasa_exito,
         'top_errores_meta': [{'code': c, 'n': n} for c, n in top_errores],
-        'nota': 'entregados/leidos/respondidos requieren webhook de estado Meta',
+        'jornadas_motor_nuevo': jornadas_motor_nuevo,
+        'nota_denominadores': (
+            'tasa_entrega = (entregados+leidos+respondidos) / mensajes_salientes. '
+            'tasa_lectura = leidos / con_entrega. '
+            'tasa_respuesta = respondidos / con_entrega. '
+            'Los 831 registros históricos son del motor anterior (WaCampanaProspecto). '
+            'Las jornadas recientes corresponden al motor nuevo (WaScheduleLock).'
+        ),
     })
 
 
@@ -720,6 +776,8 @@ def dashboard_presupuesto():
 
     costo_msg = float(budget_svc.costo_por_mensaje_soles())
     capacidad = WaCommercialConfig.get('capacidad_diaria_max') or 300
+    tarifa_usd = float(WaCommercialConfig.get('tarifa_referencia_usd') or 0.0703)
+    tc_pres    = float(WaCommercialConfig.get('tipo_cambio_presupuesto') or 3.75)
 
     return jsonify({
         'ok': True,
@@ -727,6 +785,8 @@ def dashboard_presupuesto():
         'capacidad_diaria_max': capacidad,
         'mensajes_mes_teorico': capacidad * 20,
         'costo_mes_teorico_soles': round(costo_msg * capacidad * 20, 2),
+        'tarifa_referencia_usd': tarifa_usd,
+        'tipo_cambio_presupuesto': tc_pres,
         'periodos': meses,
     })
 
@@ -779,16 +839,38 @@ def dashboard_salud():
     marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
 
     tc_ok = False
-    tc_info = 'no_verificado'
+    tc_data = {'disponible': False, 'info': 'No verificado'}
     try:
         from app.models.datatec_rate import DatatecRate
         ultimo_tc = DatatecRate.query.order_by(DatatecRate.id.desc()).first()
         if ultimo_tc:
-            freshness = (hoy - ultimo_tc.created_at).total_seconds() / 60
-            tc_ok   = freshness < 45
-            tc_info = f'{freshness:.0f}min — {"OK" if tc_ok else "STALE"}'
+            antiguedad_min = (hoy - ultimo_tc.updated_at).total_seconds() / 60
+            tc_ok = antiguedad_min < 45
+            if tc_ok:
+                estado_str = 'disponible'
+            elif antiguedad_min < 1440:
+                estado_str = 'desactualizado'
+            else:
+                estado_str = 'sin_informacion'
+            tc_data = {
+                'disponible':   tc_ok,
+                'compra':       float(ultimo_tc.compra)       if ultimo_tc.compra else None,
+                'venta':        float(ultimo_tc.venta)        if ultimo_tc.venta  else None,
+                'fuente':       'DatatecRate',
+                'actualizado_en': ultimo_tc.updated_at.isoformat() if ultimo_tc.updated_at else None,
+                'antiguedad_min': round(antiguedad_min, 1),
+                'estado':       estado_str,
+                'info':         (
+                    f'Compra {float(ultimo_tc.compra):.4f} · Venta {float(ultimo_tc.venta):.4f}'
+                    if ultimo_tc.compra else 'Sin cotización'
+                ),
+            }
+        else:
+            tc_data = {'disponible': False, 'info': 'Sin cotización registrada', 'estado': 'sin_informacion'}
     except Exception as e:
-        tc_info = f'error: {type(e).__name__}'
+        tc_data = {'disponible': False, 'info': 'No disponible', 'estado': 'sin_informacion',
+                   'error_interno': type(e).__name__}
+        log.warning('[salud] Error leyendo DatatecRate: %s', type(e).__name__)
 
     from datetime import timedelta
     huerfanas = 0
@@ -808,7 +890,7 @@ def dashboard_salud():
         'ok': True,
         'timestamp': hoy.isoformat(),
         'marketing_activo': marketing_on,
-        'tipo_cambio': {'disponible': tc_ok, 'info': tc_info},
+        'tipo_cambio': tc_data,
         'reservas_huerfanas': huerfanas,
         'sync_key_configurada': sync_key_ok,
         'flask_sha': os.environ.get('RENDER_GIT_COMMIT', 'local')[:8],
