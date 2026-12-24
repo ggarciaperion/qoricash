@@ -791,7 +791,7 @@ const Views = {
         <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sp" ${d.page<=1?'disabled':''}>
           <i class="bi bi-chevron-left"></i>
         </button>
-        <span style="font-size:12px;color:var(--wa-text-3)">Pág. ${d.page}/${d.pages}</span>
+        <span style="font-size:12px;color:var(--wa-text-3)">Pág. ${d.page || 1}/${d.pages || 1}</span>
         <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sn"
                 ${d.page>=d.pages?'disabled':''}>
           <i class="bi bi-chevron-right"></i>
@@ -1462,19 +1462,19 @@ function _mecanismosHtml(mecan) {
 /* Config form helpers */
 function _cfgFieldsHtml(cfg, histItems, editable) {
   const defs = {
-    volumen_inicial:             ['Volumen inicial (msgs/día)', 'number', 'Mensajes a enviar por jornada'],
-    capacidad_diaria_max:        ['Capacidad diaria máx.', 'number', 'Tope absoluto por jornada'],
-    frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos'],
-    max_contactos_sin_respuesta: ['Máx. sin respuesta', 'number', 'Antes de activar descanso'],
-    descanso_dias:               ['Días de descanso', 'number', 'Período de descanso post-máx'],
-    dias_operativos:             ['Días operativos', 'text', 'ej: 1,2,3,4,5 (Lun-Vie)'],
-    ventana_inicio:              ['Ventana inicio', 'text', 'HH:MM ej: 09:30'],
-    ventana_fin:                 ['Ventana fin', 'text', 'HH:MM ej: 17:30'],
-    presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado para el mes'],
-    tarifa_referencia_usd:       ['Tarifa referencia (USD/msg)', 'number', 'Referencia Meta API'],
-    costo_por_mensaje:           ['Costo por mensaje (S/)', 'number', 'Calculado automáticamente'],
+    volumen_inicial:             ['Volumen inicial diario', 'number', 'Mensajes a enviar por jornada'],
+    capacidad_diaria_max:        ['Capacidad diaria máxima', 'number', 'Tope absoluto por jornada'],
+    frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos al mismo número'],
+    max_contactos_sin_respuesta: ['Máx. intentos sin respuesta', 'number', 'Intentos antes de activar período de descanso'],
+    descanso_dias:               ['Días de descanso', 'number', 'Pausa automática tras superar máx. intentos'],
+    dias_operativos:             ['Días operativos', 'text', 'Días activos: 1=Lun … 5=Vie (ej: 1,2,3,4,5)'],
+    ventana_inicio:              ['Ventana de envío — inicio', 'text', 'Hora de inicio HH:MM (ej: 09:30)'],
+    ventana_fin:                 ['Ventana de envío — fin', 'text', 'Hora de cierre HH:MM (ej: 17:30)'],
+    presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado al período en soles'],
+    tarifa_referencia_usd:       ['Tarifa Meta API (USD/msg)', 'number', 'Tarifa de referencia Meta para Perú'],
+    tipo_cambio_presupuesto:     ['Tipo de cambio presupuestal', 'number', 'T/C USD→PEN usado para calcular costo'],
   };
-  return Object.entries(defs).map(([key, [label, type, hint]]) => {
+  const rows = Object.entries(defs).map(([key, [label, type, hint]]) => {
     const item = cfg[key];
     const val = item && item.valor !== undefined ? item.valor : '';
     const hist = histItems.find(h => h.clave === key);
@@ -1496,7 +1496,20 @@ function _cfgFieldsHtml(cfg, histItems, editable) {
         : `<span class="wa-chip wa-chip-gray" style="font-size:11px">${val !== '' ? val : '—'}</span>`
       }
     </div>`;
-  }).join('');
+  });
+  // Costo por mensaje — siempre de solo lectura (derivado: tarifa × T/C)
+  const tarifa = (cfg.tarifa_referencia_usd && cfg.tarifa_referencia_usd.valor) || 0.0703;
+  const tc     = (cfg.tipo_cambio_presupuesto && cfg.tipo_cambio_presupuesto.valor) || 3.75;
+  const costoD = (tarifa * tc).toFixed(4);
+  rows.push(`<div class="wa-config-row wa-config-row-edit">
+    <div class="wa-config-info">
+      <div class="wa-config-key">costo_por_mensaje</div>
+      <div class="wa-config-desc">Costo por mensaje (S/) <span style="color:var(--wa-text-4)">Derivado: tarifa × T/C — solo lectura</span></div>
+      <div style="font-size:10px;color:var(--wa-text-4)">${tarifa} USD × ${tc} = S/ ${costoD}</div>
+    </div>
+    <span class="wa-chip wa-chip-blue" style="font-size:11px">S/ ${costoD}</span>
+  </div>`);
+  return rows.join('');
 }
 
 function _capacidadHtml(cfg) {

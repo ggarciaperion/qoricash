@@ -12,6 +12,7 @@ Feriados fijos (año cualquiera):
   10-08  Combate de Angamos
   11-01  Todos los Santos
   12-08  Inmaculada Concepción
+  12-09  Batalla de Ayacucho (Ley 31381)
   12-25  Navidad
 
 Feriados variables (Semana Santa, calculados por año):
@@ -38,6 +39,7 @@ _FIJOS = [
     (10, 8),   # Combate de Angamos
     (11, 1),   # Todos los Santos
     (12, 8),   # Inmaculada Concepción
+    (12, 9),   # Batalla de Ayacucho (Ley 31381)
     (12, 25),  # Navidad
 ]
 
