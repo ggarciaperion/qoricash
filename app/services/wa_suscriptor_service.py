@@ -43,9 +43,11 @@ from app.utils.formatters import now_peru
 
 log = logging.getLogger(__name__)
 
-# OTP
-OTP_LENGTH = 6
-OTP_TTL_MIN = 15
+# OTP hardening constants (OBJ 3)
+OTP_LENGTH         = 6
+OTP_TTL_MIN        = 5    # OTP válido por 5 minutos (reducido de 15 según requerimiento)
+OTP_MAX_INTENTOS   = 5    # máximo intentos por OTP antes de invalidar
+OTP_RESEND_SEG     = 60   # espera mínima entre reenvíos (segundos)
 
 
 # ── Helpers internos ──────────────────────────────────────────────────────────
@@ -117,8 +119,13 @@ def crear_suscriptor(
             nuevo = False
         elif sus.estado in ('activo', 'en_evaluacion', 'pendiente_verificacion'):
             # Ya activo — solo actualizar preferencia
-            sus.frecuencia = frecuencia
-            sus.nombre     = nombre or sus.nombre
+            # OBJ 4: registrar cambio de frecuencia en historial
+            if frecuencia != sus.frecuencia:
+                _transicion(sus, sus.estado, actor='web:cambio_preferencia',
+                            motivo=f'Frecuencia actualizada: {sus.frecuencia} → {frecuencia}',
+                            datos_extra=f'{{"frec_anterior":"{sus.frecuencia}","frec_nueva":"{frecuencia}"}}')
+                sus.frecuencia = frecuencia
+            sus.nombre = nombre or sus.nombre
             db.session.flush()
             return {'ok': True, 'suscriptor_id': sus.id,
                     'otp_codigo': None, 'nuevo': False,
@@ -152,20 +159,58 @@ def crear_suscriptor(
                     motivo='Suscripción nueva desde formulario')
         nuevo = True
 
+    # Verificar cooldown de reenvío (OBJ 3)
+    if sus.otp_ultimo_envio:
+        seg_desde_envio = (now_peru() - sus.otp_ultimo_envio).total_seconds()
+        if seg_desde_envio < OTP_RESEND_SEG:
+            espera = int(OTP_RESEND_SEG - seg_desde_envio)
+            db.session.flush()
+            return {'ok': True, 'suscriptor_id': sus.id, 'otp_codigo': None,
+                    'nuevo': nuevo, 'cooldown': True,
+                    'mensaje': f'Espera {espera}s antes de solicitar un nuevo código.'}
+
     # Generar OTP para verificación del número
     otp = _generar_otp()
-    sus.otp_codigo    = otp
-    sus.otp_expira_en = now_peru() + timedelta(minutes=OTP_TTL_MIN)
+    sus.otp_codigo     = otp
+    sus.otp_expira_en  = now_peru() + timedelta(minutes=OTP_TTL_MIN)
     sus.otp_verificado = False
+    sus.otp_intentos   = 0
+    sus.otp_ultimo_envio = now_peru()
     db.session.flush()
 
-    log.info('[suscriptor] R1 numero=%s nuevo=%s estado=%s', numero, nuevo, sus.estado)
-    return {'ok': True, 'suscriptor_id': sus.id, 'otp_codigo': otp, 'nuevo': nuevo}
+    # OBJ 3: Entregar OTP via adaptador (nunca loguear el código)
+    from app.services.wa_otp_delivery import get_adapter
+    adapter = get_adapter()
+    # numero_e164: agregar prefijo +51 si no tiene código de país
+    numero_e164 = numero if numero.startswith('+') else f'+51{numero}'
+    delivery = adapter.enviar(numero_e164, otp)
+
+    # Si el proveedor no está configurado, marcar pero no activar flujo
+    if not delivery.ok:
+        # Limpiar OTP generado — no sirve si no fue entregado
+        sus.otp_codigo    = None
+        sus.otp_expira_en = None
+        db.session.flush()
+        return {
+            'ok': False,
+            'suscriptor_id': sus.id,
+            'otp_codigo': None,
+            'nuevo': nuevo,
+            'estado_otp': delivery.estado,
+            'error': delivery.mensaje,
+        }
+
+    log.info('[suscriptor] R1 numero=...%s nuevo=%s estado=%s otp_entregado=True',
+             numero[-4:], nuevo, sus.estado)
+    return {'ok': True, 'suscriptor_id': sus.id, 'otp_codigo': None,
+            'nuevo': nuevo, 'otp_entregado': True}
 
 
 def verificar_otp(numero: str, codigo: str) -> dict:
     """
     R2 — Verifica OTP del número WA.
+    OBJ 3: max 5 intentos; invalida OTP tras agotar intentos.
+    El código se invalida inmediatamente tras verificación exitosa.
     Retorna {'ok': True/False, 'suscriptor_id': int, 'error': str|None}
     """
     sus = WaSuscriptor.query.filter_by(numero=numero).first()
@@ -173,21 +218,43 @@ def verificar_otp(numero: str, codigo: str) -> dict:
         return {'ok': False, 'error': 'Suscriptor no encontrado'}
     if sus.otp_verificado:
         return {'ok': True, 'suscriptor_id': sus.id, 'ya_verificado': True}
-    if sus.otp_codigo != codigo:
-        return {'ok': False, 'error': 'Código incorrecto'}
+    if not sus.otp_codigo:
+        return {'ok': False, 'error': 'No hay código pendiente. Solicita uno nuevo.'}
+
+    # Verificar expiración antes de consumir intento
     if sus.otp_expira_en and now_peru() > sus.otp_expira_en:
+        sus.otp_codigo    = None
+        sus.otp_intentos  = 0
+        db.session.flush()
         return {'ok': False, 'error': 'Código expirado. Solicita uno nuevo.'}
 
+    # Verificar máximo de intentos (OBJ 3)
+    if (sus.otp_intentos or 0) >= OTP_MAX_INTENTOS:
+        sus.otp_codigo    = None
+        sus.otp_intentos  = 0
+        db.session.flush()
+        return {'ok': False, 'error': 'Demasiados intentos fallidos. Solicita un nuevo código.'}
+
+    # Incrementar intento ANTES de verificar (protección contra timing attacks)
+    sus.otp_intentos = (sus.otp_intentos or 0) + 1
+
+    if sus.otp_codigo != codigo:
+        db.session.flush()
+        restantes = OTP_MAX_INTENTOS - sus.otp_intentos
+        return {'ok': False, 'error': f'Código incorrecto. Intentos restantes: {restantes}'}
+
+    # Verificación exitosa — invalidar OTP inmediatamente (OBJ 3: uso único)
     sus.otp_verificado = True
-    sus.otp_codigo     = None
+    sus.otp_codigo     = None   # invalidar tras uso
     sus.otp_expira_en  = None
+    sus.otp_intentos   = 0
 
     if sus.estado == 'pendiente_verificacion':
         _transicion(sus, 'en_evaluacion', actor='web:otp',
                     motivo='OTP verificado — en espera de operación completada')
 
     db.session.flush()
-    log.info('[suscriptor] R2 numero=%s → en_evaluacion', numero)
+    log.info('[suscriptor] R2 numero=...%s → en_evaluacion', numero[-4:] if numero else '???')
     return {'ok': True, 'suscriptor_id': sus.id}
 
 
@@ -377,12 +444,14 @@ def buscar_operacion_completada(sus: WaSuscriptor) -> Optional[int]:
               .first())
         return op.id if op else None
 
-    # Buscar client por número de teléfono
+    # Buscar client por número de teléfono — evitar asociación ambigua (OBJ 1)
     numero_limpio = sus.numero.lstrip('+')
-    # El campo phone puede tener múltiples números separados por ';'
-    client = (Client.query
-              .filter(Client.phone.ilike(f'%{numero_limpio[-9:]}%'))
-              .first())
+    sufijo9 = numero_limpio[-9:]
+    # Si múltiples clientes coinciden con el sufijo, no vincular automáticamente
+    matches = (Client.query
+               .filter(Client.phone.ilike(f'%{sufijo9}%'))
+               .all())
+    client = matches[0] if len(matches) == 1 else None
     if not client:
         # Buscar por RUC o DNI si están disponibles
         if sus.ruc:
@@ -414,10 +483,14 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
                   .filter(WaSuscriptor.otp_verificado == True)  # noqa: E712
                   .all())
 
-    activados = fallidos = 0
+    activados = fallidos = omitidos = 0
     for sus in candidatos:
         op_id = buscar_operacion_completada(sus)
         if op_id:
+            # OBJ 1: no activar con la misma operación que ya inició el ciclo vigente
+            if sus.operation_id == op_id:
+                omitidos += 1
+                continue
             res = activar_suscripcion(sus.id, op_id, actor=actor)
             if res.get('ok'):
                 activados += 1
@@ -425,8 +498,9 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
                 fallidos += 1
 
     db.session.flush()
-    log.info('[suscriptor] vincular: activados=%d fallidos=%d', activados, fallidos)
-    return {'ok': True, 'activados': activados, 'fallidos': fallidos}
+    log.info('[suscriptor] vincular: activados=%d fallidos=%d omitidos_misma_op=%d',
+             activados, fallidos, omitidos)
+    return {'ok': True, 'activados': activados, 'fallidos': fallidos, 'omitidos': omitidos}
 
 
 def resumen_suscriptores() -> dict:

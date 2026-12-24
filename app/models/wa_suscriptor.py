@@ -99,9 +99,12 @@ class WaSuscriptor(db.Model):
     frecuencia      = db.Column(db.String(30),  nullable=False, default='semanal')
 
     # Verificación OTP del número WA
-    otp_codigo      = db.Column(db.String(10),  nullable=True)
-    otp_expira_en   = db.Column(db.DateTime,    nullable=True)
-    otp_verificado  = db.Column(db.Boolean,     nullable=False, default=False)
+    otp_codigo       = db.Column(db.String(10),  nullable=True)
+    otp_expira_en    = db.Column(db.DateTime,    nullable=True)
+    otp_verificado   = db.Column(db.Boolean,     nullable=False, default=False)
+    # OTP hardening: intentos + cooldown de reenvío
+    otp_intentos     = db.Column(db.Integer,     nullable=False, default=0)   # intentos contra OTP actual (max 5)
+    otp_ultimo_envio = db.Column(db.DateTime,    nullable=True)               # último envío (cooldown 60s entre reenvíos)
 
     # Consentimiento (texto aprobado y fecha)
     version_texto   = db.Column(db.String(50),  nullable=True)

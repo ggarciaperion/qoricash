@@ -1567,6 +1567,26 @@ def dashboard_suscriptor_ficha(sus_id: int):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  REGISTRAR ENVÍO SUSCRIPTOR (para Worker Fase 3B)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/suscriptores/<int:sus_id>/registrar-envio', methods=['POST'])
+@csrf.exempt
+def suscriptor_registrar_envio(sus_id: int):
+    """POST /wa-prospectos/api/comercial/suscriptores/<id>/registrar-envio — Worker only."""
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+    try:
+        suscriptor_svc.registrar_envio(sus_id)
+        db.session.commit()
+        return jsonify({'ok': True, 'suscriptor_id': sus_id})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[suscriptor_envio] id=%d error=%s', sus_id, e)
+        return jsonify({'ok': False, 'error': 'error interno'}), 500
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  INFO DE MECANISMOS DE SUSCRIPCIÓN (OBJ 4)
 # ══════════════════════════════════════════════════════════════════════════════
 

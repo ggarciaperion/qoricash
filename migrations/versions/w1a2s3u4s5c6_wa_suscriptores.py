@@ -43,9 +43,12 @@ def upgrade():
         sa.Column('frecuencia',   sa.String(30),   nullable=False, server_default='semanal'),
 
         # OTP
-        sa.Column('otp_codigo',       sa.String(10), nullable=True),
-        sa.Column('otp_expira_en',    sa.DateTime(),  nullable=True),
-        sa.Column('otp_verificado',   sa.Boolean(),   nullable=False, server_default=sa.text('false')),
+        sa.Column('otp_codigo',        sa.String(10), nullable=True),
+        sa.Column('otp_expira_en',     sa.DateTime(),  nullable=True),
+        sa.Column('otp_verificado',    sa.Boolean(),   nullable=False, server_default=sa.text('false')),
+        # OTP hardening
+        sa.Column('otp_intentos',     sa.Integer(),   nullable=False, server_default='0'),
+        sa.Column('otp_ultimo_envio', sa.DateTime(),  nullable=True),
 
         # Consentimiento
         sa.Column('version_texto',         sa.String(50), nullable=True),

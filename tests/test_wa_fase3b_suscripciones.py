@@ -48,6 +48,8 @@ os.environ.setdefault('FLASK_CLI_ONLY', 'true')
 os.environ.setdefault('TESTING', 'true')
 os.environ.setdefault('WA_MARKETING_ENABLED', 'false')
 os.environ.setdefault('WA_SUSCRIPCIONES_ACTIVAS', 'true')
+# OBJ 3: habilitar adaptador de prueba — simulación aislada (OTP no se envía)
+os.environ.setdefault('WA_OTP_TEST_MODE', 'true')
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO not in sys.path:
@@ -103,12 +105,20 @@ def svc(app):
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _crea_verificado(svc, numero='+51991000001'):
-    """Crea un suscriptor y verifica el OTP."""
+    """
+    Crea un suscriptor y verifica el OTP.
+    OBJ 3: el OTP no se devuelve en la respuesta — se lee desde DB para tests.
+    Requiere WA_OTP_TEST_MODE=true (TestAdapter).
+    """
+    from app.models.wa_suscriptor import WaSuscriptor
+    from app.extensions import db
     res = svc.crear_suscriptor(numero=numero, nombre='Test SA', canal_origen='web')
-    assert res['ok']
-    otp = res['otp_codigo']
-    ver = svc.verificar_otp(numero, otp)
-    assert ver['ok']
+    assert res.get('ok'), f'crear_suscriptor falló: {res}'
+    # Leer OTP directamente desde DB (simulación de tests)
+    sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+    assert sus.otp_codigo, 'OTP no generado (¿TestAdapter no activo?)'
+    ver = svc.verificar_otp(numero, sus.otp_codigo)
+    assert ver.get('ok'), f'verificar_otp falló: {ver}'
     return res['suscriptor_id']
 
 
@@ -120,11 +130,13 @@ def test_tc01_crear_suscriptor_estado_inicial(app):
         from app.models.wa_suscriptor import WaSuscriptor
         from app.extensions import db
         res = svc.crear_suscriptor(numero='+51991000001', nombre='Empresa SA')
-        assert res['ok']
+        assert res.get('ok'), f'crear_suscriptor falló: {res}'
         sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
         assert sus.estado == 'pendiente_verificacion'
+        # OBJ 3: el OTP existe en DB pero no se devuelve en la respuesta de API
         assert sus.otp_codigo is not None
         assert not sus.otp_verificado
+        assert 'otp_codigo' not in res or res.get('otp_codigo') is None
 
 
 def test_tc02_crear_suscriptor_idempotente(app):
@@ -147,21 +159,29 @@ def test_tc03_verificar_otp_r2(app):
         from app.extensions import db
         numero = '+51991000003'
         res = svc.crear_suscriptor(numero=numero, nombre='X')
-        otp = res['otp_codigo']
+        # Leer OTP desde DB (OBJ 3: no se devuelve en respuesta)
+        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        otp = sus.otp_codigo
         ver = svc.verificar_otp(numero, otp)
         assert ver['ok']
-        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        db.session.refresh(sus)
         assert sus.estado == 'en_evaluacion'
         assert sus.otp_verificado
-        assert sus.otp_codigo is None
+        assert sus.otp_codigo is None   # invalidado tras uso
 
 
 def test_tc04_verificar_otp_codigo_incorrecto(app):
     with app.app_context():
         from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
         numero = '+51991000004'
-        svc.crear_suscriptor(numero=numero, nombre='Y')
-        ver = svc.verificar_otp(numero, '999999')
+        res = svc.crear_suscriptor(numero=numero, nombre='Y')
+        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        assert sus.otp_codigo, 'OTP esperado en DB'
+        # Usar código claramente incorrecto (diferente al generado)
+        wrong = '000000' if sus.otp_codigo != '000000' else '111111'
+        ver = svc.verificar_otp(numero, wrong)
         assert not ver['ok']
         assert 'incorrecto' in ver['error'].lower()
 
@@ -175,10 +195,11 @@ def test_tc05_verificar_otp_expirado(app):
         numero = '+51991000005'
         res = svc.crear_suscriptor(numero=numero, nombre='Z')
         sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        otp_guardado = sus.otp_codigo
         # Forzar expiración
         sus.otp_expira_en = now_peru() - timedelta(minutes=1)
         db.session.commit()
-        ver = svc.verificar_otp(numero, res['otp_codigo'])
+        ver = svc.verificar_otp(numero, otp_guardado)
         assert not ver['ok']
         assert 'expir' in ver['error'].lower()
 

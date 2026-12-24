@@ -410,24 +410,31 @@ def formulario_post():
     )
 
     if not res.get('ok'):
+        estado_otp = res.get('estado_otp', '')
+        if estado_otp == 'proveedor_no_configurado':
+            # OBJ 3: nunca simular verificación exitosa cuando el proveedor no está configurado
+            return _render_form(
+                mensaje=res.get('error', 'El servicio de verificación no está disponible.'),
+                ok=False, numero='', nombre='', ruc='',
+                frecuencia_default=frecuencia,
+            )
         return _render_form(mensaje=res.get('error', 'Error al registrar.'),
                             ok=False, numero=num9, nombre=nombre, ruc=ruc,
                             frecuencia_default=frecuencia)
 
-    if res.get('otp_codigo') is None:
-        # Ya activo, solo se actualizó la preferencia
+    if res.get('cooldown'):
+        return _render_form(paso='otp', mensaje=res.get('mensaje'), ok=False, numero=num9,
+                            otp_ttl=suscriptor_svc.OTP_TTL_MIN)
+
+    if res.get('otp_codigo') is None and not res.get('otp_entregado'):
+        # Ya activo, preferencia actualizada
         return _render_form(paso='exito', ok=True, mensaje=res.get('mensaje'))
 
-    # TODO (producción): Enviar OTP por WA usando motor — aquí solo se devuelve paso=otp
-    # El OTP se pasa al template SOLO en modo desarrollo (WA_SUSCRIPCIONES_ACTIVAS=true)
-    # En producción se enviaría por WA real sin incluirlo en HTML
-    otp_debug = ''
-    if os.environ.get('FLASK_ENV') == 'development':
-        otp_debug = f' (dev: {res["otp_codigo"]})'
-
+    # OTP entregado vía adaptador (Meta WA authentication template)
+    # NUNCA incluir el código en la respuesta HTML (OBJ 3)
     return _render_form(
         paso='otp',
-        mensaje=f'Código enviado a tu WhatsApp.{otp_debug}',
+        mensaje='Código enviado a tu WhatsApp. Válido por 5 minutos.',
         ok=True, numero=num9,
         otp_ttl=suscriptor_svc.OTP_TTL_MIN,
     )
