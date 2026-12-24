@@ -24,9 +24,10 @@ Rutas:
   GET  /wa-prospectos/api/dashboard/prospectos          Tab 4 — Resumen de universo
   GET  /wa-prospectos/api/dashboard/prospectos/lista    Tab 4 — Tabla paginada/filtrable
   GET  /wa-prospectos/api/dashboard/prospectos/<id>     Tab 4 — Ficha individual
-  GET  /wa-prospectos/api/dashboard/suscripciones       Tab 5 — Resumen de consentimientos
-  GET  /wa-prospectos/api/dashboard/suscripciones/lista Tab 5 — Tabla paginada
-  GET  /wa-prospectos/api/dashboard/suscripcion/info    Tab 5 — URL y QR de suscripción
+  GET  /wa-prospectos/api/dashboard/suscripciones          Tab 5 — KPIs suscriptores Fase 3B
+  GET  /wa-prospectos/api/dashboard/suscripciones/lista   Tab 5 — Tabla paginada suscriptores
+  GET  /wa-prospectos/api/dashboard/suscripciones/<id>    Tab 5 — Ficha individual suscriptor
+  GET  /wa-prospectos/api/dashboard/suscripcion/info      Tab 5 — URL y QR de suscripción
   GET  /wa-prospectos/api/dashboard/presupuesto         Tab 6 — Detalle presupuestario
   GET  /wa-prospectos/api/dashboard/conversiones        Tab 7 — Conversiones
   GET  /wa-prospectos/api/dashboard/configuracion       Tab 8 — Configuración actual
@@ -54,7 +55,9 @@ from app.models.wa_budget import WaBudgetPeriod
 from app.models.wa_consent import WaConsent
 from app.models.wa_group import WaGroupAssignment, WaScheduleLock
 from app.models.wa_prospecto_base import WaProspectoBase
+from app.models.wa_suscriptor import WaSuscriptor
 from app.services import wa_consent_service as consent_svc
+from app.services import wa_suscriptor_service as suscriptor_svc
 from app.services import wa_budget_service as budget_svc
 from app.services.wa_commercial_engine import (
     grupo_del_dia, es_dia_laborable, registrar_contacto,
@@ -170,6 +173,10 @@ def update_config():
 
     try:
         WaCommercialConfig.set(clave, valor, usuario=actor)
+        # OBJ 7 — mantener costo_por_mensaje sincronizado si cambia tarifa o TC
+        if clave in ('tarifa_referencia_usd', 'tipo_cambio_presupuesto'):
+            from app.services.wa_budget_service import sync_costo_por_mensaje
+            sync_costo_por_mensaje()
         db.session.commit()
         log.info('[config] %s actualizado por %s', clave, actor)
         return jsonify({'ok': True, 'clave': clave, 'valor': WaCommercialConfig.get(clave)})
@@ -733,26 +740,61 @@ def dashboard_prospectos():
 @wa_comercial_bp.route('/dashboard/suscripciones', methods=['GET'])
 @csrf.exempt
 def dashboard_suscripciones():
-    """Tab 5 — Estado de consentimientos."""
+    """Tab 5 — KPIs de suscriptores Fase 3B + consentimientos."""
     if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     from sqlalchemy import func
-    dist = db.session.query(
+    # Consentimientos legacy (WaConsent)
+    dist_consent = db.session.query(
         WaConsent.estado, func.count().label('n')
     ).filter_by(finalidad='marketing_wa').group_by(WaConsent.estado).all()
+    consent_map = {e: n for e, n in dist_consent}
+
+    # KPIs suscriptores Fase 3B
+    kpis = suscriptor_svc.resumen_suscriptores()
+
+    # Envíos este mes
+    hoy = now_peru()
+    inicio_mes = hoy.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    enviados_mes = db.session.query(func.sum(WaSuscriptor.total_enviados)).scalar() or 0
+    activos_con_envio_mes = WaSuscriptor.query.filter(
+        WaSuscriptor.estado == 'activo',
+        WaSuscriptor.ultimo_envio >= inicio_mes,
+    ).count()
+
+    # Embudo de conversión
+    con_operacion = kpis['con_operacion_vinculada']
+    tasa_activacion = round(con_operacion / kpis['total'] * 100, 1) if kpis['total'] else 0.0
 
     return jsonify({
         'ok': True,
-        'finalidad': 'marketing_wa',
-        'distribucion': {estado: n for estado, n in dist},
-        'total': sum(n for _, n in dist),
-        'canales_activos': ['chatbot_wa', 'web_form', 'email_confirmacion', 'registro_cliente'],
-        'estado_componentes': {
-            'chatbot_wa':          'preparado_sin_activar',
-            'web_form':            'preparado_sin_activar',
-            'email_confirmacion':  'preparado_sin_activar',
-            'registro_cliente':    'preparado_sin_activar',
+        # 9 KPIs para el dashboard
+        'kpis': {
+            'total_suscriptores':          kpis['total'],
+            'activos':                     kpis['activos'],
+            'pendiente_verificacion':      kpis['pendiente_verificacion'],
+            'en_evaluacion':               kpis['en_evaluacion'],
+            'en_descanso':                 kpis['en_descanso'],
+            'pendiente_reactivacion':      kpis['pendiente_reactivacion'],
+            'bajas_voluntarias':           kpis['bajas_voluntarias'],
+            'con_operacion_vinculada':     con_operacion,
+            'tasa_activacion_pct':         tasa_activacion,
+        },
+        'envios': {
+            'total_historico': enviados_mes,
+            'activos_con_envio_este_mes': activos_con_envio_mes,
+        },
+        # Consentimientos legacy (WaConsent marketing_wa)
+        'consent_legacy': {
+            'distribucion': consent_map,
+            'total': sum(consent_map.values()),
+        },
+        'config_ciclo': {
+            'periodo_evaluacion_dias':          WaCommercialConfig.get('periodo_evaluacion_dias'),
+            'periodo_descanso_suscriptor_dias': WaCommercialConfig.get('periodo_descanso_suscriptor_dias'),
+            'max_reactivaciones':               WaCommercialConfig.get('max_reactivaciones'),
+            'frecuencias_disponibles':          WaCommercialConfig.get('frecuencias_disponibles'),
         },
     })
 
@@ -1404,43 +1446,55 @@ def dashboard_prospecto_ficha(prospecto_id):
 @wa_comercial_bp.route('/dashboard/suscripciones/lista', methods=['GET'])
 @csrf.exempt
 def dashboard_suscripciones_lista():
-    """Tab 5 — Tabla paginada de consentimientos de marketing (OBJ 4)."""
+    """Tab 5 — Tabla paginada de suscriptores Fase 3B."""
     if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     page     = max(1, int(request.args.get('page', 1)))
     per_page = min(100, max(10, int(request.args.get('per_page', 25))))
-    estado_f = request.args.get('estado', '').strip()
-    fuente_f = request.args.get('fuente', '').strip()
+    estado_f   = request.args.get('estado', '').strip()
+    frecuencia_f = request.args.get('frecuencia', '').strip()
+    buscar     = request.args.get('q', '').strip()
 
-    q = WaConsent.query.filter_by(finalidad='marketing_wa')
+    q = WaSuscriptor.query
     if estado_f:
         q = q.filter_by(estado=estado_f)
-    if fuente_f:
-        q = q.filter_by(fuente=fuente_f)
+    if frecuencia_f:
+        q = q.filter_by(frecuencia=frecuencia_f)
+    if buscar:
+        like = f'%{buscar}%'
+        q = q.filter(
+            db.or_(WaSuscriptor.nombre.ilike(like),
+                   WaSuscriptor.ruc.ilike(like))
+        )
 
     total = q.count()
-    pag   = q.order_by(WaConsent.id.desc()).paginate(
+    pag   = q.order_by(WaSuscriptor.id.desc()).paginate(
         page=page, per_page=per_page, error_out=False
     )
 
     items = []
-    for c in pag.items:
-        p = WaProspectoBase.query.filter_by(numero=c.numero).first() if c.numero else None
+    for s in pag.items:
         items.append({
-            'uuid':              c.uuid,
-            'numero':            _mask_num(c.numero) if c.numero else None,
-            'empresa':           c.empresa or (p.empresa if p else None),
-            'ruc':               c.ruc or (p.ruc if p else None),
-            'contacto':          p.nombre if p else None,
-            'estado':            c.estado,
-            'fuente':            c.fuente,
-            'version_texto':     c.version_texto,
-            'canal':             c.canal,
-            'fecha_aceptacion':  c.fecha_aceptacion.isoformat() if c.fecha_aceptacion else None,
-            'fecha_revocacion':  c.fecha_revocacion.isoformat()
-                                 if hasattr(c, 'fecha_revocacion') and c.fecha_revocacion else None,
-            'motivo_revocacion': c.motivo_revocacion if hasattr(c, 'motivo_revocacion') else None,
+            'id':              s.id,
+            'uuid':            s.uuid,
+            'numero':          _mask_num(s.numero) if s.numero else None,
+            'nombre':          s.nombre,
+            'email':           s.email,
+            'ruc':             s.ruc,
+            'estado':          s.estado,
+            'frecuencia':      s.frecuencia,
+            'frecuencia_label': s.frecuencia_label,
+            'otp_verificado':  s.otp_verificado,
+            'ciclo_actual':    s.ciclo_actual,
+            'ciclo_vence_en':  s.ciclo_vence_en.isoformat() if s.ciclo_vence_en else None,
+            'descanso_hasta':  s.descanso_hasta.isoformat() if s.descanso_hasta else None,
+            'reactivaciones':  s.reactivaciones,
+            'ultimo_envio':    s.ultimo_envio.isoformat() if s.ultimo_envio else None,
+            'total_enviados':  s.total_enviados,
+            'operation_id':    s.operation_id,
+            'canal_origen':    s.canal_origen,
+            'creado_en':       s.creado_en.isoformat() if s.creado_en else None,
         })
 
     return jsonify({
@@ -1448,8 +1502,67 @@ def dashboard_suscripciones_lista():
         'total': total,
         'page': page,
         'per_page': per_page,
-        'pages': (total + per_page - 1) // per_page,
+        'pages': max(1, (total + per_page - 1) // per_page),
         'items': items,
+    })
+
+
+@wa_comercial_bp.route('/dashboard/suscripciones/<int:sus_id>', methods=['GET'])
+@csrf.exempt
+def dashboard_suscriptor_ficha(sus_id: int):
+    """Tab 5 — Ficha individual de suscriptor con historial."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    sus = db.session.get(WaSuscriptor, sus_id)
+    if not sus:
+        return jsonify({'ok': False, 'error': 'Suscriptor no encontrado'}), 404
+
+    historial = [
+        {
+            'estado_anterior': h.estado_anterior,
+            'estado_nuevo':    h.estado_nuevo,
+            'actor':           h.actor,
+            'motivo':          h.motivo,
+            'creado_en':       h.creado_en.isoformat() if h.creado_en else None,
+        }
+        for h in sus.historial.order_by(None).order_by(
+            db.desc('creado_en')
+        ).limit(50)
+    ]
+
+    return jsonify({
+        'ok': True,
+        'suscriptor': {
+            'id':              sus.id,
+            'uuid':            sus.uuid,
+            'numero':          _mask_num(sus.numero),
+            'nombre':          sus.nombre,
+            'email':           sus.email,
+            'ruc':             sus.ruc,
+            'dni':             sus.dni,
+            'estado':          sus.estado,
+            'frecuencia':      sus.frecuencia,
+            'frecuencia_label': sus.frecuencia_label,
+            'otp_verificado':  sus.otp_verificado,
+            'version_texto':   sus.version_texto,
+            'fecha_consentimiento': sus.fecha_consentimiento.isoformat()
+                                    if sus.fecha_consentimiento else None,
+            'ciclo_actual':    sus.ciclo_actual,
+            'ciclo_inicio_en': sus.ciclo_inicio_en.isoformat() if sus.ciclo_inicio_en else None,
+            'ciclo_vence_en':  sus.ciclo_vence_en.isoformat() if sus.ciclo_vence_en else None,
+            'descanso_hasta':  sus.descanso_hasta.isoformat() if sus.descanso_hasta else None,
+            'reactivaciones':  sus.reactivaciones,
+            'ultimo_envio':    sus.ultimo_envio.isoformat() if sus.ultimo_envio else None,
+            'total_enviados':  sus.total_enviados,
+            'operation_id':    sus.operation_id,
+            'client_id':       sus.client_id,
+            'prospecto_id':    sus.prospecto_id,
+            'canal_origen':    sus.canal_origen,
+            'creado_en':       sus.creado_en.isoformat() if sus.creado_en else None,
+            'actualizado_en':  sus.actualizado_en.isoformat() if sus.actualizado_en else None,
+        },
+        'historial': historial,
     })
 
 

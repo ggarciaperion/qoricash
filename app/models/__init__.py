@@ -45,6 +45,7 @@ from app.models.internal_transfer import InternalTransfer
 from app.models.wa_campana_prospecto import WaCampanaProspecto
 from app.models.wa_prospecto_base import WaProspectoBase
 from app.models.wa_tarea import WaTarea
+from app.models.wa_suscriptor import WaSuscriptor, WaSuscriptorHistorial
 __all__ = [
     'User', 'Client', 'Operation', 'AuditLog', 'TraderGoal', 'TraderDailyProfit',
     'BankBalance', 'BankBalanceHistory', 'Invoice', 'ExchangeRate', 'Complaint',
@@ -77,5 +78,8 @@ __all__ = [
     'WaCampanaProspecto',
     'WaProspectoBase',
     'WaTarea',
+    # WA Suscriptores Fase 3B
+    'WaSuscriptor',
+    'WaSuscriptorHistorial',
     # Estudio Creativo
 ]

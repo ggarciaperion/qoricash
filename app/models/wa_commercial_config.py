@@ -38,6 +38,13 @@ DEFAULTS: dict = {
     # Se actualiza automáticamente por el motor o manualmente desde el CRM.
     'costo_por_mensaje':            ('0.2639',   'float',   'Costo estimado por mensaje en PEN (usado para conciliación local)'),
     'pausa_activa':                 ('false',    'boolean', 'Pausa dinámica de envíos WA (sin reinicio del proceso — independiente de chatbot/email)'),
+    # ── Fase 3B — Gestión de suscriptores ──────────────────────────────────────
+    'periodo_evaluacion_dias':      ('60',       'integer', 'Días de evaluación por ciclo de suscriptor activo'),
+    'renovacion_operacion_dias':    ('7',        'integer', 'Días antes del vencimiento para buscar renovación de operación'),
+    'periodo_descanso_suscriptor_dias': ('90',   'integer', 'Días de descanso obligatorio post-ciclo antes de reactivación'),
+    'max_reactivaciones':           ('3',        'integer', 'Máximo de ciclos de reactivación permitidos por suscriptor'),
+    'frecuencias_disponibles':      ('diario,tres_veces_semana,semanal,quincenal,mensual',
+                                     'string',   'Frecuencias ofrecidas en el formulario de suscripción (CSV)'),
 }
 
 

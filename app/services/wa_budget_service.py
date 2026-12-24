@@ -32,10 +32,29 @@ ALERTAS = [(50, 'alerta_50_enviada'), (75, 'alerta_75_enviada'),
 
 
 def costo_por_mensaje_soles() -> Decimal:
-    """Calcula costo estimado por mensaje en S/ usando tarifa y T/C de config."""
+    """
+    Calcula costo estimado por mensaje en S/ usando tarifa y T/C de config.
+    OBJ 7 — fuente única de verdad: tarifa_referencia_usd × tipo_cambio_presupuesto.
+    La clave 'costo_por_mensaje' en DB se sincroniza automáticamente para que
+    el Worker pueda leer el valor calculado sin reproducir la fórmula.
+    """
     tarifa = Decimal(str(WaCommercialConfig.get('tarifa_referencia_usd') or '0.0703'))
     tc     = Decimal(str(WaCommercialConfig.get('tipo_cambio_presupuesto') or '3.75'))
     return (tarifa * tc).quantize(Decimal('0.0001'))
+
+
+def sync_costo_por_mensaje() -> Decimal:
+    """
+    OBJ 7 — Sincroniza la clave 'costo_por_mensaje' en WaCommercialConfig con el
+    valor derivado (tarifa × TC). Idempotente — solo escribe si el valor cambió.
+    Llamar en ensure_defaults() o cuando se actualice tarifa/TC.
+    """
+    costo = costo_por_mensaje_soles()
+    costo_str = str(costo)
+    actual = WaCommercialConfig.get('costo_por_mensaje')
+    if actual is None or str(Decimal(str(actual)).quantize(Decimal('0.0001'))) != costo_str:
+        WaCommercialConfig.set('costo_por_mensaje', costo_str, usuario='sistema:sync_costo')
+    return costo
 
 
 def get_or_create_period(anio: int, mes: int) -> WaBudgetPeriod:
