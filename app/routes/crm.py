@@ -1180,11 +1180,55 @@ def webhook_receive():
             elif tipo == 'button':
                 # Quick Reply button de template (distinto de interactive button_reply)
                 texto = msg.get('button', {}).get('payload', '') or msg.get('button', {}).get('text', '') or '[button]'
+                # ── Reactivación voluntaria — botones qoricash_reactivacion ────
+                _btn_payload = msg.get('button', {}).get('payload', '')
+                if _btn_payload in {'REACTIVAR_SI', 'Sí, deseo reactivarla', 'si_reactivar'}:
+                    try:
+                        from app.services.wa_suscriptor_service import confirmar_reactivacion_voluntaria as _creac
+                        _num9_reac = normalize_phone_9d(numero) or numero[-9:]
+                        _r_reac = _creac(_num9_reac, 'si')
+                        db.session.flush()
+                        log.info('[WA-REACTIVACION] SI id=%s num=...%s accion=%s',
+                                 _r_reac.get('suscriptor_id'), numero[-4:], _r_reac.get('accion'))
+                    except Exception as _er:
+                        log.error('[WA-REACTIVACION] Error procesando SI: %s', _er)
+                elif _btn_payload in {'REACTIVAR_NO', 'No, gracias', 'no_reactivar'}:
+                    try:
+                        from app.services.wa_suscriptor_service import confirmar_reactivacion_voluntaria as _creac
+                        _num9_reac = normalize_phone_9d(numero) or numero[-9:]
+                        _r_reac = _creac(_num9_reac, 'no')
+                        db.session.flush()
+                        log.info('[WA-REACTIVACION] NO id=%s num=...%s accion=%s',
+                                 _r_reac.get('suscriptor_id'), numero[-4:], _r_reac.get('accion'))
+                    except Exception as _er:
+                        log.error('[WA-REACTIVACION] Error procesando NO: %s', _er)
             elif tipo == 'interactive':
                 interactive = msg.get('interactive', {})
                 i_type = interactive.get('type', '')
                 if i_type == 'button_reply':
-                    texto = interactive.get('button_reply', {}).get('id', '')
+                    _btn_id = interactive.get('button_reply', {}).get('id', '')
+                    texto = _btn_id
+                    # ── Reactivación voluntaria — interactive button_reply ──────
+                    if _btn_id in {'REACTIVAR_SI', 'si_reactivar'}:
+                        try:
+                            from app.services.wa_suscriptor_service import confirmar_reactivacion_voluntaria as _creac
+                            _num9_reac = normalize_phone_9d(numero) or numero[-9:]
+                            _r_reac = _creac(_num9_reac, 'si')
+                            db.session.flush()
+                            log.info('[WA-REACTIVACION-INT] SI id=%s num=...%s',
+                                     _r_reac.get('suscriptor_id'), numero[-4:])
+                        except Exception as _er:
+                            log.error('[WA-REACTIVACION-INT] Error SI: %s', _er)
+                    elif _btn_id in {'REACTIVAR_NO', 'no_reactivar'}:
+                        try:
+                            from app.services.wa_suscriptor_service import confirmar_reactivacion_voluntaria as _creac
+                            _num9_reac = normalize_phone_9d(numero) or numero[-9:]
+                            _r_reac = _creac(_num9_reac, 'no')
+                            db.session.flush()
+                            log.info('[WA-REACTIVACION-INT] NO id=%s num=...%s',
+                                     _r_reac.get('suscriptor_id'), numero[-4:])
+                        except Exception as _er:
+                            log.error('[WA-REACTIVACION-INT] Error NO: %s', _er)
                 elif i_type == 'list_reply':
                     texto = interactive.get('list_reply', {}).get('id', '')
                 else:

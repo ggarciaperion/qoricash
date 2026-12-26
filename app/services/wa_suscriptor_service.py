@@ -182,11 +182,22 @@ def crear_suscriptor(
     sus.otp_ultimo_envio = now_peru()
     db.session.flush()
 
+    # Fase 3C: modo piloto — bloquear si el número no está autorizado
+    from app.services.wa_pilot_mode import numero_autorizado_piloto
+    numero_e164 = numero if numero.startswith('+') else f'+51{numero}'
+    if not numero_autorizado_piloto(numero):
+        sus.otp_codigo    = None
+        sus.otp_expira_en = None
+        db.session.flush()
+        return {
+            'ok': False, 'suscriptor_id': sus.id, 'otp_codigo': None, 'nuevo': nuevo,
+            'estado_otp': 'piloto_bloqueado',
+            'error': 'Registro no disponible en este momento.',
+        }
+
     # OBJ 3: Entregar OTP via adaptador (nunca loguear el código)
     from app.services.wa_otp_delivery import get_adapter
     adapter = get_adapter()
-    # numero_e164: agregar prefijo +51 si no tiene código de país
-    numero_e164 = numero if numero.startswith('+') else f'+51{numero}'
     delivery = adapter.enviar(numero_e164, otp)
 
     # Si el proveedor no está configurado, marcar pero no activar flujo
@@ -511,6 +522,84 @@ def registrar_reactivacion_enviada(suscriptor_id: int) -> None:
         sus.total_enviados = (sus.total_enviados or 0) + 1
         db.session.flush()
         log.info('[suscriptor] reactivacion_notificada id=%d', suscriptor_id)
+
+
+def confirmar_reactivacion_voluntaria(numero: str, respuesta: str) -> dict:
+    """
+    Fase 3C — Procesa respuesta del usuario al template qoricash_reactivacion.
+
+    respuesta: 'si' | 'no'
+
+    'no' → baja_voluntaria (opt_out_reactivacion).
+    'si' → activo:
+        - con operación reciente: ciclo cliente (periodo_evaluacion_dias=60d)
+        - sin operación:          ciclo inicial (periodo_inicial_dias=30d)
+
+    Idempotente: si ya está activo retorna ok=True sin modificar.
+    Respeta max_reactivaciones (R8 → inactivo si se alcanza).
+    """
+    sus = WaSuscriptor.query.filter_by(numero=numero).first()
+    if not sus:
+        return {'ok': False, 'error': 'Suscriptor no encontrado'}
+
+    if not sus.otp_verificado:
+        return {'ok': False, 'error': 'Número no verificado'}
+
+    # Idempotencia — ya procesado
+    if sus.estado == 'activo':
+        return {'ok': True, 'suscriptor_id': sus.id, 'ya_activo': True}
+
+    if sus.estado == 'baja_voluntaria':
+        return {'ok': True, 'suscriptor_id': sus.id, 'ya_baja': True}
+
+    if sus.estado != 'pendiente_reactivacion':
+        return {'ok': False, 'error': f'Estado no elegible para reactivación: {sus.estado}'}
+
+    ahora = now_peru()
+
+    if respuesta == 'no':
+        _transicion(sus, 'baja_voluntaria', actor='webhook:reactivacion',
+                    motivo='Usuario rechazó reactivación — opt_out_reactivacion')
+        db.session.flush()
+        log.info('[suscriptor] reactivacion_voluntaria RECHAZADA id=%d', sus.id)
+        return {'ok': True, 'suscriptor_id': sus.id, 'accion': 'baja_voluntaria'}
+
+    # respuesta == 'si'
+    max_reac = _cfg_int('max_reactivaciones', 3)
+    if sus.reactivaciones >= max_reac:
+        _transicion(sus, 'inactivo', actor='webhook:reactivacion',
+                    motivo=f'Máximo de reactivaciones alcanzado ({max_reac})')
+        db.session.flush()
+        return {'ok': False, 'error': 'Máximo de reactivaciones alcanzado',
+                'estado': 'inactivo'}
+
+    # Detectar si hay operación reciente para decidir el período
+    op_id = buscar_operacion_completada(sus)
+    if op_id:
+        periodo = _cfg_int('periodo_evaluacion_dias', 60)
+        tipo_ciclo = 'cliente'
+    else:
+        periodo = _cfg_int('periodo_inicial_dias', 30)
+        tipo_ciclo = 'inicial'
+
+    sus.operation_id    = op_id
+    sus.ciclo_actual    += 1
+    sus.ciclo_inicio_en = ahora
+    sus.ciclo_vence_en  = ahora + timedelta(days=periodo)
+    sus.reactivaciones  += 1
+    sus.reactivacion_notificada = False
+
+    _transicion(sus, 'activo', actor='webhook:reactivacion',
+                motivo=f'Reactivación voluntaria confirmada vía WA — ciclo {sus.ciclo_actual} ({tipo_ciclo})',
+                datos_extra=(f'{{"ciclo":{sus.ciclo_actual},"tipo":"{tipo_ciclo}",'
+                             f'"dias":{periodo},"operation_id":{op_id}}}'))
+
+    db.session.flush()
+    log.info('[suscriptor] reactivacion_voluntaria CONFIRMADA id=%d ciclo=%d vence=%s',
+             sus.id, sus.ciclo_actual, sus.ciclo_vence_en.date())
+    return {'ok': True, 'suscriptor_id': sus.id, 'accion': 'activo',
+            'ciclo': sus.ciclo_actual, 'tipo': tipo_ciclo,
+            'vence_en': sus.ciclo_vence_en.isoformat()}
 
 
 def revalidar_consentimiento(numero: str) -> bool:
