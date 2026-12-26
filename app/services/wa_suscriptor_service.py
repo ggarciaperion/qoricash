@@ -2,16 +2,20 @@
 wa_suscriptor_service.py — Ciclo de vida comercial de suscriptores WA Fase 3B.
 
 Reglas implementadas:
-  R1  Formulario con consentimiento        → pendiente_verificacion
-  R2  OTP verificado                       → en_evaluacion
-  R3  Operación completada vinculada       → activo (inicia ciclo)
-  R4  activo + período eval + renovación   → activo (nuevo ciclo)
-  R5  activo + período eval sin renovación → en_descanso
-  R6  en_descanso + período descanso       → pendiente_reactivacion
-  R7  pendiente_reactivacion + operación   → activo (nuevo ciclo)
-  R8  max_reactivaciones alcanzado         → inactivo
-  R9  Opt-out explícito                    → baja_voluntaria
-  R10 baja_voluntaria + reactivación       → pendiente_verificacion
+  R1  Formulario con consentimiento                   → pendiente_verificacion
+  R2  OTP verificado (sin operación)                  → activo ciclo inicial (periodo_inicial_dias=30d)
+  R2b OTP verificado (con operación completada)       → activo ciclo cliente (periodo_evaluacion_dias=60d)
+  R3  activo sin op + operación completada detectada  → activo ciclo cliente (upgrade, mismo ciclo_actual)
+  R4  activo + ventana renovación + nueva operación   → activo nuevo ciclo (ciclo_actual++)
+  R5  activo + ciclo vencido sin renovación           → en_descanso
+  R6  en_descanso + período descanso concluido        → pendiente_reactivacion
+  R7  pendiente_reactivacion + operación              → activo nuevo ciclo
+  R8  max_reactivaciones alcanzado                    → inactivo
+  R9  Opt-out explícito (chatbot / webhook)           → baja_voluntaria
+  R10 baja_voluntaria + nueva solicitud               → pendiente_verificacion
+
+  Nota: en_evaluacion es estado legacy (pre-Fase3B-OBJ1). Los registros existentes
+  se promueven a activo via vincular_operaciones_pendientes() cuando se detecta operación.
 
 Independencia de segmento (OBJ 4):
   - `elegibles_suscriptores()` retorna activos independientemente de
@@ -249,24 +253,69 @@ def verificar_otp(numero: str, codigo: str) -> dict:
     sus.otp_intentos   = 0
 
     if sus.estado == 'pendiente_verificacion':
-        _transicion(sus, 'en_evaluacion', actor='web:otp',
-                    motivo='OTP verificado — en espera de operación completada')
+        # R2/R2b — activar directamente sin esperar operación (OBJ 1)
+        # Si ya existe operación completada → ciclo cliente (periodo_evaluacion_dias)
+        # Si no → ciclo inicial (periodo_inicial_dias) — suscriptor recibe TC inmediatamente
+        ahora = now_peru()
+        op_id = buscar_operacion_completada(sus)
+        if op_id:
+            periodo = _cfg_int('periodo_evaluacion_dias', 60)
+            sus.operation_id    = op_id
+            sus.ciclo_actual    += 1
+            sus.ciclo_inicio_en = ahora
+            sus.ciclo_vence_en  = ahora + timedelta(days=periodo)
+            _transicion(sus, 'activo', actor='web:otp',
+                        motivo=f'OTP verificado — ciclo cliente {sus.ciclo_actual} (op {op_id})',
+                        datos_extra=(f'{{"operation_id":{op_id},"ciclo":{sus.ciclo_actual},'
+                                     f'"tipo":"cliente","dias":{periodo}}}'))
+            log.info('[suscriptor] R2b numero=...%s → activo ciclo_cliente op=%d dias=%d',
+                     numero[-4:] if numero else '???', op_id, periodo)
+        else:
+            periodo = _cfg_int('periodo_inicial_dias', 30)
+            sus.ciclo_actual    += 1
+            sus.ciclo_inicio_en = ahora
+            sus.ciclo_vence_en  = ahora + timedelta(days=periodo)
+            _transicion(sus, 'activo', actor='web:otp',
+                        motivo=f'OTP verificado — ciclo inicial {sus.ciclo_actual} (sin operación)',
+                        datos_extra=(f'{{"ciclo":{sus.ciclo_actual},'
+                                     f'"tipo":"inicial","dias":{periodo}}}'))
+            log.info('[suscriptor] R2 numero=...%s → activo ciclo_inicial dias=%d',
+                     numero[-4:] if numero else '???', periodo)
 
     db.session.flush()
-    log.info('[suscriptor] R2 numero=...%s → en_evaluacion', numero[-4:] if numero else '???')
     return {'ok': True, 'suscriptor_id': sus.id}
 
 
 def activar_suscripcion(suscriptor_id: int, operation_id: int,
                         actor: str = 'sistema') -> dict:
     """
-    R3/R7 — Vincula una operación completada y activa el ciclo.
-    Llama esto cuando se detecta una operación `status='Completada'`
-    para un suscriptor en estado `en_evaluacion` o `pendiente_reactivacion`.
+    R3/R7/Upgrade — Vincula una operación completada y activa o mejora el ciclo.
+
+    Estados elegibles:
+    - activo + operation_id IS NULL: upgrade ciclo inicial → ciclo cliente (R3, mismo ciclo_actual)
+    - en_evaluacion: → activo ciclo cliente (legacy — pre OBJ1)
+    - pendiente_reactivacion: → activo nuevo ciclo (R7)
     """
     sus = db.session.get(WaSuscriptor, suscriptor_id)
     if not sus:
         return {'ok': False, 'error': 'Suscriptor no encontrado'}
+
+    # R3 — upgrade ciclo inicial → ciclo cliente (activo sin operación vinculada)
+    if sus.estado == 'activo' and sus.operation_id is None:
+        periodo_cliente = _cfg_int('periodo_evaluacion_dias', 60)
+        ahora = now_peru()
+        sus.operation_id    = operation_id
+        sus.ciclo_inicio_en = ahora
+        sus.ciclo_vence_en  = ahora + timedelta(days=periodo_cliente)
+        _transicion(sus, 'activo', actor=actor,
+                    motivo=f'Ciclo inicial promovido a ciclo cliente — op {operation_id}',
+                    datos_extra=(f'{{"operation_id":{operation_id},"ciclo":{sus.ciclo_actual},'
+                                 f'"tipo":"upgrade_a_cliente","dias":{periodo_cliente}}}'))
+        db.session.flush()
+        log.info('[suscriptor] R3 upgrade id=%d ciclo=%d vence=%s',
+                 sus.id, sus.ciclo_actual, sus.ciclo_vence_en.date())
+        return {'ok': True, 'suscriptor_id': sus.id, 'ciclo': sus.ciclo_actual,
+                'vence_en': sus.ciclo_vence_en.isoformat(), 'tipo': 'upgrade'}
 
     if sus.estado not in ('en_evaluacion', 'pendiente_reactivacion'):
         return {'ok': False, 'error': f'Estado no elegible: {sus.estado}'}
@@ -287,6 +336,7 @@ def activar_suscripcion(suscriptor_id: int, operation_id: int,
     sus.ciclo_actual  += 1
     sus.ciclo_inicio_en = ahora
     sus.ciclo_vence_en  = ahora + timedelta(days=periodo_eval_dias)
+    sus.reactivacion_notificada = False   # OBJ 4: resetear al iniciar nuevo ciclo
     if sus.estado == 'pendiente_reactivacion':
         sus.reactivaciones += 1
 
@@ -348,6 +398,7 @@ def procesar_vencimientos(actor: str = 'sistema:scheduler') -> dict:
                 .all())
     for sus in vencidos:
         sus.descanso_hasta = ahora + timedelta(days=periodo_descanso)
+        sus.reactivacion_notificada = False   # OBJ 4: limpiar para el futuro ciclo
         _transicion(sus, 'en_descanso', actor=actor,
                     motivo=f'Ciclo {sus.ciclo_actual} vencido sin renovación',
                     datos_extra=f'{{"ciclo_vencido":{sus.ciclo_actual}}}')
@@ -365,6 +416,7 @@ def procesar_vencimientos(actor: str = 'sistema:scheduler') -> dict:
             _transicion(sus, 'inactivo', actor=actor,
                         motivo=f'Descanso concluido — máx reactivaciones ({max_reac}) alcanzado')
         else:
+            sus.reactivacion_notificada = False   # OBJ 4: resetear para nuevo ciclo
             _transicion(sus, 'pendiente_reactivacion', actor=actor,
                         motivo='Descanso concluido — elegible para reactivación')
             n_reactivacion += 1
@@ -426,6 +478,62 @@ def registrar_envio(suscriptor_id: int) -> None:
         db.session.flush()
 
 
+def elegibles_reactivacion() -> list[WaSuscriptor]:
+    """
+    OBJ 4 — Retorna suscriptores pendiente_reactivacion que AÚN no recibieron
+    el único mensaje de reactivación del ciclo actual.
+
+    Solo UN contacto permitido por ciclo. Después del envío, registrar con
+    `registrar_reactivacion_enviada()` para prevenir duplicados.
+
+    El suscriptor en pendiente_reactivacion NO recibe TC periódico —
+    solo este único mensaje de reactivación. Para recibir TC de nuevo
+    debe completar una operación (R7 → activo).
+    """
+    return (WaSuscriptor.query
+            .filter(WaSuscriptor.estado == 'pendiente_reactivacion')
+            .filter(WaSuscriptor.otp_verificado == True)       # noqa: E712
+            .filter(WaSuscriptor.reactivacion_notificada == False)  # noqa: E712
+            .order_by(WaSuscriptor.descanso_hasta.asc())
+            .all())
+
+
+def registrar_reactivacion_enviada(suscriptor_id: int) -> None:
+    """
+    OBJ 4 — Marca que el mensaje de reactivación ya fue enviado.
+    Previene el segundo envío en el mismo ciclo pendiente_reactivacion.
+    Idempotente — no falla si el suscriptor no existe.
+    """
+    sus = db.session.get(WaSuscriptor, suscriptor_id)
+    if sus and sus.estado == 'pendiente_reactivacion':
+        sus.reactivacion_notificada = True
+        sus.ultimo_envio   = now_peru()
+        sus.total_enviados = (sus.total_enviados or 0) + 1
+        db.session.flush()
+        log.info('[suscriptor] reactivacion_notificada id=%d', suscriptor_id)
+
+
+def revalidar_consentimiento(numero: str) -> bool:
+    """
+    OBJ 5 — Verifica que el suscriptor tenga consentimiento vigente antes de enviar.
+    Retorna True si puede recibir mensajes, False si debe bloquearse.
+    Llama esto inmediatamente antes de cada envío comercial.
+    """
+    sus = WaSuscriptor.query.filter_by(numero=numero).first()
+    if not sus:
+        return False
+    if sus.estado == 'baja_voluntaria':
+        log.warning('[consentimiento] BLOQUEADO baja_voluntaria numero=...%s', numero[-4:])
+        return False
+    if not sus.otp_verificado:
+        log.warning('[consentimiento] BLOQUEADO no_verificado numero=...%s', numero[-4:])
+        return False
+    if sus.estado not in ('activo', 'pendiente_reactivacion'):
+        log.debug('[consentimiento] no_elegible estado=%s numero=...%s', sus.estado, numero[-4:])
+        return False
+    return True
+
+
 def buscar_operacion_completada(sus: WaSuscriptor) -> Optional[int]:
     """
     OBJ 3 — Busca la operación completada más reciente para el suscriptor.
@@ -475,7 +583,8 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     Busca suscriptores con operaciones completadas vinculables y los activa o renueva.
     Llamar periódicamente desde el scheduler (diario recomendado).
 
-    Maneja tres casos:
+    Maneja cuatro casos:
+      · activo + operation_id IS NULL + nueva op → R3 upgrade ciclo inicial → cliente
       · en_evaluacion / pendiente_reactivacion + nueva op → R3/R7 activar_suscripcion()
       · activo dentro de ventana de renovación (ciclo_vence_en ≤ ahora + renovacion_dias)
         + nueva op distinta a la actual → R4 renovar_ciclo()
@@ -485,7 +594,23 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     ahora = now_peru()
     renovacion_dias = _cfg_int('renovacion_operacion_dias', 7)
 
-    # R3/R7 — suscriptores en evaluación o pendiente de reactivación
+    # R3 — activos en ciclo inicial (operation_id IS NULL): upgrade a ciclo cliente
+    activos_sin_op = (WaSuscriptor.query
+                      .filter(WaSuscriptor.estado == 'activo')
+                      .filter(WaSuscriptor.otp_verificado == True)  # noqa: E712
+                      .filter(WaSuscriptor.operation_id == None)   # noqa: E711
+                      .all())
+
+    upgrades = 0
+    for sus in activos_sin_op:
+        op_id = buscar_operacion_completada(sus)
+        if op_id:
+            res = activar_suscripcion(sus.id, op_id, actor=actor)
+            if res.get('ok'):
+                upgrades += 1
+
+    # Legacy R3/R7 — suscriptores en evaluación o pendiente de reactivación
+    # (en_evaluacion: estado pre-OBJ1 que ya no se genera en el flujo normal)
     estados_eval = ('en_evaluacion', 'pendiente_reactivacion')
     candidatos = (WaSuscriptor.query
                   .filter(WaSuscriptor.estado.in_(estados_eval))
@@ -496,7 +621,6 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     for sus in candidatos:
         op_id = buscar_operacion_completada(sus)
         if op_id:
-            # OBJ 1: no activar con la misma operación que ya inició el ciclo vigente
             if sus.operation_id == op_id:
                 omitidos += 1
                 continue
@@ -513,6 +637,7 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     activos_proximos = (WaSuscriptor.query
                         .filter(WaSuscriptor.estado == 'activo')
                         .filter(WaSuscriptor.otp_verificado == True)  # noqa: E712
+                        .filter(WaSuscriptor.operation_id != None)    # noqa: E711 (ya vinculados)
                         .filter(WaSuscriptor.ciclo_vence_en <= ventana_renovacion)
                         .all())
 
@@ -520,15 +645,14 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     for sus in activos_proximos:
         op_id = buscar_operacion_completada(sus)
         if op_id and op_id != sus.operation_id:
-            # Nueva operación — renovar ciclo sin transición a en_descanso
             res = renovar_ciclo(sus.id, op_id, actor=actor)
             if res.get('ok'):
                 renovados += 1
 
     db.session.flush()
-    log.info('[suscriptor] vincular: activados=%d fallidos=%d omitidos_misma_op=%d renovados_r4=%d',
-             activados, fallidos, omitidos, renovados)
-    return {'ok': True, 'activados': activados, 'fallidos': fallidos,
+    log.info('[suscriptor] vincular: upgrades_r3=%d activados=%d fallidos=%d omitidos=%d renovados_r4=%d',
+             upgrades, activados, fallidos, omitidos, renovados)
+    return {'ok': True, 'upgrades': upgrades, 'activados': activados, 'fallidos': fallidos,
             'omitidos': omitidos, 'renovados': renovados}
 
 

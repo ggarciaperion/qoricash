@@ -707,17 +707,30 @@ const Views = {
     const mecan = info && info.mecanismos ? info.mecanismos : {};
     const suscUrl = info && info.suscripcion_url ? info.suscripcion_url : '';
 
+    // OBJ 1: PROSPECTO ACTIVO vs CLIENTE ACTIVO
+    const freqDist = kpiData.distribucion_frecuencia || {};
+    const freqLabels = {diario:'Diario',tres_veces_semana:'3×/sem',semanal:'Semanal',quincenal:'Quincenal',mensual:'Mensual'};
+    const freqHtml = Object.entries(freqDist).filter(([,n])=>n>0).map(([k,n])=>
+      `<span class="wa-chip" style="background:var(--wa-green-bg,#f0fdf4);color:var(--wa-green,#16a34a);font-size:10px;margin:2px">${freqLabels[k]||k}: ${n}</span>`
+    ).join('');
+
     el.innerHTML = `
-      <div class="wa-kpi-grid">
+      <div class="wa-kpi-grid" style="grid-template-columns:repeat(auto-fill,minmax(140px,1fr))">
         ${_kpi('Total suscriptores', _fmt(kpis.total_suscriptores), '', '')}
-        ${_kpi('Activos', _fmt(kpis.activos), '', 'green')}
-        ${_kpi('En evaluación', _fmt(kpis.en_evaluacion), '', 'blue')}
+        ${_kpi('🟢 PROSPECTO activo', _fmt(kpis.prospectos_activos), 'ciclo inicial (30d)', 'blue')}
+        ${_kpi('⭐ CLIENTE activo', _fmt(kpis.clientes_activos), 'ciclo cliente (60d)', 'green')}
         ${_kpi('En descanso', _fmt(kpis.en_descanso), '', 'amber')}
-        ${_kpi('Pend. reactivación', _fmt(kpis.pendiente_reactivacion), '', 'amber')}
+        ${_kpi('Pend. reactivación', _fmt(kpis.pendiente_reactivacion), _fmt(kpis.reactivacion_pendiente_notif)+' sin notificar', 'amber')}
         ${_kpi('Bajas voluntarias', _fmt(kpis.bajas_voluntarias), '', 'red')}
-        ${_kpi('Con operación vinc.', _fmt(kpis.con_operacion_vinculada), '', kpis.con_operacion_vinculada > 0 ? 'green' : '')}
-        ${_kpi('Tasa activación', (kpis.tasa_activacion_pct || 0).toFixed(1) + '%', '', kpis.tasa_activacion_pct >= 30 ? 'green' : 'amber')}
         ${_kpi('Pend. verificación', _fmt(kpis.pendiente_verificacion), '', '')}
+        ${_kpi('Conversiones', _fmt(kpis.con_operacion_vinculada), 'con op. vinculada', kpis.con_operacion_vinculada > 0 ? 'green' : '')}
+        ${_kpi('Tasa conversión', (kpis.tasa_activacion_pct || 0).toFixed(1) + '%', '', kpis.tasa_activacion_pct >= 30 ? 'green' : 'amber')}
+        ${_kpi('Vencen en 7d', _fmt(kpis.proximos_vencimientos_7d), '', kpis.proximos_vencimientos_7d > 0 ? 'amber' : '')}
+        ${_kpi('Costo proyectado/mes', 'S/ '+(kpis.costo_proyectado_mes_soles||0).toFixed(2), 'basado en activos', '')}
+      </div>
+      <div style="margin:8px 0 16px;display:flex;flex-wrap:wrap;align-items:center;gap:4px">
+        <span style="font-size:11px;color:var(--wa-text-3);margin-right:4px">Distribución por frecuencia:</span>
+        ${freqHtml || '<span style="font-size:11px;color:var(--wa-text-4)">Sin activos</span>'}
       </div>
       <div class="wa-resumen-layout">
         <div class="wa-resumen-main">
@@ -786,10 +799,12 @@ const Views = {
           <div class="wa-panel">
             <div class="wa-panel-header"><span class="wa-panel-title">Ciclo de Vida</span></div>
             <div class="wa-panel-body">
-              ${_statRow('Período eval. (días)', cfg.periodo_evaluacion_dias)}
+              ${_statRow('Ciclo inicial — PROSPECTO (días)', cfg.periodo_inicial_dias)}
+              ${_statRow('Ciclo cliente — CLIENTE (días)', cfg.periodo_evaluacion_dias)}
               ${_statRow('Descanso post-ciclo (días)', cfg.periodo_descanso_suscriptor_dias)}
+              ${_statRow('Ventana renovación (días)', cfg.renovacion_operacion_dias)}
               ${_statRow('Máx. reactivaciones', cfg.max_reactivaciones)}
-              ${_statRow('Frecuencias activas', (cfg.frecuencias_disponibles || '').split(',').length)}
+              ${_statRow('Frecuencias disponibles', (cfg.frecuencias_disponibles || '').split(',').length)}
             </div>
           </div>
           <div class="wa-panel" style="margin-top:12px">
@@ -1522,6 +1537,13 @@ function _suscriptorTabla(items) {
     en_descanso: 'amber', pendiente_reactivacion: 'amber',
     inactivo: 'red', baja_voluntaria: 'red',
   };
+  // OBJ 1: diferenciar PROSPECTO (sin op) vs CLIENTE (con op) para activos
+  function _tipoBadge(s) {
+    if (s.estado !== 'activo') return '';
+    return s.operation_id
+      ? '<span style="font-size:9px;background:#dcfce7;color:#15803d;padding:1px 4px;border-radius:3px;margin-left:4px">CLIENTE</span>'
+      : '<span style="font-size:9px;background:#dbeafe;color:#1d4ed8;padding:1px 4px;border-radius:3px;margin-left:4px">PROSPECTO</span>';
+  }
   return `<table class="wa-table">
     <thead><tr>
       <th>Nombre</th><th>Número</th><th>Estado</th>
@@ -1531,7 +1553,8 @@ function _suscriptorTabla(items) {
     <tbody>
       ${items.map(s => `
         <tr>
-          <td><strong>${s.nombre || '—'}</strong><div style="font-size:10px;color:var(--wa-text-3)">${s.ruc || ''}</div></td>
+          <td><strong>${s.nombre || '—'}</strong>${_tipoBadge(s)}
+            <div style="font-size:10px;color:var(--wa-text-3)">${s.ruc || ''}</div></td>
           <td style="font-size:11px;font-family:monospace">${s.numero || '—'}</td>
           <td>${_chip((s.estado || '').replace(/_/g,' '), _estadoColor[s.estado] || '')}</td>
           <td style="font-size:11px">${s.frecuencia_label || '—'}</td>
@@ -1586,6 +1609,7 @@ function _mecanismosHtml(mecan) {
 /* Config form helpers */
 function _cfgFieldsHtml(cfg, histItems, editable) {
   const defs = {
+    // ── Motor comercial ────────────────────────────────────
     volumen_inicial:             ['Volumen inicial diario', 'number', 'Mensajes a enviar por jornada'],
     capacidad_diaria_max:        ['Capacidad diaria máxima', 'number', 'Tope absoluto por jornada'],
     frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos al mismo número'],
@@ -1597,6 +1621,13 @@ function _cfgFieldsHtml(cfg, histItems, editable) {
     presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado al período en soles'],
     tarifa_referencia_usd:       ['Tarifa Meta API (USD/msg)', 'number', 'Tarifa de referencia Meta para Perú'],
     tipo_cambio_presupuesto:     ['Tipo de cambio presupuestal', 'number', 'T/C USD→PEN usado para calcular costo'],
+    // ── Suscriptores Fase 3B ───────────────────────────────
+    periodo_inicial_dias:            ['Ciclo inicial — PROSPECTO (días)', 'number', 'Duración del ciclo para suscriptor sin operación (OBJ1)'],
+    periodo_evaluacion_dias:         ['Ciclo cliente — CLIENTE (días)', 'number', 'Duración del ciclo para suscriptor con operación vinculada'],
+    periodo_descanso_suscriptor_dias:['Descanso post-ciclo (días)', 'number', 'Días de descanso obligatorio tras concluir ciclo sin renovación'],
+    renovacion_operacion_dias:       ['Ventana de renovación (días)', 'number', 'Días antes del vencimiento para buscar nueva operación (R4)'],
+    max_reactivaciones:              ['Máx. reactivaciones', 'number', 'Ciclos de reactivación permitidos por suscriptor'],
+    frecuencias_disponibles:         ['Frecuencias disponibles', 'text', 'CSV: diario,tres_veces_semana,semanal,quincenal,mensual'],
   };
   const rows = Object.entries(defs).map(([key, [label, type, hint]]) => {
     const item = cfg[key];

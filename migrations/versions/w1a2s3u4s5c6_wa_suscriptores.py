@@ -8,6 +8,10 @@ Crea:
   - wa_suscriptores          — Suscriptores WA con ciclo de vida comercial
   - wa_suscriptores_historial — Historial de transiciones de estado
   - Config Fase 3B keys en wa_commercial_config (si no existen)
+
+Cambios OBJ1/OBJ4 (Cierre Comercial):
+  - wa_suscriptores.reactivacion_notificada BOOLEAN (OBJ4 — un contacto por ciclo)
+  - Config keys: periodo_inicial_dias=30 (OBJ1 — ciclo inicial sin operación)
 """
 from alembic import op
 import sqlalchemy as sa
@@ -65,6 +69,9 @@ def upgrade():
         # Control de envíos
         sa.Column('ultimo_envio',    sa.DateTime(), nullable=True),
         sa.Column('total_enviados',  sa.Integer(),  nullable=False, server_default='0'),
+
+        # Reactivación comercial (OBJ 4) — un único contacto por ciclo pendiente_reactivacion
+        sa.Column('reactivacion_notificada', sa.Boolean(), nullable=False, server_default=sa.text('false')),
 
         # Baja voluntaria
         sa.Column('fecha_baja',   sa.DateTime(),    nullable=True),
@@ -127,8 +134,11 @@ def upgrade():
         sa.column('actualizado_en', sa.DateTime),
     )
     new_keys = [
+        # OBJ1 — ciclo inicial (suscriptor nuevo, sin operación requerida)
+        ('periodo_inicial_dias',             '30',    'integer',
+         'Días del ciclo inicial para suscriptores sin operación vinculada (Fase 3B OBJ1)'),
         ('periodo_evaluacion_dias',          '60',    'integer',
-         'Días de evaluación por ciclo de suscriptor activo'),
+         'Días del ciclo cliente (suscriptor con operación completada vinculada)'),
         ('renovacion_operacion_dias',         '7',    'integer',
          'Días antes del vencimiento para buscar renovación de operación'),
         ('periodo_descanso_suscriptor_dias', '90',    'integer',
@@ -155,9 +165,10 @@ def upgrade():
 
 
 def downgrade():
-    # Remove config keys
+    # Remove config keys (reverse order of upgrade)
     conn = op.get_bind()
     keys = [
+        'periodo_inicial_dias',
         'periodo_evaluacion_dias', 'renovacion_operacion_dias',
         'periodo_descanso_suscriptor_dias', 'max_reactivaciones',
         'frecuencias_disponibles',
@@ -166,6 +177,9 @@ def downgrade():
         conn.execute(
             sa.text("DELETE FROM wa_commercial_config WHERE clave = :c"), {'c': k}
         )
+    # Drop tables (cascade handles historial)
+    op.drop_table('wa_suscriptores_historial')
+    op.drop_table('wa_suscriptores')
 
     op.drop_index('ix_wa_suscriptores_historial_ts',  'wa_suscriptores_historial')
     op.drop_index('ix_wa_suscriptores_historial_sus', 'wa_suscriptores_historial')

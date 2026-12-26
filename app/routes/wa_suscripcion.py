@@ -548,3 +548,57 @@ def api_generar_token_email():
     confirm_url = (f'{request.host_url}wa-prospectos/suscripcion/confirmar/{token}')
     return jsonify({'ok': True, 'token': token, 'confirm_url': confirm_url,
                     'ttl_horas': suscripcion_svc.TOKEN_TTL_HOURS})
+
+
+# ── QR descargable (OBJ 3) ────────────────────────────────────────────────────
+
+@wa_suscripcion_bp.route('/qr.png', methods=['GET'])
+def qr_descargable():
+    """
+    GET /wa-prospectos/suscripcion/qr.png
+    Genera QR PNG descargable apuntando a la URL del formulario.
+    No requiere autenticación — URL pública para campañas impresas.
+    """
+    try:
+        import qrcode
+        from io import BytesIO
+        from flask import send_file, make_response
+
+        url = request.host_url.rstrip('/') + '/wa-prospectos/suscripcion'
+        qr = qrcode.QRCode(
+            version=3,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(url)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color='#16a34a', back_color='white')
+
+        buf = BytesIO()
+        img.save(buf, format='PNG')
+        buf.seek(0)
+
+        resp = make_response(send_file(buf, mimetype='image/png', as_attachment=True,
+                                        download_name='suscripcion-qoricash.png'))
+        resp.headers['Cache-Control'] = 'public, max-age=3600'
+        return resp
+    except ImportError:
+        return jsonify({'ok': False, 'error': 'qrcode library not installed'}), 501
+
+
+@wa_suscripcion_bp.route('/qr', methods=['GET'])
+def qr_info():
+    """
+    GET /wa-prospectos/suscripcion/qr
+    Retorna URL de suscripción + URL del QR PNG para el dashboard.
+    """
+    base = request.host_url.rstrip('/')
+    suscripcion_url = f'{base}/wa-prospectos/suscripcion'
+    qr_url = f'{base}/wa-prospectos/suscripcion/qr.png'
+    return jsonify({
+        'ok': True,
+        'suscripcion_url': suscripcion_url,
+        'qr_url': qr_url,
+        'instrucciones': 'Descarga el PNG y úsalo en material impreso o digital.',
+    })

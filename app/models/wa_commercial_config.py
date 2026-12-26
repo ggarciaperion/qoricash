@@ -17,6 +17,8 @@ Claves predeterminadas:
   tarifa_referencia_usd         0.0703     float  Costo estimado por mensaje (Meta Peru marketing)
   moneda_facturacion            USD        str    Moneda de facturación Meta
   tipo_cambio_presupuesto       3.75       float  T/C USD→PEN para planificación (NO usar para TC comercial)
+  periodo_inicial_dias          30         int    Días del ciclo inicial (suscriptor nuevo, sin operación)
+  periodo_evaluacion_dias       60         int    Días del ciclo cliente (suscriptor con operación vinculada)
 """
 from app.extensions import db
 from app.utils.formatters import now_peru
@@ -40,7 +42,8 @@ DEFAULTS: dict = {
     'costo_por_mensaje':            ('0.2636',   'float',   'Costo estimado por mensaje en PEN (derivado: tarifa × T/C — sincronizado automáticamente)'),
     'pausa_activa':                 ('false',    'boolean', 'Pausa dinámica de envíos WA (sin reinicio del proceso — independiente de chatbot/email)'),
     # ── Fase 3B — Gestión de suscriptores ──────────────────────────────────────
-    'periodo_evaluacion_dias':      ('60',       'integer', 'Días de evaluación por ciclo de suscriptor activo'),
+    'periodo_inicial_dias':         ('30',       'integer', 'Días del ciclo inicial sin operación (suscriptor nuevo verificado)'),
+    'periodo_evaluacion_dias':      ('60',       'integer', 'Días del ciclo cliente (suscriptor con operación completada vinculada)'),
     'renovacion_operacion_dias':    ('7',        'integer', 'Días antes del vencimiento para buscar renovación de operación'),
     'periodo_descanso_suscriptor_dias': ('90',   'integer', 'Días de descanso obligatorio post-ciclo antes de reactivación'),
     'max_reactivaciones':           ('3',        'integer', 'Máximo de ciclos de reactivación permitidos por suscriptor'),

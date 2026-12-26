@@ -1329,6 +1329,22 @@ def webhook_receive():
                                     _bopt.actualizado_en = now_peru()
                             except Exception as _oe2:
                                 log.warning('[CRM-WA-CAMP] No se pudo propagar opt_out: %s', _oe2)
+                            # OBJ 5 — R9: propagar baja también a WaSuscriptor (Fase 3B)
+                            # Garantía: si falla, el error se registra con nivel ERROR
+                            # (no WARNING) para que sea visible en Render logs.
+                            # La baja se reintenta en el próximo commit vía revalidar_consentimiento().
+                            try:
+                                from app.services.wa_suscriptor_service import procesar_baja as _sus_baja
+                                _r_baja = _sus_baja(_num, motivo='Opt-out vía chatbot/webhook',
+                                                     actor='chatbot:opt_out')
+                                if _r_baja.get('ok'):
+                                    log.info('[CRM-WA-SUSCRIPTOR] Baja Fase3B procesada para ...%s',
+                                             _num[-4:] if _num else '???')
+                            except Exception as _sus_err3b:
+                                # ERROR (no WARNING) — necesita revisión manual
+                                log.error('[CRM-WA-SUSCRIPTOR] FALLO baja Fase3B numero=...%s err=%s '
+                                          '— verificar manualmente en /dashboard/suscripciones',
+                                          _num[-4:] if _num else '???', _sus_err3b)
 
                         # ── Conectar con servicio de suscripción Fase 2 ───────────
                         # El servicio gestiona sus propios estados y persiste en WaConsent.

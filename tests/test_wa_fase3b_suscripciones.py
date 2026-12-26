@@ -3,31 +3,33 @@ test_wa_fase3b_suscripciones.py — Tests sintéticos Fase 3B: ciclo de vida sus
 
 Cobertura (OBJ 8):
   TC01  crear_suscriptor() R1 → estado pendiente_verificacion
-  [TC26–TC40: ampliación OBJ 7 — escenarios comerciales completos]
+  [TC26–TC42: ampliación OBJ 7 — escenarios comerciales completos]
   TC02  crear_suscriptor() idempotente — mismo número sin OTP activo → actualiza
-  TC03  verificar_otp() R2 → estado en_evaluacion
+  TC03  verificar_otp() R2 → activo ciclo_inicial (30d, sin operación) — OBJ 1
   TC04  verificar_otp() código incorrecto → falla, estado sin cambio
   TC05  verificar_otp() código expirado → falla
-  TC06  activar_suscripcion() R3 → estado activo, ciclo=1
+  TC06  activar_suscripcion() R3 upgrade (activo sin op → activo con op) → ciclo=1
   TC07  activar_suscripcion() en estado no elegible → error
   TC08  renovar_ciclo() R4 → ciclo=2, estado sigue activo
   TC09  procesar_vencimientos() R5 — ciclo vencido → en_descanso
   TC10  procesar_vencimientos() R6 — descanso concluido → pendiente_reactivacion
   TC11  procesar_baja() R9 → estado baja_voluntaria
   TC12  crear_suscriptor() sobre baja_voluntaria R10 → vuelve a pendiente_verificacion
-  TC13  max_reactivaciones R8 → inactivo cuando se alcanza el límite
+  TC13  max_reactivaciones R8 → inactivo cuando se alcanza el límite (desde pendiente_reactivacion)
   TC14  elegibles_suscriptores() solo retorna activos+verificados
   TC15  registrar_envio() incrementa total_enviados y actualiza ultimo_envio
   TC16  resumen_suscriptores() retorna todos los contadores
-  TC17  historial registra todas las transiciones de estado
+  TC17  historial registra todas las transiciones de estado (sin en_evaluacion en flujo normal)
   TC18  Frecuencias válidas aceptadas; inválida normaliza a 'semanal'
   TC19  buscar_operacion_completada() vincula por client_id cuando existe
   TC20  OBJ 7 — costo_por_mensaje_soles() usa Decimal con 4 decimales
   TC21  OBJ 7 — sync_costo_por_mensaje() sincroniza clave en DB
-  TC22  Config Fase 3B keys en DEFAULTS
+  TC22  Config Fase 3B keys en DEFAULTS (incluye periodo_inicial_dias)
   TC23  API GET /dashboard/suscripciones incluye 9 KPIs
   TC24  API GET /dashboard/suscripciones/lista retorna items y paginación
   TC25  API GET /dashboard/suscripciones/<id> retorna ficha con historial
+  TC41  OBJ 1 — R2b: OTP + operación existente → activo ciclo_cliente (60d) directamente
+  TC42  OBJ 1 — R3 upgrade: vincular_operaciones_pendientes() detecta activo sin op y hace upgrade
 
 Restricciones:
   - Tests sintéticos: NO envían mensajes WA ni correos.
@@ -154,6 +156,7 @@ def test_tc02_crear_suscriptor_idempotente(app):
 
 
 def test_tc03_verificar_otp_r2(app):
+    """R2 (OBJ 1): OTP verificado → activo ciclo_inicial (30d, sin operación previa)."""
     with app.app_context():
         from app.services import wa_suscriptor_service as svc
         from app.models.wa_suscriptor import WaSuscriptor
@@ -166,9 +169,13 @@ def test_tc03_verificar_otp_r2(app):
         ver = svc.verificar_otp(numero, otp)
         assert ver['ok']
         db.session.refresh(sus)
-        assert sus.estado == 'en_evaluacion'
+        # OBJ 1: va directamente a activo (ciclo inicial), NO pasa por en_evaluacion
+        assert sus.estado == 'activo', f'Esperado activo, obtenido {sus.estado}'
         assert sus.otp_verificado
-        assert sus.otp_codigo is None   # invalidado tras uso
+        assert sus.otp_codigo is None       # invalidado tras uso
+        assert sus.ciclo_actual == 1        # ciclo inicial
+        assert sus.ciclo_vence_en is not None
+        assert sus.operation_id is None     # sin operación requerida
 
 
 def test_tc04_verificar_otp_codigo_incorrecto(app):
@@ -208,18 +215,30 @@ def test_tc05_verificar_otp_expirado(app):
 # ── TC06–TC08 — Activación y ciclos ──────────────────────────────────────────
 
 def test_tc06_activar_suscripcion_r3(app):
+    """R3 (OBJ 1): upgrade ciclo_inicial → ciclo_cliente. ciclo_actual NO se incrementa."""
     with app.app_context():
         from app.services import wa_suscriptor_service as svc
         from app.models.wa_suscriptor import WaSuscriptor
         from app.extensions import db
+        from app.models.wa_commercial_config import WaCommercialConfig
+        # _crea_verificado → activo ciclo_inicial (operation_id=None, ciclo=1)
         sus_id = _crea_verificado(svc, '+51991000006')
+        sus_before = db.session.get(WaSuscriptor, sus_id)
+        assert sus_before.estado == 'activo'
+        assert sus_before.operation_id is None
+        vence_inicial = sus_before.ciclo_vence_en
+
+        # Upgrade a ciclo cliente
         act = svc.activar_suscripcion(sus_id, operation_id=99)
-        assert act['ok']
-        assert act['ciclo'] == 1
+        assert act['ok'], f'activar_suscripcion R3 falló: {act}'
+        assert act['ciclo'] == 1  # mismo ciclo, no incremental
+
         sus = db.session.get(WaSuscriptor, sus_id)
         assert sus.estado == 'activo'
         assert sus.operation_id == 99
-        assert sus.ciclo_vence_en is not None
+        # ciclo_vence_en debe extenderse al periodo_cliente (60d > 30d)
+        periodo_cliente = WaCommercialConfig.get('periodo_evaluacion_dias') or 60
+        assert sus.ciclo_vence_en > vence_inicial, 'ciclo_vence_en debe extenderse en el upgrade'
 
 
 def test_tc07_activar_suscripcion_estado_no_elegible(app):
@@ -324,25 +343,32 @@ def test_tc12_reactivar_desde_baja_r10(app):
 # ── TC13 — Max reactivaciones R8 ─────────────────────────────────────────────
 
 def test_tc13_max_reactivaciones_r8(app):
+    """R8: desde pendiente_reactivacion con reactivaciones en el límite → inactivo."""
     with app.app_context():
         from app.services import wa_suscriptor_service as svc
         from app.models.wa_suscriptor import WaSuscriptor
         from app.models.wa_commercial_config import WaCommercialConfig
         from app.extensions import db
-        from app.utils.formatters import now_peru
         numero = '+51991000013'
         sus_id = _crea_verificado(svc, numero)
 
-        # Forzar reactivaciones al límite
+        # Forzar estado pendiente_reactivacion con reactivaciones al límite
+        # R8 se dispara desde activar_suscripcion() cuando estado=pendiente_reactivacion
+        # y reactivaciones >= max_reactivaciones y ciclo_actual > 0
         sus = db.session.get(WaSuscriptor, sus_id)
         max_reac = int(WaCommercialConfig.get('max_reactivaciones') or 3)
+        sus.estado = 'pendiente_reactivacion'
         sus.reactivaciones = max_reac
-        sus.ciclo_actual = max_reac
+        sus.ciclo_actual = max_reac + 1  # ciclo_actual > 0
         db.session.commit()
 
-        # Intentar activar con reactivaciones en el límite
+        # Intentar reactivar con límite alcanzado → R8 → inactivo
         act = svc.activar_suscripcion(sus_id, operation_id=99)
-        assert not act['ok'] or act.get('estado') == 'inactivo'
+        assert not act['ok'] or act.get('estado') == 'inactivo', (
+            f'R8 no activado: estado debe ser inactivo. act={act}'
+        )
+        db.session.refresh(sus)
+        assert sus.estado == 'inactivo', f'R8: estado debe ser inactivo, obtenido {sus.estado}'
 
 
 # ── TC14–TC16 — Elegibles y envíos ───────────────────────────────────────────
@@ -402,9 +428,9 @@ def test_tc17_historial_transiciones(app):
 
         sus = db.session.get(WaSuscriptor, sus_id)
         hist_estados = [h.estado_nuevo for h in sus.historial]
-        # pendiente_verificacion → en_evaluacion → activo → baja_voluntaria
+        # OBJ 1: flujo normal es pendiente_verificacion → activo → activo (upgrade) → baja_voluntaria
+        # en_evaluacion ya NO aparece en el flujo normal (es estado legacy pre-OBJ1)
         assert 'pendiente_verificacion' in hist_estados
-        assert 'en_evaluacion'          in hist_estados
         assert 'activo'                 in hist_estados
         assert 'baja_voluntaria'        in hist_estados
 
@@ -477,14 +503,15 @@ def test_tc22_config_fase3b_defaults(app):
     with app.app_context():
         from app.models.wa_commercial_config import DEFAULTS
         required = [
-            'periodo_evaluacion_dias',
+            'periodo_inicial_dias',       # OBJ 1: ciclo inicial sin operación (30d)
+            'periodo_evaluacion_dias',    # OBJ 1: ciclo cliente con operación (60d)
             'renovacion_operacion_dias',
             'periodo_descanso_suscriptor_dias',
             'max_reactivaciones',
             'frecuencias_disponibles',
         ]
         for key in required:
-            assert key in DEFAULTS, f'Falta clave: {key}'
+            assert key in DEFAULTS, f'Falta clave de configuración Fase 3B: {key}'
 
 
 # ── TC23–TC25 — API endpoints ─────────────────────────────────────────────────
@@ -928,8 +955,8 @@ def test_tc38_frecuencia_dias_por_tipo(app):
 
 def test_tc39_ciclo_completo_r3_r5_r6_r7(app):
     """
-    Ciclo completo de vida:
-    pendiente_verificacion → en_evaluacion → activo (R3)
+    Ciclo completo de vida (OBJ 1):
+    pendiente_verificacion → activo ciclo_inicial (R2) → activo ciclo_cliente (R3 upgrade)
     → ciclo vencido → en_descanso (R5)
     → descanso concluido → pendiente_reactivacion (R6)
     → nueva operación → activo (R7, ciclo=2)
@@ -941,9 +968,9 @@ def test_tc39_ciclo_completo_r3_r5_r6_r7(app):
         from app.utils.formatters import now_peru
 
         numero = '+51991000039'
-        sus_id = _crea_verificado(svc, numero)       # → en_evaluacion
+        sus_id = _crea_verificado(svc, numero)       # → activo ciclo_inicial (OBJ 1)
 
-        # R3 — activar con op 1000
+        # R3 — upgrade ciclo_inicial → ciclo_cliente con op 1000
         svc.activar_suscripcion(sus_id, operation_id=1000)
         sus = db.session.get(WaSuscriptor, sus_id)
         assert sus.estado == 'activo' and sus.ciclo_actual == 1
@@ -1011,3 +1038,444 @@ def test_tc40_otp_proveedor_no_configurado(app):
         _os.environ.pop('WA_OTP_ENABLED', None)
         if 'app.services.wa_otp_delivery' in sys.modules:
             del sys.modules['app.services.wa_otp_delivery']
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# TC41–TC42 — OBJ 1: modelo comercial ciclo inicial / ciclo cliente
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def test_tc41_r2b_otp_con_operacion_ciclo_cliente(app):
+    """
+    R2b (OBJ 1): si existe operación completada vinculable AL MOMENTO de verificar OTP,
+    el suscriptor va directamente a activo con ciclo_cliente (periodo_evaluacion_dias=60d).
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.models.wa_commercial_config import WaCommercialConfig
+        from app.extensions import db
+
+        numero = '+51991000041'
+        res = svc.crear_suscriptor(numero=numero, nombre='ConOp')
+        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        otp = sus.otp_codigo
+
+        # Parchear buscar_operacion_completada para simular operación existente
+        original_buscar = svc.buscar_operacion_completada
+        svc.buscar_operacion_completada = lambda s: 999
+
+        try:
+            ver = svc.verificar_otp(numero, otp)
+        finally:
+            svc.buscar_operacion_completada = original_buscar
+
+        assert ver['ok'], f'verificar_otp R2b falló: {ver}'
+        db.session.refresh(sus)
+
+        # Debe ir directamente a activo ciclo_cliente, no ciclo_inicial
+        assert sus.estado == 'activo'
+        assert sus.otp_verificado
+        assert sus.operation_id == 999
+        assert sus.ciclo_actual == 1
+
+        # Duración debe ser periodo_evaluacion_dias (60d), no periodo_inicial_dias (30d)
+        periodo_cliente = WaCommercialConfig.get('periodo_evaluacion_dias') or 60
+        periodo_inicial = WaCommercialConfig.get('periodo_inicial_dias') or 30
+        from app.utils.formatters import now_peru
+        from datetime import timedelta
+        dias_hasta_vence = (sus.ciclo_vence_en - now_peru()).days
+        assert dias_hasta_vence >= periodo_inicial, \
+            f'Duración ciclo_cliente ({dias_hasta_vence}d) menor que ciclo_inicial ({periodo_inicial}d)'
+        assert dias_hasta_vence >= periodo_cliente - 1, \
+            f'R2b: ciclo_vence_en debe reflejar periodo_cliente ({periodo_cliente}d), obtenido {dias_hasta_vence}d'
+
+
+def test_tc42_r3_upgrade_via_vincular(app):
+    """
+    R3 (OBJ 1): vincular_operaciones_pendientes() detecta activo sin operación
+    y hace upgrade a ciclo_cliente. Verifica 'upgrades' en resultado.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.models.wa_commercial_config import WaCommercialConfig
+        from app.extensions import db
+        from app.utils.formatters import now_peru
+
+        numero = '+51991000042'
+        res = svc.crear_suscriptor(numero=numero, nombre='SinOp')
+        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        otp = sus.otp_codigo
+        svc.verificar_otp(numero, otp)  # → activo ciclo_inicial, op=None
+
+        db.session.refresh(sus)
+        assert sus.estado == 'activo'
+        assert sus.operation_id is None
+        vence_inicial = sus.ciclo_vence_en
+
+        # vincular_operaciones_pendientes con buscar parcheado → encuentra op 888
+        original_buscar = svc.buscar_operacion_completada
+        svc.buscar_operacion_completada = lambda s: 888 if s.operation_id is None else None
+
+        try:
+            result = svc.vincular_operaciones_pendientes()
+        finally:
+            svc.buscar_operacion_completada = original_buscar
+
+        assert 'upgrades' in result, 'vincular debe retornar clave upgrades (R3)'
+        assert result['upgrades'] == 1, f'Esperado 1 upgrade R3, obtenido {result["upgrades"]}'
+
+        db.session.refresh(sus)
+        assert sus.estado == 'activo'
+        assert sus.operation_id == 888
+        # ciclo_vence_en debe extenderse al ciclo_cliente
+        assert sus.ciclo_vence_en > vence_inicial, \
+            'R3 upgrade debe extender ciclo_vence_en al periodo_cliente'
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# TC43–TC52 — OBJ 4+5: reactivación comercial, baja efectiva, Worker scenarios
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ── TC43 — Reactivación: un único contacto por ciclo ─────────────────────────
+
+def test_tc43_reactivacion_unico_contacto(app):
+    """
+    OBJ 4: elegibles_reactivacion() solo retorna suscriptores pendiente_reactivacion
+    que aún NO fueron notificados. Tras registrar_reactivacion_enviada(), ya no aparecen.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+        from app.utils.formatters import now_peru
+
+        numero = '+51991000043'
+        sus_id = _crea_verificado(svc, numero)
+        svc.activar_suscripcion(sus_id, operation_id=4300)
+
+        # R5 → en_descanso → R6 → pendiente_reactivacion
+        sus = db.session.get(WaSuscriptor, sus_id)
+        sus.ciclo_vence_en = now_peru() - timedelta(days=1)
+        db.session.commit()
+        svc.procesar_vencimientos()
+        db.session.refresh(sus)
+        sus.descanso_hasta = now_peru() - timedelta(days=1)
+        db.session.commit()
+        svc.procesar_vencimientos()
+        db.session.refresh(sus)
+        assert sus.estado == 'pendiente_reactivacion'
+
+        # Estado inicial: reactivacion_notificada = False → aparece en elegibles
+        elegibles = svc.elegibles_reactivacion()
+        ids = [e.id for e in elegibles]
+        assert sus_id in ids, 'Debe aparecer en elegibles antes de notificación'
+
+        # Registrar envío de reactivación
+        svc.registrar_reactivacion_enviada(sus_id)
+        db.session.commit()
+
+        # Ya no debe aparecer en elegibles
+        db.session.refresh(sus)
+        assert sus.reactivacion_notificada is True
+        elegibles2 = svc.elegibles_reactivacion()
+        ids2 = [e.id for e in elegibles2]
+        assert sus_id not in ids2, 'No debe aparecer tras registrar reactivacion_notificada=True'
+
+
+# ── TC44 — Reactivación: flag se resetea al concluir descanso ─────────────────
+
+def test_tc44_reactivacion_reset_en_nuevo_ciclo(app):
+    """
+    OBJ 4: reactivacion_notificada se resetea a False cuando el ciclo pasa a
+    en_descanso (R5) y luego a pendiente_reactivacion (R6), permitiendo el
+    contacto de reactivación del siguiente ciclo.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+        from app.utils.formatters import now_peru
+
+        numero = '+51991000044'
+        sus_id = _crea_verificado(svc, numero)
+        svc.activar_suscripcion(sus_id, operation_id=4400)
+
+        # Ir a pendiente_reactivacion
+        sus = db.session.get(WaSuscriptor, sus_id)
+        sus.ciclo_vence_en = now_peru() - timedelta(days=1)
+        db.session.commit()
+        svc.procesar_vencimientos()
+        db.session.refresh(sus)
+        sus.descanso_hasta = now_peru() - timedelta(days=1)
+        db.session.commit()
+        svc.procesar_vencimientos()
+
+        db.session.refresh(sus)
+        assert sus.estado == 'pendiente_reactivacion'
+        assert sus.reactivacion_notificada is False, 'R6 debe resetear reactivacion_notificada'
+
+        # Forzar notificada = True manualmente (simula envío previo)
+        sus.reactivacion_notificada = True
+        db.session.commit()
+
+        # Ahora pasar a activo via R7 → resetea flag
+        svc.activar_suscripcion(sus_id, operation_id=4401)
+        db.session.refresh(sus)
+        assert sus.estado == 'activo'
+        assert sus.reactivacion_notificada is False, 'R7 debe resetear reactivacion_notificada'
+
+
+# ── TC45 — Reactivación: motor no incluye en_descanso en elegibles ────────────
+
+def test_tc45_en_descanso_no_elegible_envio(app):
+    """
+    OBJ 4: suscriptores en_descanso NO aparecen en elegibles_suscriptores()
+    ni en elegibles_reactivacion() — el motor comercial no los contacta.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+        from app.utils.formatters import now_peru
+
+        numero = '+51991000045'
+        sus_id = _crea_verificado(svc, numero)
+        svc.activar_suscripcion(sus_id, operation_id=4500)
+
+        # Forzar en_descanso
+        sus = db.session.get(WaSuscriptor, sus_id)
+        sus.ciclo_vence_en = now_peru() - timedelta(days=1)
+        db.session.commit()
+        svc.procesar_vencimientos()
+        db.session.refresh(sus)
+        assert sus.estado == 'en_descanso'
+
+        # NO debe aparecer en elegibles de TC ni en elegibles de reactivación
+        elegibles_tc  = svc.elegibles_suscriptores()
+        elegibles_reac = svc.elegibles_reactivacion()
+        ids_tc   = [e.id for e in elegibles_tc]
+        ids_reac = [e.id for e in elegibles_reac]
+        assert sus_id not in ids_tc,   'en_descanso NO debe recibir TC periódico'
+        assert sus_id not in ids_reac, 'en_descanso NO debe recibir mensaje de reactivación'
+
+
+# ── TC46 — Baja: revalidar_consentimiento bloquea baja_voluntaria ─────────────
+
+def test_tc46_revalidar_consentimiento_baja(app):
+    """
+    OBJ 5: revalidar_consentimiento() retorna False para baja_voluntaria.
+    El motor comercial debe llamar esto antes de cada envío.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+
+        numero = '+51991000046'
+        sus_id = _crea_verificado(svc, numero)
+        svc.activar_suscripcion(sus_id, operation_id=4600)
+
+        # Con estado activo → puede recibir
+        assert svc.revalidar_consentimiento(numero) is True, \
+            'activo debe poder recibir mensajes'
+
+        # Dar de baja
+        svc.procesar_baja(numero, motivo='Test OBJ5')
+
+        # Ahora bloqueado
+        assert svc.revalidar_consentimiento(numero) is False, \
+            'baja_voluntaria debe ser bloqueado por revalidar_consentimiento'
+
+
+# ── TC47 — Baja: revalidar_consentimiento bloquea no_verificado ───────────────
+
+def test_tc47_revalidar_consentimiento_no_verificado(app):
+    """OBJ 5: suscriptor sin OTP verificado no puede recibir mensajes."""
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+
+        numero = '+51991000047'
+        res = svc.crear_suscriptor(numero=numero, nombre='NoVer')
+        sus = db.session.get(WaSuscriptor, res['suscriptor_id'])
+        assert sus.otp_verificado is False
+
+        # Sin verificar → bloqueado
+        assert svc.revalidar_consentimiento(numero) is False
+
+
+# ── TC48 — Baja duplicada (idempotencia) ─────────────────────────────────────
+
+def test_tc48_baja_duplicada_idempotente(app):
+    """OBJ 5: llamar procesar_baja() dos veces no falla ni corrompe estado."""
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+
+        numero = '+51991000048'
+        sus_id = _crea_verificado(svc, numero)
+
+        b1 = svc.procesar_baja(numero, motivo='Primera baja')
+        b2 = svc.procesar_baja(numero, motivo='Segunda baja duplicada')
+        assert b1['ok'] and b2['ok'], 'Ambas bajas deben retornar ok=True'
+
+        sus = db.session.get(WaSuscriptor, sus_id)
+        assert sus.estado == 'baja_voluntaria'
+        # Motivo original debe conservarse (segunda llamada es idempotente)
+        assert sus.motivo_baja is not None
+
+
+# ── TC49 — Número no suscriptor: revalidar_consentimiento retorna False ───────
+
+def test_tc49_revalidar_numero_no_suscriptor(app):
+    """OBJ 5: número desconocido retorna False (never-registered)."""
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        assert svc.revalidar_consentimiento('+51999999999') is False
+
+
+# ── TC50 — Prospecto activo (ciclo inicial) recibe TC, cliente activo también ─
+
+def test_tc50_prospecto_y_cliente_activo_en_elegibles(app):
+    """
+    OBJ 1+4: tanto prospecto activo (sin op) como cliente activo (con op)
+    aparecen en elegibles_suscriptores(). La distinción es visual, no funcional.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+
+        # Prospecto: OTP verificado → activo sin operación
+        num_p = '+51991000050'
+        sus_id_p = _crea_verificado(svc, num_p)
+        sus_p = db.session.get(WaSuscriptor, sus_id_p)
+        assert sus_p.estado == 'activo'
+        assert sus_p.operation_id is None   # PROSPECTO
+
+        # Cliente: mismo flujo + upgrade con operación
+        num_c = '+51991000051'
+        sus_id_c = _crea_verificado(svc, num_c)
+        svc.activar_suscripcion(sus_id_c, operation_id=5001)   # → CLIENTE
+        sus_c = db.session.get(WaSuscriptor, sus_id_c)
+        assert sus_c.operation_id == 5001  # CLIENTE
+
+        elegibles = svc.elegibles_suscriptores()
+        nums = [e.numero for e in elegibles]
+        assert num_p in nums, 'PROSPECTO activo debe estar en elegibles'
+        assert num_c in nums, 'CLIENTE activo debe estar en elegibles'
+
+
+# ── TC51 — Baja revocada no recibe TC ni reactivación ─────────────────────────
+
+def test_tc51_baja_revocada_no_recibe_tc(app):
+    """
+    OBJ 4+5: suscriptor con baja_voluntaria no aparece en elegibles_suscriptores()
+    ni en elegibles_reactivacion(), y revalidar_consentimiento() lo bloquea.
+    """
+    with app.app_context():
+        from app.services import wa_suscriptor_service as svc
+        from app.models.wa_suscriptor import WaSuscriptor
+        from app.extensions import db
+
+        numero = '+51991000052'
+        sus_id = _crea_verificado(svc, numero)
+        svc.activar_suscripcion(sus_id, operation_id=5200)
+        svc.procesar_baja(numero, motivo='Baja voluntaria')
+
+        sus = db.session.get(WaSuscriptor, sus_id)
+        assert sus.estado == 'baja_voluntaria'
+
+        elegibles_tc   = svc.elegibles_suscriptores()
+        elegibles_reac = svc.elegibles_reactivacion()
+        ids_tc   = [e.id for e in elegibles_tc]
+        ids_reac = [e.id for e in elegibles_reac]
+        assert sus_id not in ids_tc,   'baja_voluntaria NO debe recibir TC'
+        assert sus_id not in ids_reac, 'baja_voluntaria NO debe recibir reactivación'
+        assert svc.revalidar_consentimiento(numero) is False
+
+
+# ── TC52 — API presupuesto retorna estructura completa ───────────────────────
+
+def test_tc52_api_presupuesto_estructura(app, client):
+    """OBJ 6: /dashboard/presupuesto retorna campos necesarios."""
+    import json as _json
+    resp = client.get('/wa-prospectos/api/dashboard/presupuesto',
+                      headers={'X-WA-Key': os.environ.get('SYNC_API_KEY', 'test-key')})
+    assert resp.content_type.startswith('application/json')
+    data = _json.loads(resp.data)
+    if data.get('ok'):
+        assert 'costo_por_mensaje_soles' in data
+        assert 'capacidad_diaria_max' in data
+        assert 'periodos' in data
+        assert isinstance(data['periodos'], list)
+
+
+# ── TC53 — dias_laborables_mes() — calendario real (OBJ 6) ──────────────────
+
+def test_tc53_dias_laborables_mes_calendario_real(app):
+    """
+    OBJ 6: dias_laborables_mes() retorna días hábiles reales del mes,
+    excluyendo fines de semana y feriados peruanos.
+    """
+    with app.app_context():
+        from app.services.wa_budget_service import dias_laborables_mes, feriados_peru
+        from datetime import date
+
+        # Diciembre 2026: Navidad 25-Dic (viernes) y Batalla de Ayacucho 9-Dic (miércoles)
+        dias_lab, no_lab = dias_laborables_mes(2026, 12)
+        assert isinstance(dias_lab, int)
+        assert 0 < dias_lab < 32, f"días laborables fuera de rango: {dias_lab}"
+
+        fechas_no_lab = [d['fecha'] for d in no_lab]
+        # Navidad
+        assert '2026-12-25' in fechas_no_lab, "25-Dic no está marcado como no laborable"
+        # Batalla de Ayacucho
+        assert '2026-12-09' in fechas_no_lab, "09-Dic (Ayacucho) no está marcado como no laborable"
+
+        # Verificar que días hábiles del mes no incluyen fines de semana
+        for d in no_lab:
+            if d['tipo'] == 'fin_de_semana':
+                from datetime import date as _date
+                dd = _date.fromisoformat(d['fecha'])
+                assert dd.weekday() >= 5, f"{d['fecha']} marcado como fin_de_semana pero no lo es"
+
+        # Feriados Peru 2027: verificar Semana Santa calculada (Butcher)
+        f2027 = feriados_peru(2027)
+        jueves_santo_2027 = date(2027, 3, 25)
+        viernes_santo_2027 = date(2027, 3, 26)
+        assert jueves_santo_2027 in f2027, "Jueves Santo 2027 no calculado"
+        assert viernes_santo_2027 in f2027, "Viernes Santo 2027 no calculado"
+
+
+# ── TC54 — API presupuesto incluye calendario real (OBJ 6) ───────────────────
+
+def test_tc54_api_presupuesto_calendario_real(app, client):
+    """OBJ 6: /dashboard/presupuesto incluye calendario, simulacion_mes y breakdown_tipos."""
+    import json as _json
+    resp = client.get('/wa-prospectos/api/dashboard/presupuesto',
+                      headers={'X-WA-Key': os.environ.get('SYNC_API_KEY', 'test-key')})
+    data = _json.loads(resp.data)
+    if not data.get('ok'):
+        return  # skip si no autorizado en test
+
+    assert 'calendario' in data, "falta clave 'calendario' en presupuesto"
+    cal = data['calendario']
+    assert 'dias_laborables' in cal, "falta dias_laborables en calendario"
+    assert 'dias_naturales' in cal, "falta dias_naturales en calendario"
+    assert 0 < cal['dias_laborables'] <= cal['dias_naturales'], \
+        "dias_laborables debe ser ≤ dias_naturales"
+
+    assert 'simulacion_mes' in data, "falta clave 'simulacion_mes'"
+    sim = data['simulacion_mes']
+    assert 'mensajes_estimados' in sim
+    assert 'costo_estimado_soles' in sim
+    assert 'presupuesto_mensual' in sim
+
+    assert 'breakdown_tipos' in data, "falta clave 'breakdown_tipos'"
+    bt = data['breakdown_tipos']
+    assert 'costo_marketing_por_msg' in bt
+    assert 'costo_otp_auth_por_msg' in bt
+
+

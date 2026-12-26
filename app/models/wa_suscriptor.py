@@ -3,24 +3,32 @@ WaSuscriptor — Gestión del ciclo de vida comercial de suscriptores WA.
 
 Estados (7):
   pendiente_verificacion  — Formulario enviado, esperando verificación OTP del número
-  en_evaluacion           — Número verificado, buscando operación completada vinculada
-  activo                  — Operación completada vinculada, dentro del período de evaluación
+  en_evaluacion           — LEGACY — estado anterior al OBJ1; no generado en flujo normal
+  activo (inicial)        — OTP verificado, recibe TC inmediatamente (30d, operation_id IS NULL)
+  activo (cliente)        — Operación completada vinculada (60d, operation_id IS NOT NULL)
   en_descanso             — Período de descanso post-ciclo (configurable, default 90 días)
-  pendiente_reactivacion  — Descanso concluido, elegible para nuevo ciclo
-  inactivo                — Sin operación activa, evaluación fallida o desactivado por sistema
+  pendiente_reactivacion  — Descanso concluido, elegible para UN mensaje de reactivación
+  inactivo                — Desactivado definitivamente (máx. reactivaciones alcanzado)
   baja_voluntaria         — Opt-out explícito del suscriptor
 
-Reglas de transición (10):
-  1. Formulario enviado con consentimiento               → pendiente_verificacion
-  2. OTP verificado con éxito                           → en_evaluacion
-  3. Operación 'Completada' vinculada encontrada        → activo
-  4. activo + 60 días con renovación de operación       → activo (nuevo ciclo)
-  5. activo + 60 días sin renovación                    → en_descanso
-  6. en_descanso + 90 días                              → pendiente_reactivacion
-  7. pendiente_reactivacion + nueva operación           → activo (nuevo ciclo)
-  8. max_reactivaciones alcanzado                       → inactivo
-  9. Opt-out explícito (cualquier estado)               → baja_voluntaria
- 10. baja_voluntaria + reactivación voluntaria          → pendiente_verificacion
+Reglas de transición (OBJ1):
+  R1  Formulario con consentimiento                         → pendiente_verificacion
+  R2  OTP verificado (sin operación)                        → activo inicial (30d)
+  R2b OTP verificado (con operación completada)             → activo cliente (60d)
+  R3  activo inicial + operación encontrada                 → activo cliente (upgrade, mismo ciclo)
+  R4  activo cliente + renovación window + nueva operación  → activo cliente (nuevo ciclo)
+  R5  activo + ciclo vencido sin renovación                 → en_descanso
+  R6  en_descanso + 90 días                                 → pendiente_reactivacion
+  R7  pendiente_reactivacion + nueva operación              → activo cliente (nuevo ciclo)
+  R8  max_reactivaciones alcanzado                          → inactivo
+  R9  Opt-out explícito (cualquier estado)                  → baja_voluntaria
+  R10 baja_voluntaria + nueva solicitud                     → pendiente_verificacion
+
+Reactivación comercial (OBJ 4):
+  - `reactivacion_notificada`: True si ya se envió el único mensaje de reactivación del ciclo.
+  - Solo UN contacto permitido por ciclo pendiente_reactivacion.
+  - No reinicia envíos periódicos hasta nueva operación completada.
+  - Una baja revocada NUNCA se puede reactivar desde el motor comercial.
 
 Independencia de segmento (OBJ 4):
   - Los suscriptores activos omiten los grupos A-E, frecuencia_min_dias y
@@ -121,6 +129,11 @@ class WaSuscriptor(db.Model):
     # Control de envíos
     ultimo_envio        = db.Column(db.DateTime, nullable=True)
     total_enviados      = db.Column(db.Integer,  nullable=False, default=0)
+
+    # Reactivación comercial (OBJ 4)
+    # True si ya se envió el mensaje de reactivación en el ciclo pendiente_reactivacion actual.
+    # Se resetea a False cuando el ciclo pasa a activo o cuando entra en un nuevo descanso.
+    reactivacion_notificada = db.Column(db.Boolean, nullable=False, default=False)
 
     # Baja voluntaria
     fecha_baja          = db.Column(db.DateTime, nullable=True)

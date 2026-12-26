@@ -754,6 +754,33 @@ def dashboard_suscripciones():
     # KPIs suscriptores Fase 3B
     kpis = suscriptor_svc.resumen_suscriptores()
 
+    # OBJ 1 — Diferenciación PROSPECTO vs CLIENTE
+    # Prospecto activo: estado=activo, operation_id IS NULL (ciclo inicial, 30d)
+    # Cliente activo:   estado=activo, operation_id NOT NULL (ciclo cliente, 60d)
+    prospectos_activos = WaSuscriptor.query.filter(
+        WaSuscriptor.estado == 'activo',
+        WaSuscriptor.operation_id == None,   # noqa: E711
+    ).count()
+    clientes_activos = WaSuscriptor.query.filter(
+        WaSuscriptor.estado == 'activo',
+        WaSuscriptor.operation_id != None,   # noqa: E711
+    ).count()
+
+    # Distribución por frecuencia (activos únicamente)
+    from app.models.wa_suscriptor import FRECUENCIAS_VALIDAS
+    dist_freq = {}
+    for freq in FRECUENCIAS_VALIDAS:
+        dist_freq[freq] = WaSuscriptor.query.filter(
+            WaSuscriptor.estado == 'activo',
+            WaSuscriptor.frecuencia == freq,
+        ).count()
+
+    # Reactivación pendiente (aún no notificados)
+    reactivacion_pendiente = WaSuscriptor.query.filter(
+        WaSuscriptor.estado == 'pendiente_reactivacion',
+        WaSuscriptor.reactivacion_notificada == False,  # noqa: E712
+    ).count()
+
     # Envíos este mes
     hoy = now_peru()
     inicio_mes = hoy.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -763,24 +790,52 @@ def dashboard_suscripciones():
         WaSuscriptor.ultimo_envio >= inicio_mes,
     ).count()
 
+    # Próximos vencimientos (activos que vencen en los próximos 7 días)
+    from datetime import timedelta
+    ventana_7d = hoy + timedelta(days=7)
+    proximos_vence = WaSuscriptor.query.filter(
+        WaSuscriptor.estado == 'activo',
+        WaSuscriptor.ciclo_vence_en <= ventana_7d,
+        WaSuscriptor.ciclo_vence_en >= hoy,
+    ).count()
+
+    # Costo proyectado mensual (activos × frecuencia × días operativos)
+    from decimal import Decimal
+    from app.services.wa_budget_service import costo_por_mensaje_soles
+    from app.models.wa_suscriptor import FRECUENCIA_A_DIAS
+    costo_msg = costo_por_mensaje_soles()
+    dias_op_mes = 22  # aproximado (lun-vie, ~4.4 semanas)
+    costo_proyectado_soles = Decimal('0')
+    for freq, n in dist_freq.items():
+        if n > 0:
+            freq_dias = FRECUENCIA_A_DIAS.get(freq, 7)
+            envios_mes = max(1, dias_op_mes // freq_dias)
+            costo_proyectado_soles += Decimal(str(n)) * Decimal(str(envios_mes)) * costo_msg
+
     # Embudo de conversión
     con_operacion = kpis['con_operacion_vinculada']
     tasa_activacion = round(con_operacion / kpis['total'] * 100, 1) if kpis['total'] else 0.0
 
     return jsonify({
         'ok': True,
-        # 9 KPIs para el dashboard
+        # 10 KPIs para el dashboard (OBJ 1)
         'kpis': {
             'total_suscriptores':          kpis['total'],
             'activos':                     kpis['activos'],
+            'prospectos_activos':          prospectos_activos,   # activo sin operación (30d)
+            'clientes_activos':            clientes_activos,     # activo con operación (60d)
             'pendiente_verificacion':      kpis['pendiente_verificacion'],
             'en_evaluacion':               kpis['en_evaluacion'],
             'en_descanso':                 kpis['en_descanso'],
             'pendiente_reactivacion':      kpis['pendiente_reactivacion'],
+            'reactivacion_pendiente_notif': reactivacion_pendiente,
             'bajas_voluntarias':           kpis['bajas_voluntarias'],
             'con_operacion_vinculada':     con_operacion,
             'tasa_activacion_pct':         tasa_activacion,
+            'proximos_vencimientos_7d':    proximos_vence,
+            'costo_proyectado_mes_soles':  float(costo_proyectado_soles.quantize(Decimal('0.01'))),
         },
+        'distribucion_frecuencia': dist_freq,
         'envios': {
             'total_historico': enviados_mes,
             'activos_con_envio_este_mes': activos_con_envio_mes,
@@ -791,10 +846,12 @@ def dashboard_suscripciones():
             'total': sum(consent_map.values()),
         },
         'config_ciclo': {
+            'periodo_inicial_dias':             WaCommercialConfig.get('periodo_inicial_dias'),
             'periodo_evaluacion_dias':          WaCommercialConfig.get('periodo_evaluacion_dias'),
             'periodo_descanso_suscriptor_dias': WaCommercialConfig.get('periodo_descanso_suscriptor_dias'),
             'max_reactivaciones':               WaCommercialConfig.get('max_reactivaciones'),
             'frecuencias_disponibles':          WaCommercialConfig.get('frecuencias_disponibles'),
+            'renovacion_operacion_dias':        WaCommercialConfig.get('renovacion_operacion_dias'),
         },
     })
 
@@ -802,12 +859,12 @@ def dashboard_suscripciones():
 @wa_comercial_bp.route('/dashboard/presupuesto', methods=['GET'])
 @csrf.exempt
 def dashboard_presupuesto():
-    """Tab 6 — Detalle presupuestario."""
+    """Tab 6 — Detalle presupuestario con calendario real (OBJ 6)."""
     if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
-    hoy      = now_peru()
-    meses    = []
+    hoy       = now_peru()
+    meses     = []
     for delta_mes in range(3):
         m = hoy.month - delta_mes
         a = hoy.year
@@ -816,20 +873,75 @@ def dashboard_presupuesto():
             a -= 1
         meses.append(budget_svc.resumen_periodo(a, m))
 
-    costo_msg = float(budget_svc.costo_por_mensaje_soles())
-    capacidad = WaCommercialConfig.get('capacidad_diaria_max') or 300
+    costo_msg  = float(budget_svc.costo_por_mensaje_soles())
+    capacidad  = int(WaCommercialConfig.get('capacidad_diaria_max') or 300)
+    volumen    = int(WaCommercialConfig.get('volumen_inicial') or 25)
     tarifa_usd = float(WaCommercialConfig.get('tarifa_referencia_usd') or 0.0703)
     tc_pres    = float(WaCommercialConfig.get('tipo_cambio_presupuesto') or 3.75)
+    presupuesto_mensual = float(WaCommercialConfig.get('presupuesto_mensual_soles') or 300.0)
+
+    # Calendario real del mes en curso (OBJ 6)
+    dias_lab, no_lab = budget_svc.dias_laborables_mes(hoy.year, hoy.month)
+    import calendar as _cal
+    _, ultimo_dia = _cal.monthrange(hoy.year, hoy.month)
+
+    # Simulación real: volumen diario × días laborables reales
+    mensajes_estimados = volumen * dias_lab
+    costo_estimado     = round(costo_msg * mensajes_estimados, 2)
+
+    # Días hasta agotar presupuesto al ritmo diario actual
+    if costo_msg * volumen > 0:
+        dias_hasta_agotamiento = int(presupuesto_mensual / (costo_msg * volumen))
+    else:
+        dias_hasta_agotamiento = None
+
+    # Desglose por tipo de mensaje (OBJ 6)
+    # Marketing WA es el único tipo activo; OTP auth se factura por cuenta separada en Meta
+    periodo_actual = budget_svc.resumen_periodo(hoy.year, hoy.month)
+    costo_otp_soles = round(
+        float(WaCommercialConfig.get('tarifa_referencia_usd') or 0.0703) *
+        float(WaCommercialConfig.get('tipo_cambio_presupuesto') or 3.75) * 0.95, 4
+    )  # Auth template ~5% menor que marketing en Peru
 
     return jsonify({
         'ok': True,
-        'costo_por_mensaje_soles': costo_msg,
-        'capacidad_diaria_max': capacidad,
-        'mensajes_mes_teorico': capacidad * 20,
-        'costo_mes_teorico_soles': round(costo_msg * capacidad * 20, 2),
-        'tarifa_referencia_usd': tarifa_usd,
-        'tipo_cambio_presupuesto': tc_pres,
+        'costo_por_mensaje_soles':  costo_msg,
+        'capacidad_diaria_max':     capacidad,
+        'volumen_inicial':          volumen,
+        'tarifa_referencia_usd':    tarifa_usd,
+        'tipo_cambio_presupuesto':  tc_pres,
+        'presupuesto_mensual_soles': presupuesto_mensual,
         'periodos': meses,
+        'calendario': {
+            'anio':              hoy.year,
+            'mes':               hoy.month,
+            'dias_naturales':    ultimo_dia,
+            'dias_laborables':   dias_lab,
+            'feriados_mes':      [d for d in no_lab if d['tipo'] == 'feriado'],
+            'no_laborables':     no_lab,
+        },
+        'simulacion_mes': {
+            'dias_laborables':          dias_lab,
+            'mensajes_estimados':       mensajes_estimados,
+            'costo_estimado_soles':     costo_estimado,
+            'presupuesto_mensual':      presupuesto_mensual,
+            'presupuesto_disponible':   periodo_actual.get('presupuesto_disponible', presupuesto_mensual),
+            'presupuesto_consumido':    periodo_actual.get('consumido_soles', 0.0),
+            'presupuesto_reservado':    periodo_actual.get('costo_reservado', 0.0),
+            'dias_hasta_agotamiento':   dias_hasta_agotamiento,
+        },
+        'breakdown_tipos': {
+            'costo_marketing_por_msg':    costo_msg,
+            'costo_otp_auth_por_msg':     costo_otp_soles,
+            'nota_otp': (
+                'Los mensajes OTP de verificación usan plantilla de autenticación Meta '
+                '(tarifa ~5% menor). Se facturan por la misma cuenta de WhatsApp Business.'
+            ),
+            'nota_reactivacion': (
+                'Los mensajes de reactivación usan plantilla de marketing. '
+                'Mismo costo por mensaje que el ciclo regular.'
+            ),
+        },
     })
 
 
@@ -1583,6 +1695,52 @@ def suscriptor_registrar_envio(sus_id: int):
     except Exception as e:
         db.session.rollback()
         log.error('[suscriptor_envio] id=%d error=%s', sus_id, e)
+        return jsonify({'ok': False, 'error': 'error interno'}), 500
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  ELEGIBLES REACTIVACIÓN (OBJ 4 — Worker only)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/auto/elegibles-reactivacion', methods=['GET'])
+@csrf.exempt
+def auto_elegibles_reactivacion():
+    """
+    GET /wa-prospectos/api/auto/elegibles-reactivacion — Worker only.
+    Retorna suscriptores pendiente_reactivacion que aún no recibieron el único
+    mensaje de reactivación del ciclo. Solo UN contacto por ciclo (OBJ 4).
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    candidatos = suscriptor_svc.elegibles_reactivacion()
+    items = [{
+        'id':       s.id,
+        'numero':   s.numero,
+        'nombre':   s.nombre or '',
+        'frecuencia': s.frecuencia,
+        'reactivaciones': s.reactivaciones,
+        'descanso_hasta': s.descanso_hasta.isoformat() if s.descanso_hasta else None,
+    } for s in candidatos]
+    return jsonify({'ok': True, 'total': len(items), 'items': items})
+
+
+@wa_comercial_bp.route('/suscriptores/<int:sus_id>/registrar-reactivacion', methods=['POST'])
+@csrf.exempt
+def suscriptor_registrar_reactivacion(sus_id: int):
+    """
+    POST /wa-prospectos/api/comercial/suscriptores/<id>/registrar-reactivacion — Worker only.
+    Marca que el mensaje de reactivación fue enviado. Previene el segundo envío (OBJ 4).
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+    try:
+        suscriptor_svc.registrar_reactivacion_enviada(sus_id)
+        db.session.commit()
+        return jsonify({'ok': True, 'suscriptor_id': sus_id})
+    except Exception as e:
+        db.session.rollback()
+        log.error('[suscriptor_reactivacion] id=%d error=%s', sus_id, e)
         return jsonify({'ok': False, 'error': 'error interno'}), 500
 
 
