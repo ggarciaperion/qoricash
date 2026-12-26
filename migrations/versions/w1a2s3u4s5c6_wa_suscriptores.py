@@ -177,10 +177,7 @@ def downgrade():
         conn.execute(
             sa.text("DELETE FROM wa_commercial_config WHERE clave = :c"), {'c': k}
         )
-    # Drop tables (cascade handles historial)
-    op.drop_table('wa_suscriptores_historial')
-    op.drop_table('wa_suscriptores')
-
+    # Drop indices before tables (correct order)
     op.drop_index('ix_wa_suscriptores_historial_ts',  'wa_suscriptores_historial')
     op.drop_index('ix_wa_suscriptores_historial_sus', 'wa_suscriptores_historial')
     op.drop_table('wa_suscriptores_historial')
