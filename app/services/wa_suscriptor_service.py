@@ -228,17 +228,16 @@ def verificar_otp(numero: str, codigo: str) -> dict:
         db.session.flush()
         return {'ok': False, 'error': 'Código expirado. Solicita uno nuevo.'}
 
-    # Verificar máximo de intentos (OBJ 3)
-    if (sus.otp_intentos or 0) >= OTP_MAX_INTENTOS:
-        sus.otp_codigo    = None
-        sus.otp_intentos  = 0
-        db.session.flush()
-        return {'ok': False, 'error': 'Demasiados intentos fallidos. Solicita un nuevo código.'}
-
     # Incrementar intento ANTES de verificar (protección contra timing attacks)
     sus.otp_intentos = (sus.otp_intentos or 0) + 1
 
     if sus.otp_codigo != codigo:
+        # Al agotar el 5to intento, invalidar OTP inmediatamente (OBJ 3)
+        if sus.otp_intentos >= OTP_MAX_INTENTOS:
+            sus.otp_codigo    = None
+            sus.otp_intentos  = 0
+            db.session.flush()
+            return {'ok': False, 'error': 'Demasiados intentos fallidos. Solicita un nuevo código.'}
         db.session.flush()
         restantes = OTP_MAX_INTENTOS - sus.otp_intentos
         return {'ok': False, 'error': f'Código incorrecto. Intentos restantes: {restantes}'}
@@ -473,13 +472,23 @@ def buscar_operacion_completada(sus: WaSuscriptor) -> Optional[int]:
 
 def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
     """
-    Busca suscriptores en 'en_evaluacion' o 'pendiente_reactivacion' que
-    tengan una operación completada vinculable y los activa.
+    Busca suscriptores con operaciones completadas vinculables y los activa o renueva.
     Llamar periódicamente desde el scheduler (diario recomendado).
+
+    Maneja tres casos:
+      · en_evaluacion / pendiente_reactivacion + nueva op → R3/R7 activar_suscripcion()
+      · activo dentro de ventana de renovación (ciclo_vence_en ≤ ahora + renovacion_dias)
+        + nueva op distinta a la actual → R4 renovar_ciclo()
+
+    Guard: la misma operation_id que ya vinculó el ciclo actual NO dispara renovación.
     """
-    estados = ('en_evaluacion', 'pendiente_reactivacion')
+    ahora = now_peru()
+    renovacion_dias = _cfg_int('renovacion_operacion_dias', 7)
+
+    # R3/R7 — suscriptores en evaluación o pendiente de reactivación
+    estados_eval = ('en_evaluacion', 'pendiente_reactivacion')
     candidatos = (WaSuscriptor.query
-                  .filter(WaSuscriptor.estado.in_(estados))
+                  .filter(WaSuscriptor.estado.in_(estados_eval))
                   .filter(WaSuscriptor.otp_verificado == True)  # noqa: E712
                   .all())
 
@@ -497,10 +506,30 @@ def vincular_operaciones_pendientes(actor: str = 'sistema:vincular') -> dict:
             else:
                 fallidos += 1
 
+    # R4 — suscriptores activos en ventana de renovación
+    # Busca una operación NUEVA (distinta a la que inició el ciclo vigente).
+    # Si la encuentra antes del vencimiento, renueva el ciclo sin interrupción.
+    ventana_renovacion = ahora + timedelta(days=renovacion_dias)
+    activos_proximos = (WaSuscriptor.query
+                        .filter(WaSuscriptor.estado == 'activo')
+                        .filter(WaSuscriptor.otp_verificado == True)  # noqa: E712
+                        .filter(WaSuscriptor.ciclo_vence_en <= ventana_renovacion)
+                        .all())
+
+    renovados = 0
+    for sus in activos_proximos:
+        op_id = buscar_operacion_completada(sus)
+        if op_id and op_id != sus.operation_id:
+            # Nueva operación — renovar ciclo sin transición a en_descanso
+            res = renovar_ciclo(sus.id, op_id, actor=actor)
+            if res.get('ok'):
+                renovados += 1
+
     db.session.flush()
-    log.info('[suscriptor] vincular: activados=%d fallidos=%d omitidos_misma_op=%d',
-             activados, fallidos, omitidos)
-    return {'ok': True, 'activados': activados, 'fallidos': fallidos, 'omitidos': omitidos}
+    log.info('[suscriptor] vincular: activados=%d fallidos=%d omitidos_misma_op=%d renovados_r4=%d',
+             activados, fallidos, omitidos, renovados)
+    return {'ok': True, 'activados': activados, 'fallidos': fallidos,
+            'omitidos': omitidos, 'renovados': renovados}
 
 
 def resumen_suscriptores() -> dict:
