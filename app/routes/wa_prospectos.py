@@ -41,6 +41,7 @@ from app.services.meta_wa_config import (
     get_messages_url, get_phone_id, classify_error, build_error_msg,
     CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL, normalize_phone_9d,
 )
+from app.services.wa_pilot_mode import numero_autorizado_piloto
 
 log = logging.getLogger(__name__)
 
@@ -56,12 +57,13 @@ def _get_wa_config():
     phone_id = get_phone_id()  # from meta_wa_config — empty string if unset
     if not token:
         # Dev local: leer desde config_whatsapp.json en la raíz del repo Prospeccion
+        _env_cfg = os.environ.get('WA_CONFIG_PATH', '').strip()
         for cfg_path in [
             _CFG_PATH,
-            Path(os.environ.get('WA_CONFIG_PATH', '')),
+            Path(_env_cfg) if _env_cfg else None,
             Path.home() / 'Desktop' / 'Prospeccion' / 'config_whatsapp.json',
         ]:
-            if cfg_path and cfg_path.exists():
+            if cfg_path and cfg_path.is_file():
                 with open(cfg_path) as f:
                     cfg = json.load(f)
                 token    = token    or cfg.get('access_token', '')
@@ -491,6 +493,11 @@ def api_enviar():
     if current_user.role not in ('Master', 'Presidente de Negocios'):
         return jsonify({'ok': False, 'error': 'Acceso denegado'}), 403
 
+    # Kill switch global de marketing — verificar antes de cualquier procesamiento
+    import os as _os
+    if _os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+        return jsonify({'ok': False, 'error': 'Envíos WA deshabilitados (WA_MARKETING_ENABLED=false)'}), 503
+
     data = request.get_json(silent=True) or {}
 
     campana   = (data.get('campana') or '').strip()
@@ -523,7 +530,7 @@ def api_enviar():
 
     ahora = now_peru()
     resultados = []
-    ok_cnt = fallido_cnt = sin_wa_cnt = duplicado_cnt = 0
+    ok_cnt = fallido_cnt = sin_wa_cnt = duplicado_cnt = piloto_bloq_cnt = 0
 
     for item in lista:
         pid     = item.get('prospecto_id')
@@ -532,6 +539,15 @@ def api_enviar():
         empresa = (item.get('empresa') or '').strip()
 
         if not numero:
+            continue
+
+        # Pilot mode: bloquear si número no está en lista autorizada
+        if not numero_autorizado_piloto(numero):
+            resultados.append({
+                'numero': numero, 'nombre': nombre, 'empresa': empresa,
+                'estado': 'piloto_bloqueado', 'error': 'Número no autorizado en modo piloto',
+            })
+            piloto_bloq_cnt += 1
             continue
 
         # Normalizar nombre
@@ -713,18 +729,20 @@ def api_enviar():
 
     log.info(
         f'[WA Prospectos] Campaña {campana!r} — '
-        f'OK:{ok_cnt} SinWA:{sin_wa_cnt} Fallidos:{fallido_cnt} Duplicados:{duplicado_cnt}'
+        f'OK:{ok_cnt} SinWA:{sin_wa_cnt} Fallidos:{fallido_cnt} Duplicados:{duplicado_cnt} '
+        f'PilotoBloq:{piloto_bloq_cnt}'
     )
 
     return jsonify({
         'ok':         True,
         'campana':    campana,
         'resumen': {
-            'total':      len(lista),
-            'enviados':   ok_cnt,
-            'sin_wa':     sin_wa_cnt,
-            'fallidos':   fallido_cnt,
-            'duplicados': duplicado_cnt,
+            'total':          len(lista),
+            'enviados':       ok_cnt,
+            'sin_wa':         sin_wa_cnt,
+            'fallidos':       fallido_cnt,
+            'duplicados':     duplicado_cnt,
+            'piloto_bloqueados': piloto_bloq_cnt,
         },
         'resultados': resultados,
     })
