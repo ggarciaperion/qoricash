@@ -183,10 +183,14 @@ def _verificar_alertas(periodo: WaBudgetPeriod):
 
 # ── Calendario real (OBJ 6) ───────────────────────────────────────────────────
 
-# Feriados fijos Peru (mes, día) — Ley 27399 y modificaciones
-# (6,24) Día del Campesino (D.L. 17262); (12,9) Batalla de Ayacucho (Ley 31381)
+# Feriados fijos Peru (mes, día) — Leyes 31788, 31822, 31530, 31381 y otras
+# (6, 7) Batalla de Arica           Ley 31788
+# (7,23) Día de la Fuerza Aérea    Ley 31822
+# (8, 6) Batalla de Junín           Ley 31530
+# (12,9) Batalla de Ayacucho        Ley 31381
 _FERIADOS_PE = [
-    (1,1),(5,1),(6,24),(6,29),(7,28),(7,29),(8,30),(10,8),(11,1),(12,8),(12,9),(12,25)
+    (1,1),(5,1),(6,7),(6,29),(7,23),(7,28),(7,29),(8,6),(8,30),
+    (10,8),(11,1),(12,8),(12,9),(12,25)
 ]
 
 def _pascua(anio: int):
@@ -235,9 +239,11 @@ def _nombre_feriado(d, feriados: frozenset, anio: int) -> str:
     p = _pascua(anio)
     _mapa = {
         (1,1): 'Año Nuevo', (5,1): 'Día del Trabajo',
-        (6,24): 'Día del Campesino', (6,29): 'San Pedro y San Pablo',
+        (6,7): 'Batalla de Arica', (6,29): 'San Pedro y San Pablo',
+        (7,23): 'Día de la Fuerza Aérea del Perú',
         (7,28): 'Independencia del Perú', (7,29): 'Gran Unidad Nacional',
-        (8,30): 'Santa Rosa de Lima', (10,8): 'Combate de Angamos',
+        (8,6): 'Batalla de Junín', (8,30): 'Santa Rosa de Lima',
+        (10,8): 'Combate de Angamos',
         (11,1): 'Todos los Santos', (12,8): 'Inmaculada Concepción',
         (12,9): 'Batalla de Ayacucho', (12,25): 'Navidad',
     }

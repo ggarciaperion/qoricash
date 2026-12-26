@@ -4,7 +4,7 @@ test_wa_fase3c_reactivacion.py — Tests Fase 3C: reactivación voluntaria, feri
 Cobertura:
   R3C01-R3C05 — confirmar_reactivacion_voluntaria
   R3C06-R3C08 — integración webhook button (crm.py)
-  R3C09-R3C10 — feriados (24 jun, integridad lista)
+  R3C09-R3C10 — feriados (7-jun/23-jul/6-ago nuevos; 24-jun eliminado)
   R3C11-R3C13 — pilot mode (wa_pilot_mode.py)
   R3C14-R3C16 — Worker: get_elegibles_reactivacion_fase3b, enviar_invitacion_reactivacion
 """
@@ -232,28 +232,31 @@ def test_r3c08_boton_desconocido_no_afecta(app):
         assert s.estado == 'pendiente_reactivacion'
 
 
-# ── R3C09 — feriados: 24 junio incluido ───────────────────────────────────────
+# ── R3C09 — feriados: 7-jun, 23-jul, 6-ago incluidos; 24-jun eliminado ─────────
 
-def test_r3c09_feriado_24_junio():
+def test_r3c09_feriados_nuevos():
     from datetime import date
     from app.services.wa_budget_service import feriados_peru
-    for anio in (2025, 2026):
-        feriados = feriados_peru(anio)
-        assert date(anio, 6, 24) in feriados, f'24 jun {anio} debería ser feriado'
+    for anio in (2026, 2027):
+        f = feriados_peru(anio)
+        assert date(anio, 6,  7) in f, f'7 jun {anio} Batalla de Arica (Ley 31788)'
+        assert date(anio, 7, 23) in f, f'23 jul {anio} Día Fuerza Aérea (Ley 31822)'
+        assert date(anio, 8,  6) in f, f'6 ago {anio} Batalla de Junín (Ley 31530)'
+        assert date(anio, 6, 24) not in f, f'24 jun {anio} NO es feriado nacional'
 
 
-# ── R3C10 — feriados: lista completa tiene todos los fijos ────────────────────
+# ── R3C10 — feriados: lista completa 14 fijados ───────────────────────────────
 
 def test_r3c10_feriados_lista_completa():
     from datetime import date
     from app.services.wa_budget_service import feriados_peru
     obligatorios = [
-        (1, 1), (5, 1), (6, 24), (6, 29), (7, 28), (7, 29),
-        (8, 30), (10, 8), (11, 1), (12, 8), (12, 9), (12, 25),
+        (1, 1), (5, 1), (6, 7), (6, 29), (7, 23), (7, 28), (7, 29),
+        (8, 6), (8, 30), (10, 8), (11, 1), (12, 8), (12, 9), (12, 25),
     ]
-    feriados = feriados_peru(2026)
+    f = feriados_peru(2026)
     for mes, dia in obligatorios:
-        assert date(2026, mes, dia) in feriados, f'{dia}/{mes}/2026 debería ser feriado'
+        assert date(2026, mes, dia) in f, f'{dia}/{mes}/2026 debería ser feriado'
 
 
 # ── R3C11 — pilot mode: sin lista → bloqueado ─────────────────────────────────
@@ -263,8 +266,10 @@ def test_r3c11_pilot_mode_sin_lista_bloqueado(monkeypatch):
     monkeypatch.setenv('WA_PILOT_NUMBERS', '')
     from app.services import wa_pilot_mode
     import importlib
-    importlib.reload(wa_pilot_mode)  # refrescar módulo con nuevo env
+    importlib.reload(wa_pilot_mode)
     assert not wa_pilot_mode.numero_autorizado_piloto('900000001')
+    # Número válido pero lista vacía → bloqueado
+    assert not wa_pilot_mode.numero_autorizado_piloto('+51900000001')
 
 
 # ── R3C12 — pilot mode: número autorizado → permitido ─────────────────────────
@@ -275,9 +280,15 @@ def test_r3c12_pilot_mode_numero_autorizado(monkeypatch):
     from app.services import wa_pilot_mode
     import importlib
     importlib.reload(wa_pilot_mode)
+    # Formatos válidos
     assert wa_pilot_mode.numero_autorizado_piloto('900000012')
     assert wa_pilot_mode.numero_autorizado_piloto('+51900000013')
+    assert wa_pilot_mode.numero_autorizado_piloto('51900000012')
+    # No autorizado
     assert not wa_pilot_mode.numero_autorizado_piloto('900000099')
+    # Formato inválido (no 9 dígitos, no E.164 PE) → bloqueado
+    assert not wa_pilot_mode.numero_autorizado_piloto('12345')
+    assert not wa_pilot_mode.numero_autorizado_piloto('00900000012')  # 10 dígitos
 
 
 # ── R3C13 — pilot mode: desactivado → todos pasan ─────────────────────────────
@@ -288,6 +299,9 @@ def test_r3c13_pilot_mode_desactivado_todos_pasan(monkeypatch):
     import importlib
     importlib.reload(wa_pilot_mode)
     assert wa_pilot_mode.numero_autorizado_piloto('900000099')
+    assert wa_pilot_mode.numero_autorizado_piloto('+51900000099')
+    # Incluso formatos raros pasan cuando el piloto está desactivado
+    assert wa_pilot_mode.numero_autorizado_piloto('12345')
 
 
 # ── R3C14 — Worker: get_elegibles_reactivacion_fase3b retorna lista ─────────────
