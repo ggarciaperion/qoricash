@@ -92,6 +92,10 @@ def create_app(config_name=None):
     # IMPORTANTE: Usar eventlet en lugar de APScheduler para compatibilidad con SocketIO
     start_operation_expiry_scheduler(app)
 
+    # Scheduler de ciclo de vida de suscriptores WA Fase 3B
+    # Independiente de WA_MARKETING_ENABLED — solo procesa estado, no envía mensajes
+    start_suscriptor_lifecycle_scheduler(app)
+
     # Aplicar headers de seguridad HTTP en todas las respuestas
     from app.utils.security import configure_security_headers
     configure_security_headers(app)
@@ -1642,6 +1646,92 @@ def start_operation_expiry_scheduler(app):
     # Iniciar el scheduler en un greenlet separado
     _scheduler_greenlet = eventlet.spawn(scheduler_loop)
     logging.info("[SCHEDULER] 🚀 Greenlet de scheduler spawneado")
+
+
+def start_suscriptor_lifecycle_scheduler(app):
+    """
+    Scheduler de ciclo de vida de suscriptores WA Fase 3B.
+
+    Ejecuta diariamente a las 02:00 Lima (zona horaria configurada en Render como
+    TZ=America/Lima). Evalúa vencimientos y vincula operaciones completadas.
+
+    IMPORTANTE:
+    - Independiente de WA_MARKETING_ENABLED — solo gestiona estados, no envía.
+    - Idempotente: usa clave 'lifecycle_ultima_ejecucion' en WaCommercialConfig.
+    - Protegido contra ejecuciones simultáneas via flag en memoria (_lifecycle_running).
+    - Safe después de reinicios: vuelve a evaluar si la fecha no coincide.
+    - Secuencia: vincular → vencimientos (vincular siempre antes de evaluar).
+    """
+    if os.environ.get('FLASK_CLI_ONLY'):
+        return   # no iniciar en contexto de CLI/migración
+
+    _running = [False]  # lista mutable para closure
+
+    def _lifecycle_loop():
+        logging.info('[WA-LIFECYCLE] ✅ Scheduler de ciclo de vida suscriptores iniciado')
+        eventlet.sleep(120)  # delay inicial para no saturar el arranque
+
+        while True:
+            try:
+                _now = __import__('datetime').datetime.now()
+                # Solo ejecutar entre 02:00 y 02:59 Lima
+                if _now.hour == 2:
+                    if not _running[0]:
+                        _running[0] = True
+                        try:
+                            with app.app_context():
+                                from app.extensions import db as _db
+                                from app.models.wa_commercial_config import WaCommercialConfig
+                                from app.services.wa_suscriptor_service import (
+                                    vincular_operaciones_pendientes,
+                                    procesar_vencimientos,
+                                )
+
+                                hoy_str = _now.strftime('%Y-%m-%d')
+                                ultima = WaCommercialConfig.get('lifecycle_ultima_ejecucion')
+                                if ultima == hoy_str:
+                                    logging.info('[WA-LIFECYCLE] Ya ejecutado hoy (%s) — omitiendo', hoy_str)
+                                    _running[0] = False
+                                    eventlet.sleep(3600)  # revisar en 1h
+                                    continue
+
+                                logging.info('[WA-LIFECYCLE] Iniciando ciclo de vida %s', hoy_str)
+                                # R3/R7: vincular operaciones primero
+                                r_vinc = vincular_operaciones_pendientes(actor='sistema:lifecycle')
+                                _db.session.commit()
+                                logging.info('[WA-LIFECYCLE] Vinculados: %s', r_vinc)
+
+                                # R5/R6: evaluar vencimientos
+                                r_venc = procesar_vencimientos(actor='sistema:lifecycle')
+                                _db.session.commit()
+                                logging.info('[WA-LIFECYCLE] Vencimientos: %s', r_venc)
+
+                                # Registrar última ejecución exitosa
+                                WaCommercialConfig.set('lifecycle_ultima_ejecucion', hoy_str,
+                                                       usuario='sistema:lifecycle')
+                                _db.session.commit()
+                                logging.info('[WA-LIFECYCLE] ✅ Ciclo completado %s', hoy_str)
+                        except Exception as _exc:
+                            import traceback
+                            logging.error('[WA-LIFECYCLE] ❌ Error: %s\n%s',
+                                          _exc, traceback.format_exc())
+                            try:
+                                with app.app_context():
+                                    from app.extensions import db as _db
+                                    _db.session.rollback()
+                            except Exception:
+                                pass
+                        finally:
+                            _running[0] = False
+                    eventlet.sleep(3600)  # tras ejecución, dormir 1h para no re-ejecutar en la misma ventana
+                else:
+                    eventlet.sleep(1800)  # fuera de ventana: revisar cada 30 min
+            except Exception as _outer:
+                logging.error('[WA-LIFECYCLE] Error externo: %s', _outer)
+                eventlet.sleep(300)
+
+    eventlet.spawn(_lifecycle_loop)
+    logging.info('[WA-LIFECYCLE] 🚀 Greenlet lifecycle suscriptores spawneado')
 
 
 def start_market_schedulers(app):

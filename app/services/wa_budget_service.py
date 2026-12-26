@@ -32,10 +32,29 @@ ALERTAS = [(50, 'alerta_50_enviada'), (75, 'alerta_75_enviada'),
 
 
 def costo_por_mensaje_soles() -> Decimal:
-    """Calcula costo estimado por mensaje en S/ usando tarifa y T/C de config."""
+    """
+    Calcula costo estimado por mensaje en S/ usando tarifa y T/C de config.
+    OBJ 7 — fuente única de verdad: tarifa_referencia_usd × tipo_cambio_presupuesto.
+    La clave 'costo_por_mensaje' en DB se sincroniza automáticamente para que
+    el Worker pueda leer el valor calculado sin reproducir la fórmula.
+    """
     tarifa = Decimal(str(WaCommercialConfig.get('tarifa_referencia_usd') or '0.0703'))
     tc     = Decimal(str(WaCommercialConfig.get('tipo_cambio_presupuesto') or '3.75'))
     return (tarifa * tc).quantize(Decimal('0.0001'))
+
+
+def sync_costo_por_mensaje() -> Decimal:
+    """
+    OBJ 7 — Sincroniza la clave 'costo_por_mensaje' en WaCommercialConfig con el
+    valor derivado (tarifa × TC). Idempotente — solo escribe si el valor cambió.
+    Llamar en ensure_defaults() o cuando se actualice tarifa/TC.
+    """
+    costo = costo_por_mensaje_soles()
+    costo_str = str(costo)
+    actual = WaCommercialConfig.get('costo_por_mensaje')
+    if actual is None or str(Decimal(str(actual)).quantize(Decimal('0.0001'))) != costo_str:
+        WaCommercialConfig.set('costo_por_mensaje', costo_str, usuario='sistema:sync_costo')
+    return costo
 
 
 def get_or_create_period(anio: int, mes: int) -> WaBudgetPeriod:
@@ -160,6 +179,71 @@ def _verificar_alertas(periodo: WaBudgetPeriod):
             log.warning('[budget] ALERTA %d%% — Periodo %d-%02d consumido S/%.2f/S/%.2f',
                         umbral, periodo.anio, periodo.mes,
                         periodo.presupuesto_comprometido, periodo.presupuesto_soles)
+
+
+# ── Calendario real (OBJ 6) ───────────────────────────────────────────────────
+
+# Feriados fijos Peru (mes, día) — Ley 27399 y modificaciones
+# (6,24) Día del Campesino (D.L. 17262); (12,9) Batalla de Ayacucho (Ley 31381)
+_FERIADOS_PE = [
+    (1,1),(5,1),(6,24),(6,29),(7,28),(7,29),(8,30),(10,8),(11,1),(12,8),(12,9),(12,25)
+]
+
+def _pascua(anio: int):
+    """Domingo de Pascua (algoritmo de Butcher)."""
+    from datetime import date as _date
+    a=anio%19; b=anio//100; c=anio%100; d=b//4; e=b%4
+    f=(b+8)//25; g=(b-f+1)//3; h=(19*a+b-d-g+15)%30
+    i=c//4; k=c%4; l=(32+2*e+2*i-h-k)%7; m=(a+11*h+22*l)//451
+    mes=(h+l-7*m+114)//31; dia=((h+l-7*m+114)%31)+1
+    return _date(anio, mes, dia)
+
+def feriados_peru(anio: int) -> frozenset:
+    """Feriados peruanos del año (fijos + Semana Santa calculada)."""
+    from datetime import date as _date, timedelta as _td
+    f = {_date(anio, m, d) for m, d in _FERIADOS_PE}
+    p = _pascua(anio)
+    f.add(p - _td(days=3))  # Jueves Santo
+    f.add(p - _td(days=2))  # Viernes Santo
+    return frozenset(f)
+
+def dias_laborables_mes(anio: int, mes: int) -> tuple:
+    """
+    Calcula días laborables del mes (Lun-Vie, excluyendo feriados peruanos).
+    Retorna (count, lista de dicts no_laborables).
+    """
+    import calendar as _cal
+    from datetime import date as _date
+    feriados = feriados_peru(anio)
+    _, ultimo_dia = _cal.monthrange(anio, mes)
+    no_laborables = []
+    count = 0
+    for dia in range(1, ultimo_dia + 1):
+        d = _date(anio, mes, dia)
+        if d.weekday() >= 5:  # sábado/domingo
+            tipo = 'fin_de_semana'
+            nombre = 'Sábado' if d.weekday() == 5 else 'Domingo'
+            no_laborables.append({'fecha': str(d), 'tipo': tipo, 'nombre': nombre})
+        elif d in feriados:
+            no_laborables.append({'fecha': str(d), 'tipo': 'feriado', 'nombre': _nombre_feriado(d, feriados, anio)})
+        else:
+            count += 1
+    return count, no_laborables
+
+def _nombre_feriado(d, feriados: frozenset, anio: int) -> str:
+    from datetime import timedelta as _td
+    p = _pascua(anio)
+    _mapa = {
+        (1,1): 'Año Nuevo', (5,1): 'Día del Trabajo',
+        (6,24): 'Día del Campesino', (6,29): 'San Pedro y San Pablo',
+        (7,28): 'Independencia del Perú', (7,29): 'Gran Unidad Nacional',
+        (8,30): 'Santa Rosa de Lima', (10,8): 'Combate de Angamos',
+        (11,1): 'Todos los Santos', (12,8): 'Inmaculada Concepción',
+        (12,9): 'Batalla de Ayacucho', (12,25): 'Navidad',
+    }
+    if d == p - _td(days=3): return 'Jueves Santo'
+    if d == p - _td(days=2): return 'Viernes Santo'
+    return _mapa.get((d.month, d.day), 'Feriado')
 
 
 _MESES_ES = ['', 'ene', 'feb', 'mar', 'abr', 'may', 'jun',

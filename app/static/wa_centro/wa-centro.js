@@ -102,6 +102,7 @@ const API = {
     const qs = new URLSearchParams(params).toString();
     return this._get(`${WA_API_BASE}/suscripciones/lista?${qs}`);
   },
+  suscriptor_ficha(id) { return this._get(`${WA_API_BASE}/suscripciones/${id}`); },
   suscripcion_info()   { return this._get(`${WA_API_BASE}/suscripcion/info`); },
   /* Presupuesto, conversiones, config, salud */
   presupuesto()  { return this._get(`${WA_API_BASE}/presupuesto`); },
@@ -694,18 +695,42 @@ const Views = {
     el.innerHTML = _loadingSkeleton();
     this._suscPage = 1;
     this._suscFilters = {};
-    const info = await API.suscripcion_info();
-    if (!info || !info.ok) { el.innerHTML = _errHtml(); return; }
 
-    const res = info.resumen || {};
-    const mecan = info.mecanismos || {};
+    const [kpiData, info] = await Promise.all([
+      API.suscripciones(),
+      API.suscripcion_info(),
+    ]);
+    if (!kpiData || !kpiData.ok) { el.innerHTML = _errHtml(); return; }
+
+    const kpis  = kpiData.kpis  || {};
+    const cfg   = kpiData.config_ciclo || {};
+    const mecan = info && info.mecanismos ? info.mecanismos : {};
+    const suscUrl = info && info.suscripcion_url ? info.suscripcion_url : '';
+
+    // OBJ 1: PROSPECTO ACTIVO vs CLIENTE ACTIVO
+    const freqDist = kpiData.distribucion_frecuencia || {};
+    const freqLabels = {diario:'Diario',tres_veces_semana:'3×/sem',semanal:'Semanal',quincenal:'Quincenal',mensual:'Mensual'};
+    const freqHtml = Object.entries(freqDist).filter(([,n])=>n>0).map(([k,n])=>
+      `<span class="wa-chip" style="background:var(--wa-green-bg,#f0fdf4);color:var(--wa-green,#16a34a);font-size:10px;margin:2px">${freqLabels[k]||k}: ${n}</span>`
+    ).join('');
 
     el.innerHTML = `
-      <div class="wa-kpi-grid">
-        ${_kpi('Total', _fmt(res.total), 'consentimientos', '')}
-        ${_kpi('Autorizados', _fmt(res.autorizados), '', 'green')}
-        ${_kpi('Sin autorización', _fmt(res.sin_autorizacion), '', 'amber')}
-        ${_kpi('Tasa autorización', _fmt(res.tasa_autorizacion, 1) + '%', '', res.tasa_autorizacion >= 20 ? 'green' : 'amber')}
+      <div class="wa-kpi-grid" style="grid-template-columns:repeat(auto-fill,minmax(140px,1fr))">
+        ${_kpi('Total suscriptores', _fmt(kpis.total_suscriptores), '', '')}
+        ${_kpi('🟢 PROSPECTO activo', _fmt(kpis.prospectos_activos), 'ciclo inicial (30d)', 'blue')}
+        ${_kpi('⭐ CLIENTE activo', _fmt(kpis.clientes_activos), 'ciclo cliente (60d)', 'green')}
+        ${_kpi('En descanso', _fmt(kpis.en_descanso), '', 'amber')}
+        ${_kpi('Pend. reactivación', _fmt(kpis.pendiente_reactivacion), _fmt(kpis.reactivacion_pendiente_notif)+' sin notificar', 'amber')}
+        ${_kpi('Bajas voluntarias', _fmt(kpis.bajas_voluntarias), '', 'red')}
+        ${_kpi('Pend. verificación', _fmt(kpis.pendiente_verificacion), '', '')}
+        ${_kpi('Conversiones', _fmt(kpis.con_operacion_vinculada), 'con op. vinculada', kpis.con_operacion_vinculada > 0 ? 'green' : '')}
+        ${_kpi('Tasa conversión', (kpis.tasa_activacion_pct || 0).toFixed(1) + '%', '', kpis.tasa_activacion_pct >= 30 ? 'green' : 'amber')}
+        ${_kpi('Vencen en 7d', _fmt(kpis.proximos_vencimientos_7d), '', kpis.proximos_vencimientos_7d > 0 ? 'amber' : '')}
+        ${_kpi('Costo proyectado/mes', 'S/ '+(kpis.costo_proyectado_mes_soles||0).toFixed(2), 'basado en activos', '')}
+      </div>
+      <div style="margin:8px 0 16px;display:flex;flex-wrap:wrap;align-items:center;gap:4px">
+        <span style="font-size:11px;color:var(--wa-text-3);margin-right:4px">Distribución por frecuencia:</span>
+        ${freqHtml || '<span style="font-size:11px;color:var(--wa-text-4)">Sin activos</span>'}
       </div>
       <div class="wa-resumen-layout">
         <div class="wa-resumen-main">
@@ -715,20 +740,20 @@ const Views = {
             </div>
             <div class="wa-panel-body">
               <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
-                <input class="wa-input" id="wa-susc-url" readonly value="${info.suscripcion_url || ''}"
+                <input class="wa-input" id="wa-susc-url" readonly value="${suscUrl}"
                        style="flex:1;font-size:11px">
                 <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._copyLink()">
                   <i class="bi bi-clipboard"></i> Copiar
                 </button>
               </div>
               <div style="display:flex;gap:8px">
-                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._showQR('${info.suscripcion_url || ''}')">
+                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._showQR('${suscUrl}')">
                   <i class="bi bi-qr-code"></i> Ver QR
                 </button>
                 <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._downloadQR()">
                   <i class="bi bi-download"></i> Descargar QR
                 </button>
-                <a class="btn-wa btn-wa-secondary btn-sm" href="${info.suscripcion_url || '#'}"
+                <a class="btn-wa btn-wa-secondary btn-sm" href="${suscUrl || '#'}"
                    target="_blank" rel="noopener">
                   <i class="bi bi-box-arrow-up-right"></i> Vista previa
                 </a>
@@ -737,7 +762,32 @@ const Views = {
           </div>
           <div class="wa-panel">
             <div class="wa-panel-header">
-              <span class="wa-panel-title">Tabla de Consentimientos</span>
+              <span class="wa-panel-title">Tabla de Suscriptores</span>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <select class="wa-input" id="wa-susc-f-estado" style="font-size:11px;padding:4px 8px;width:auto">
+                  <option value="">Todos los estados</option>
+                  <option value="activo">Activo</option>
+                  <option value="en_evaluacion">En evaluación</option>
+                  <option value="pendiente_verificacion">Pend. verificación</option>
+                  <option value="en_descanso">En descanso</option>
+                  <option value="pendiente_reactivacion">Pend. reactivación</option>
+                  <option value="inactivo">Inactivo</option>
+                  <option value="baja_voluntaria">Baja voluntaria</option>
+                </select>
+                <select class="wa-input" id="wa-susc-f-freq" style="font-size:11px;padding:4px 8px;width:auto">
+                  <option value="">Todas las frecuencias</option>
+                  <option value="diario">Diario</option>
+                  <option value="tres_veces_semana">3×/semana</option>
+                  <option value="semanal">Semanal</option>
+                  <option value="quincenal">Quincenal</option>
+                  <option value="mensual">Mensual</option>
+                </select>
+                <input class="wa-input" id="wa-susc-f-q" type="text"
+                       placeholder="Buscar nombre/RUC..." style="font-size:11px;padding:4px 8px;width:160px">
+                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._applyFiltrosSusc()">
+                  <i class="bi bi-search"></i>
+                </button>
+              </div>
             </div>
             <div class="wa-panel-body" id="wa-susc-tabla-wrap">
               ${_loadingSkeleton()}
@@ -747,12 +797,14 @@ const Views = {
         </div>
         <div class="wa-resumen-side">
           <div class="wa-panel">
-            <div class="wa-panel-header"><span class="wa-panel-title">Resumen</span></div>
+            <div class="wa-panel-header"><span class="wa-panel-title">Ciclo de Vida</span></div>
             <div class="wa-panel-body">
-              ${_statRow('Nuevas este mes', res.nuevas_mes)}
-              ${_statRow('Bajas este mes', res.bajas_mes)}
-              ${_statRow('Revocados', res.revocados)}
-              ${_statRow('Pendientes', res.pendientes)}
+              ${_statRow('Ciclo inicial — PROSPECTO (días)', cfg.periodo_inicial_dias)}
+              ${_statRow('Ciclo cliente — CLIENTE (días)', cfg.periodo_evaluacion_dias)}
+              ${_statRow('Descanso post-ciclo (días)', cfg.periodo_descanso_suscriptor_dias)}
+              ${_statRow('Ventana renovación (días)', cfg.renovacion_operacion_dias)}
+              ${_statRow('Máx. reactivaciones', cfg.max_reactivaciones)}
+              ${_statRow('Frecuencias disponibles', (cfg.frecuencias_disponibles || '').split(',').length)}
             </div>
           </div>
           <div class="wa-panel" style="margin-top:12px">
@@ -761,19 +813,24 @@ const Views = {
               ${_mecanismosHtml(mecan)}
             </div>
           </div>
-          <div class="wa-panel" style="margin-top:12px">
-            <div class="wa-panel-header"><span class="wa-panel-title">Texto Propuesto</span></div>
-            <div class="wa-panel-body">
-              <p style="font-size:12px;line-height:1.6;color:var(--wa-text)">${info.texto_propuesto || ''}</p>
-              <p style="font-size:11px;color:var(--wa-text-3);margin-top:8px">${(info.acciones_propuestas || []).join(' / ')}</p>
-              <p style="font-size:10px;color:var(--wa-text-4);margin-top:8px;line-height:1.5">${info.nota_legal || ''}</p>
-            </div>
-          </div>
         </div>
       </div>`;
 
-    // Load table
+    const fEstado = $('#wa-susc-f-estado');
+    const fFreq   = $('#wa-susc-f-freq');
+    if (fEstado) fEstado.addEventListener('change', () => WA.Views._applyFiltrosSusc());
+    if (fFreq)   fFreq.addEventListener('change', () => WA.Views._applyFiltrosSusc());
+
     await this._renderSuscripciones();
+  },
+
+  _applyFiltrosSusc() {
+    this._suscPage = 1;
+    this._suscFilters = {};
+    const fE = $('#wa-susc-f-estado'); if (fE && fE.value) this._suscFilters.estado = fE.value;
+    const fF = $('#wa-susc-f-freq');  if (fF && fF.value) this._suscFilters.frecuencia = fF.value;
+    const fQ = $('#wa-susc-f-q');     if (fQ && fQ.value) this._suscFilters.q = fQ.value;
+    this._renderSuscripciones();
   },
 
   async _renderSuscripciones() {
@@ -785,7 +842,7 @@ const Views = {
     const d = await API.suscripciones_lista(params);
     if (!d || !d.ok) { wrap.innerHTML = _errHtml(); return; }
 
-    wrap.innerHTML = `<div style="overflow:auto">${_suscripcionTabla(d.items || [])}</div>`;
+    wrap.innerHTML = `<div style="overflow:auto">${_suscriptorTabla(d.items || [])}</div>`;
     if (pagWrap) {
       pagWrap.innerHTML = `
         <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sp" ${d.page<=1?'disabled':''}>
@@ -805,6 +862,55 @@ const Views = {
         if (d.page < d.pages) { this._suscPage++; this._renderSuscripciones(); }
       });
     }
+  },
+
+  async _verFichaSuscriptor(id) {
+    const d = await API.suscriptor_ficha(id);
+    if (!d || !d.ok) { _toast('Error al cargar ficha', 'err'); return; }
+    const s = d.suscriptor || {};
+    const hist = d.historial || [];
+    const estadoColor = { activo:'green', baja_voluntaria:'red', en_descanso:'amber',
+                          inactivo:'red', en_evaluacion:'blue',
+                          pendiente_verificacion:'', pendiente_reactivacion:'amber' };
+    Modal.open('Ficha de Suscriptor', `
+      <div style="font-size:13px;line-height:1.8">
+        <div class="wa-kpi-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px">
+          ${_kpi('Estado', s.estado ? s.estado.replace(/_/g,' ') : '—', '', estadoColor[s.estado] || '')}
+          ${_kpi('Ciclo', s.ciclo_actual || 0, '', '')}
+          ${_kpi('Frecuencia', s.frecuencia_label || '—', '', '')}
+          ${_kpi('Enviados', s.total_enviados || 0, '', '')}
+        </div>
+        <table style="width:100%;font-size:12px;border-collapse:collapse">
+          ${[
+            ['Nombre', s.nombre],
+            ['Número', s.numero],
+            ['Email', s.email],
+            ['RUC', s.ruc], ['DNI', s.dni],
+            ['OTP verificado', s.otp_verificado ? 'Sí' : 'No'],
+            ['Operación vinculada', s.operation_id || 'Sin vincular'],
+            ['Ciclo inicia', s.ciclo_inicio_en ? _fmtDate(s.ciclo_inicio_en) : '—'],
+            ['Ciclo vence', s.ciclo_vence_en ? _fmtDate(s.ciclo_vence_en) : '—'],
+            ['Descanso hasta', s.descanso_hasta ? _fmtDate(s.descanso_hasta) : '—'],
+            ['Reactivaciones', s.reactivaciones],
+            ['Último envío', s.ultimo_envio ? _fmtDate(s.ultimo_envio) : '—'],
+            ['Canal origen', s.canal_origen],
+            ['Suscrito el', s.creado_en ? _fmtDate(s.creado_en) : '—'],
+          ].filter(r => r[1] != null && r[1] !== '').map(([k,v]) =>
+            `<tr><td style="color:var(--wa-text-3);padding:3px 8px 3px 0;width:140px">${k}</td>
+                 <td style="padding:3px 0">${v}</td></tr>`
+          ).join('')}
+        </table>
+        ${hist.length ? `
+          <div style="margin-top:16px">
+            <div style="font-weight:600;font-size:12px;margin-bottom:8px;color:var(--wa-text-2)">Historial</div>
+            ${hist.map(h => `
+              <div style="display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--wa-border-2);font-size:11px">
+                <span style="color:var(--wa-text-4);min-width:95px">${h.creado_en ? _fmtDate(h.creado_en) : ''}</span>
+                <span>${h.estado_anterior || '—'} → <strong>${h.estado_nuevo}</strong></span>
+                <span style="color:var(--wa-text-3)">${h.motivo || ''}</span>
+              </div>`).join('')}
+          </div>` : ''}
+      </div>`);
   },
 
   _copyLink() {
@@ -1424,6 +1530,47 @@ function _prospectoTabla(items) {
   </table>`;
 }
 
+function _suscriptorTabla(items) {
+  if (!items.length) return '<p style="padding:16px;color:var(--wa-text-3);font-size:12px">Sin registros.</p>';
+  const _estadoColor = {
+    activo: 'green', en_evaluacion: 'blue', pendiente_verificacion: '',
+    en_descanso: 'amber', pendiente_reactivacion: 'amber',
+    inactivo: 'red', baja_voluntaria: 'red',
+  };
+  // OBJ 1: diferenciar PROSPECTO (sin op) vs CLIENTE (con op) para activos
+  function _tipoBadge(s) {
+    if (s.estado !== 'activo') return '';
+    return s.operation_id
+      ? '<span style="font-size:9px;background:#dcfce7;color:#15803d;padding:1px 4px;border-radius:3px;margin-left:4px">CLIENTE</span>'
+      : '<span style="font-size:9px;background:#dbeafe;color:#1d4ed8;padding:1px 4px;border-radius:3px;margin-left:4px">PROSPECTO</span>';
+  }
+  return `<table class="wa-table">
+    <thead><tr>
+      <th>Nombre</th><th>Número</th><th>Estado</th>
+      <th>Frecuencia</th><th>Verificado</th><th>Ciclo</th>
+      <th>Vence</th><th>Enviados</th><th></th>
+    </tr></thead>
+    <tbody>
+      ${items.map(s => `
+        <tr>
+          <td><strong>${s.nombre || '—'}</strong>${_tipoBadge(s)}
+            <div style="font-size:10px;color:var(--wa-text-3)">${s.ruc || ''}</div></td>
+          <td style="font-size:11px;font-family:monospace">${s.numero || '—'}</td>
+          <td>${_chip((s.estado || '').replace(/_/g,' '), _estadoColor[s.estado] || '')}</td>
+          <td style="font-size:11px">${s.frecuencia_label || '—'}</td>
+          <td style="text-align:center">${s.otp_verificado ? '✅' : '⬜'}</td>
+          <td style="text-align:center;font-size:11px">${s.ciclo_actual || 0}</td>
+          <td style="font-size:11px">${s.ciclo_vence_en ? _fmtDate(s.ciclo_vence_en) : '—'}</td>
+          <td style="text-align:center;font-size:11px">${s.total_enviados || 0}</td>
+          <td><button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._verFichaSuscriptor(${s.id})">
+            <i class="bi bi-eye"></i>
+          </button></td>
+        </tr>`).join('')}
+    </tbody>
+  </table>`;
+}
+
+// Legacy consent table (kept for backward compatibility)
 function _suscripcionTabla(items) {
   if (!items.length) return '<p style="padding:16px;color:var(--wa-text-3);font-size:12px">Sin registros.</p>';
   return `<table class="wa-table">
@@ -1462,6 +1609,7 @@ function _mecanismosHtml(mecan) {
 /* Config form helpers */
 function _cfgFieldsHtml(cfg, histItems, editable) {
   const defs = {
+    // ── Motor comercial ────────────────────────────────────
     volumen_inicial:             ['Volumen inicial diario', 'number', 'Mensajes a enviar por jornada'],
     capacidad_diaria_max:        ['Capacidad diaria máxima', 'number', 'Tope absoluto por jornada'],
     frecuencia_min_dias:         ['Frecuencia mínima (días)', 'number', 'Mínimo días entre contactos al mismo número'],
@@ -1473,6 +1621,13 @@ function _cfgFieldsHtml(cfg, histItems, editable) {
     presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado al período en soles'],
     tarifa_referencia_usd:       ['Tarifa Meta API (USD/msg)', 'number', 'Tarifa de referencia Meta para Perú'],
     tipo_cambio_presupuesto:     ['Tipo de cambio presupuestal', 'number', 'T/C USD→PEN usado para calcular costo'],
+    // ── Suscriptores Fase 3B ───────────────────────────────
+    periodo_inicial_dias:            ['Ciclo inicial — PROSPECTO (días)', 'number', 'Duración del ciclo para suscriptor sin operación (OBJ1)'],
+    periodo_evaluacion_dias:         ['Ciclo cliente — CLIENTE (días)', 'number', 'Duración del ciclo para suscriptor con operación vinculada'],
+    periodo_descanso_suscriptor_dias:['Descanso post-ciclo (días)', 'number', 'Días de descanso obligatorio tras concluir ciclo sin renovación'],
+    renovacion_operacion_dias:       ['Ventana de renovación (días)', 'number', 'Días antes del vencimiento para buscar nueva operación (R4)'],
+    max_reactivaciones:              ['Máx. reactivaciones', 'number', 'Ciclos de reactivación permitidos por suscriptor'],
+    frecuencias_disponibles:         ['Frecuencias disponibles', 'text', 'CSV: diario,tres_veces_semana,semanal,quincenal,mensual'],
   };
   const rows = Object.entries(defs).map(([key, [label, type, hint]]) => {
     const item = cfg[key];

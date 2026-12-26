@@ -1434,3 +1434,58 @@ def api_backfill_primer_contacto():
         'creados':        creados,
         'no_encontrados': no_encontrados,
     })
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  ELEGIBLES SUSCRIPTORES FASE 3B — Para consumo del Worker
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_prospectos_bp.route('/api/auto/elegibles-suscriptores')
+@csrf.exempt
+def api_auto_elegibles_suscriptores():
+    """
+    GET /wa-prospectos/api/auto/elegibles-suscriptores
+    Autenticación: X-WA-Key
+
+    Retorna suscriptores activos+verificados para el Worker Fase 3B.
+    Estos suscriptores son INDEPENDIENTES de grupos A-E, frecuencia_min_dias
+    y max_contactos_sin_respuesta del motor de prospectos.
+
+    El Worker es responsable de:
+    - Respetar sus.frecuencia_dias entre envíos (via campo 'frecuencia_dias')
+    - Deduplicar con la lista de prospectos (eliminar del prospecto si ya es suscriptor)
+    - Mantener presupuesto compartido (via /api/comercial/presupuesto/reservar)
+    - Verificar ventana horaria y feriados
+    - Respetar WA_MARKETING_ENABLED=false (kill switch)
+
+    Respuesta:
+      {ok, total, suscriptores: [{id, numero, nombre, frecuencia, frecuencia_dias,
+                                  ultimo_envio, total_enviados, ciclo_actual}]}
+    """
+    if not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    # Kill switch de marketing — suscriptores también respetan este interruptor
+    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+        return jsonify({'ok': True, 'total': 0, 'suscriptores': [],
+                        'motivo': 'WA_MARKETING_ENABLED=false'})
+
+    try:
+        from app.services.wa_suscriptor_service import elegibles_suscriptores
+        elegibles = elegibles_suscriptores()
+        payload = []
+        for s in elegibles:
+            payload.append({
+                'id':             s.id,
+                'numero':         s.numero,
+                'nombre':         s.nombre,
+                'frecuencia':     s.frecuencia,
+                'frecuencia_dias': s.frecuencia_dias,
+                'ultimo_envio':   s.ultimo_envio.isoformat() if s.ultimo_envio else None,
+                'total_enviados': s.total_enviados,
+                'ciclo_actual':   s.ciclo_actual,
+            })
+        return jsonify({'ok': True, 'total': len(payload), 'suscriptores': payload})
+    except Exception as _exc:
+        log.error('[elegibles-suscriptores] Error: %s', _exc)
+        return jsonify({'ok': False, 'error': 'error interno'}), 500

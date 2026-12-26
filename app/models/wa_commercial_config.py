@@ -17,6 +17,8 @@ Claves predeterminadas:
   tarifa_referencia_usd         0.0703     float  Costo estimado por mensaje (Meta Peru marketing)
   moneda_facturacion            USD        str    Moneda de facturación Meta
   tipo_cambio_presupuesto       3.75       float  T/C USD→PEN para planificación (NO usar para TC comercial)
+  periodo_inicial_dias          30         int    Días del ciclo inicial (suscriptor nuevo, sin operación)
+  periodo_evaluacion_dias       60         int    Días del ciclo cliente (suscriptor con operación vinculada)
 """
 from app.extensions import db
 from app.utils.formatters import now_peru
@@ -34,10 +36,21 @@ DEFAULTS: dict = {
     'tarifa_referencia_usd':        ('0.0703',   'float',   'Tarifa de referencia por mensaje en USD (Peru marketing)'),
     'moneda_facturacion':           ('USD',      'string',  'Moneda de facturación Meta'),
     'tipo_cambio_presupuesto':      ('3.75',     'float',   'T/C USD→PEN para planificación de presupuesto'),
-    # costo_por_mensaje en PEN: tarifa_referencia_usd * tipo_cambio_presupuesto ≈ 0.2639
-    # Se actualiza automáticamente por el motor o manualmente desde el CRM.
-    'costo_por_mensaje':            ('0.2639',   'float',   'Costo estimado por mensaje en PEN (usado para conciliación local)'),
+    # costo_por_mensaje en PEN: tarifa_referencia_usd × tipo_cambio_presupuesto = 0.0703 × 3.75 = 0.2636
+    # OBJ 5: este valor se sobreescribe automáticamente por sync_costo_por_mensaje() en ensure_defaults().
+    # El valor en DEFAULTS es solo el fallback inicial antes del primer ensure_defaults().
+    'costo_por_mensaje':            ('0.2636',   'float',   'Costo estimado por mensaje en PEN (derivado: tarifa × T/C — sincronizado automáticamente)'),
     'pausa_activa':                 ('false',    'boolean', 'Pausa dinámica de envíos WA (sin reinicio del proceso — independiente de chatbot/email)'),
+    # ── Fase 3B — Gestión de suscriptores ──────────────────────────────────────
+    'periodo_inicial_dias':         ('30',       'integer', 'Días del ciclo inicial sin operación (suscriptor nuevo verificado)'),
+    'periodo_evaluacion_dias':      ('60',       'integer', 'Días del ciclo cliente (suscriptor con operación completada vinculada)'),
+    'renovacion_operacion_dias':    ('7',        'integer', 'Días antes del vencimiento para buscar renovación de operación'),
+    'periodo_descanso_suscriptor_dias': ('90',   'integer', 'Días de descanso obligatorio post-ciclo antes de reactivación'),
+    'max_reactivaciones':           ('3',        'integer', 'Máximo de ciclos de reactivación permitidos por suscriptor'),
+    'frecuencias_disponibles':      ('diario,tres_veces_semana,semanal,quincenal,mensual',
+                                     'string',   'Frecuencias ofrecidas en el formulario de suscripción (CSV)'),
+    # Scheduler interno de ciclo de vida (OBJ 1)
+    'lifecycle_ultima_ejecucion':   ('',         'string',  'Fecha (YYYY-MM-DD) de la última ejecución del scheduler de ciclo de vida suscriptores'),
 }
 
 
@@ -108,6 +121,13 @@ class WaCommercialConfig(db.Model):
                 ))
         db.session.flush()
         WaCommercialConfig.sync_stale_defaults()
+        # OBJ 5 — mantener costo_por_mensaje sincronizado con tarifa × TC
+        # Evita que el valor antiguo (0.2639) permanezca tras insertar defaults
+        try:
+            from app.services.wa_budget_service import sync_costo_por_mensaje
+            sync_costo_por_mensaje()
+        except Exception:
+            pass  # No bloquear el arranque si hay error aquí
 
     @staticmethod
     def sync_stale_defaults():
