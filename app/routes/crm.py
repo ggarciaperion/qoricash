@@ -283,9 +283,13 @@ def api_mensajes(numero):
         .order_by(WaMessage.created_at.asc())
         .all()
     )
-    # Marcar como leídos
-    WaMessage.query.filter_by(numero=numero, leido=False, direccion='entrante').update({'leido': True})
+    # Serializar antes de commit: expire_on_commit recargaría cada fila por separado.
+    WaMessage.query.filter_by(numero=numero, leido=False, direccion='entrante').update(
+        {'leido': True}, synchronize_session='evaluate')
+    historial = [m.to_dict() for m in mensajes]
     db.session.commit()
+    if request.args.get('formato') == 'panel':
+        return jsonify(mensajes=historial)
 
     from app.services.wa_identidad import identificar
     client, prospecto_obj, cliente_info = identificar(numero)
@@ -329,7 +333,7 @@ def api_mensajes(numero):
         log.warning(f'[CRM] ops: {_e4}')
 
     return jsonify({
-        'mensajes':     [m.to_dict() for m in mensajes],
+        'mensajes':     historial,
         'cliente_info': cliente_info,
         'sesion_info':  sesion_info,
         'operaciones':  _operaciones,
@@ -337,29 +341,34 @@ def api_mensajes(numero):
 
 
 # ── API — Estado del bot para un número ──────────────────────────
+def _estado_chat(numero):
+    from app.models.wa_bot_session import WaBotSession
+    from app.models.user import User
+    bot_session = WaBotSession.query.filter_by(numero=numero).first()
+    bot_pausado     = bot_session.bot_pausado     if bot_session else False
+    estado_atencion = getattr(bot_session, 'estado_atencion', 'bot') if bot_session else 'bot'
+    assigned_to     = getattr(bot_session, 'assigned_to', None)     if bot_session else None
+    assigned_name   = ''
+    if assigned_to:
+        u = User.query.get(assigned_to)
+        assigned_name = u.username if u else ''
+    return {
+        'ok':             True,
+        'bot_pausado':    bot_pausado,
+        'estado_atencion': estado_atencion,
+        'assigned_to':    assigned_to,
+        'assigned_name':  assigned_name,
+    }, bot_session
+
+
 @crm_bp.route('/api/bot-status/<path:numero>')
 @login_required
 @require_role('Master')
 def api_bot_status(numero):
     """Devuelve si el bot está pausado y el estado de atención para un número."""
     try:
-        from app.models.wa_bot_session import WaBotSession
-        from app.models.user import User
-        bot_session = WaBotSession.query.filter_by(numero=numero).first()
-        bot_pausado     = bot_session.bot_pausado     if bot_session else False
-        estado_atencion = getattr(bot_session, 'estado_atencion', 'bot') if bot_session else 'bot'
-        assigned_to     = getattr(bot_session, 'assigned_to', None)     if bot_session else None
-        assigned_name   = ''
-        if assigned_to:
-            u = User.query.get(assigned_to)
-            assigned_name = u.username if u else ''
-        return jsonify({
-            'ok':             True,
-            'bot_pausado':    bot_pausado,
-            'estado_atencion': estado_atencion,
-            'assigned_to':    assigned_to,
-            'assigned_name':  assigned_name,
-        })
+        status, _ = _estado_chat(numero)
+        return jsonify(status)
     except Exception:
         return jsonify(ok=False, error='Estado del bot no disponible'), 503
 
@@ -726,11 +735,6 @@ def api_actividades(numero):
         all_nums = list({numero, num_e164, num9})
         num_cond = WaMessage.numero.in_(all_nums)
 
-        total_msgs = WaMessage.query.filter(num_cond).count()
-        entrantes  = WaMessage.query.filter(num_cond, WaMessage.direccion == 'entrante').count()
-        primer_msg = db.session.query(_func.min(WaMessage.created_at)).filter(num_cond).scalar()
-        dias_contacto = (now_peru() - primer_msg).days if primer_msg else 0
-
         from app.services.wa_seguimiento import seguimiento
         _seguimiento = seguimiento([numero]).get(normalize_phone_9d(numero))
         # Campañas WA
@@ -744,6 +748,19 @@ def api_actividades(numero):
             'fecha_envio': c.fecha_envio.isoformat() if c.fecha_envio else None,
             'respondio':  c.respondio_en is not None,
         } for c in campanas_q]
+
+        if request.args.get('formato') == 'panel':
+            status, ses = _estado_chat(numero)
+            return jsonify(ok=True, cliente_info=cliente_info, seguimiento=_seguimiento,
+                           campanas=campanas, bot=status, sesion={
+                               'nombre_guardado': ses.nombre_guardado if ses else '',
+                               'empresa_guardada': ses.empresa_guardada if ses else '',
+                           })
+
+        total_msgs = WaMessage.query.filter(num_cond).count()
+        entrantes  = WaMessage.query.filter(num_cond, WaMessage.direccion == 'entrante').count()
+        primer_msg = db.session.query(_func.min(WaMessage.created_at)).filter(num_cond).scalar()
+        dias_contacto = (now_peru() - primer_msg).days if primer_msg else 0
 
         # Actividades
         actividades = []
