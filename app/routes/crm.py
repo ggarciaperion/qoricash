@@ -99,6 +99,13 @@ def whatsapp_panel():
     return render_template('crm/whatsapp.html')
 
 
+@crm_bp.route('/whatsapp-redirect')
+@login_required
+def whatsapp_redirect():
+    from flask import redirect, url_for
+    return redirect(url_for('wa_unificado.index'), code=301)
+
+
 # ── API — lista de conversaciones ────────────────────────────────
 @crm_bp.route('/api/conversaciones')
 @login_required
@@ -246,6 +253,8 @@ def api_conversaciones():
                 return (1, lid)
             return (2, lid)
         result.sort(key=_sort_key)
+        if request.args.get('formato') == 'panel':
+            return jsonify({'conversaciones': result, 'total': len(result)})
         return jsonify(result)
     except Exception as e:
         log.error(f'[CRM] api_conversaciones error: {e}')
@@ -278,66 +287,8 @@ def api_mensajes(numero):
     WaMessage.query.filter_by(numero=numero, leido=False, direccion='entrante').update({'leido': True})
     db.session.commit()
 
-    # Buscar info del cliente/prospecto por teléfono
-    cliente_info = None
-    try:
-        import re as _re
-        from app.models.client import Client
-        from app.models.prospecto import Prospecto
-        from sqlalchemy import or_ as _or
-        digits = _re.sub(r'\D', '', numero)
-        if digits.startswith('51') and len(digits) == 11:
-            digits = digits[2:]
-
-        # 1) Buscar cliente por TELÉFONO (Client.phone puede tener múltiples, sep ";")
-        client = None
-        if digits:
-            client = Client.query.filter(
-                _or(
-                    Client.phone.contains(digits),
-                    Client.dni == digits,          # edge case: DNI como teléfono
-                )
-            ).first()
-
-        # 2) Si no, buscar en Prospecto por teléfono y escalar por RUC → Client
-        prospecto_obj = None
-        if not client and digits:
-            prospecto_obj = Prospecto.query.filter(
-                _or(
-                    Prospecto.telefono     == digits,
-                    Prospecto.telefono_alt == digits,
-                    Prospecto.telefono_3   == digits,
-                    Prospecto.telefono_4   == digits,
-                    Prospecto.contacto_wa  == digits,
-                )
-            ).first()
-            if prospecto_obj and prospecto_obj.ruc:
-                # El prospecto tiene RUC → verificar si ya es cliente registrado
-                client = Client.query.filter_by(dni=str(prospecto_obj.ruc)).first()
-
-        if client:
-            cliente_info = {
-                'tipo':         'cliente',
-                'nombre':       f"{client.nombres or ''} {client.apellido_paterno or ''}".strip(),
-                'razon_social': client.razon_social or '',
-                'doc':          client.dni,
-                'doc_tipo':     client.document_type,
-                'email':        client.email or '',
-                'canal':        client.registration_canal or '',
-                'kyc':          client.kyc_status or '',
-            }
-        elif prospecto_obj:
-            cliente_info = {
-                'tipo':         'prospecto',
-                'nombre':       prospecto_obj.nombre_contacto or '',
-                'razon_social': prospecto_obj.razon_social or '',
-                'ruc':          prospecto_obj.ruc or '',
-                'email':        prospecto_obj.email or '',
-                'estado':       prospecto_obj.estado_comercial or '',
-                'rubro':        prospecto_obj.rubro or '',
-            }
-    except Exception as _e:
-        log.warning(f'[CRM] Error buscando cliente_info para {numero}: {_e}')
+    from app.services.wa_identidad import identificar
+    client, prospecto_obj, cliente_info = identificar(numero)
 
     # Datos de sesión del bot (cotización activa, estado, tiempo esperando)
     sesion_info = None
@@ -346,6 +297,8 @@ def api_mensajes(numero):
         ses = WaBotSession.query.filter_by(numero=numero).first()
         if ses:
             sesion_info = {
+                'nombre_guardado': ses.nombre_guardado or '',
+                'empresa_guardada': ses.empresa_guardada or '',
                 'estado':          ses.estado or '',
                 'estado_atencion': getattr(ses, 'estado_atencion', 'bot') or 'bot',
                 'bot_pausado':     ses.bot_pausado,
@@ -362,26 +315,16 @@ def api_mensajes(numero):
     _operaciones = []
     try:
         from app.models.operation import Operation as _Op
-        from app.models.client import Client as _Cl2
-        from sqlalchemy import or_ as _or3
-        import re as _re3
-        _d3 = _re3.sub(r'\D', '', numero)
-        if _d3.startswith('51') and len(_d3) == 11:
-            _d3 = _d3[2:]
-        if _d3:
-            _cl2 = _Cl2.query.filter(
-                _or3(_Cl2.phone.contains(_d3), _Cl2.dni == _d3)
-            ).first()
-            if _cl2:
-                for _op in (_Op.query.filter_by(client_id=_cl2.id)
-                            .order_by(_Op.created_at.desc()).limit(5).all()):
-                    _operaciones.append({
-                        'id':     _op.operation_id,
-                        'tipo':   _op.operation_type,
-                        'monto':  float(_op.amount_usd or 0),
-                        'estado': _op.status,
-                        'fecha':  _op.created_at.strftime('%d/%m/%Y') if _op.created_at else '',
-                    })
+        if client:
+            for _op in (_Op.query.filter_by(client_id=client.id)
+                        .order_by(_Op.created_at.desc()).limit(5).all()):
+                _operaciones.append({
+                    'id':     _op.operation_id,
+                    'tipo':   _op.operation_type,
+                    'monto':  float(_op.amount_usd or 0),
+                    'estado': _op.status,
+                    'fecha':  _op.created_at.strftime('%d/%m/%Y') if _op.created_at else '',
+                })
     except Exception as _e4:
         log.warning(f'[CRM] ops: {_e4}')
 
@@ -396,6 +339,7 @@ def api_mensajes(numero):
 # ── API — Estado del bot para un número ──────────────────────────
 @crm_bp.route('/api/bot-status/<path:numero>')
 @login_required
+@require_role('Master')
 def api_bot_status(numero):
     """Devuelve si el bot está pausado y el estado de atención para un número."""
     try:
@@ -417,7 +361,7 @@ def api_bot_status(numero):
             'assigned_name':  assigned_name,
         })
     except Exception:
-        return jsonify({'ok': True, 'bot_pausado': False, 'estado_atencion': 'bot'})
+        return jsonify(ok=False, error='Estado del bot no disponible'), 503
 
 
 # ── API — enviar mensaje de texto libre ──────────────────────────
@@ -434,11 +378,17 @@ def api_enviar():
 
     # Formato sin + (consistente con send_text / send_template del bot)
     digits = ''.join(c for c in numero if c.isdigit())
-    if not digits.startswith('51'):
+    if not numero.startswith('+') and len(digits) == 9 and digits.startswith('9'):
         digits = f'51{digits}'
     # numero_db: con + (como está guardado en WaMessage); destino_wa: sin + (para Meta API)
     numero_db  = f'+{digits}'
     destino_wa = digits
+
+    from app.models.wa_bot_session import WaBotSession
+    ses = WaBotSession.query.filter_by(numero=numero_db).with_for_update().first()
+    if ses and ses.assigned_to not in (None, current_user.id):
+        db.session.rollback()
+        return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
 
     headers = {'Authorization': f'Bearer {WA_ACCESS_TOKEN}', 'Content-Type': 'application/json'}
     payload = {
@@ -470,17 +420,14 @@ def api_enviar():
             origen    = 'asesor',
         )
         db.session.add(msg)
-        # Marcar que un asesor está atendiendo
-        try:
-            from app.models.wa_bot_session import WaBotSession
-            ses = WaBotSession.query.filter_by(numero=numero_db).first()
-            if ses:
-                ses.estado_atencion = 'en_atencion'
-                ses.assigned_to     = current_user.id
-        except Exception:
-            pass
+        if not ses:
+            ses = WaBotSession(numero=numero_db, estado='inicio')
+            db.session.add(ses)
+        ses.estado_atencion = 'en_atencion'
+        ses.assigned_to = current_user.id
+        ses.bot_pausado = True
         db.session.commit()
-        return jsonify({'ok': True})
+        return jsonify(ok=True, estado_atencion='en_atencion')
     else:
         try:
             err_body = resp.json().get('error', {})
@@ -750,6 +697,7 @@ def api_registro_campana():
 # ── API — perfil + actividades para right panel ──────────────────
 @crm_bp.route('/api/actividades/<path:numero>')
 @login_required
+@require_role('Master')
 def api_actividades(numero):
     """Devuelve perfil + actividades + stats de campaña para un número."""
     from sqlalchemy import func as _func
@@ -769,104 +717,10 @@ def api_actividades(numero):
             num9 = raw
         num_e164 = f'+51{num9}'
 
-        # ── Identificación del contacto (fuente de verdad: Client DB + Sheet) ──────
-        from app.models.wa_prospecto_base import WaProspectoBase
-        cliente_info = None
-        client       = None
-        prospecto_obj = None
-
-        # 1) Cliente por TELÉFONO — Client.phone puede tener múltiples (sep ";")
-        if num9:
-            client = Client.query.filter(
-                _or(
-                    Client.phone.contains(num9),
-                    Client.dni == num9,        # edge case: DNI = teléfono
-                )
-            ).first()
-
-        # 2) Buscar en Prospecto por teléfono
-        if not client and num9:
-            prospecto_obj = Prospecto.query.filter(
-                _or(
-                    Prospecto.telefono     == num9,
-                    Prospecto.telefono_alt == num9,
-                    Prospecto.telefono_3   == num9,
-                    Prospecto.telefono_4   == num9,
-                    Prospecto.contacto_wa  == num9,
-                )
-            ).first()
-            # Escalación por RUC: si el prospecto tiene RUC, verificar en Client
-            if prospecto_obj and prospecto_obj.ruc:
-                client = Client.query.filter_by(dni=str(prospecto_obj.ruc)).first()
-
-        # 3) Verificación Sheet (WaProspectoBase — sincronizado desde Fuente de datos)
-        sheet_info = None
-        if num9:
-            wb = WaProspectoBase.query.filter_by(numero=num9).first()
-            if wb:
-                sheet_info = {
-                    'empresa':   wb.empresa or '',
-                    'rubro':     wb.rubro   or '',
-                    'resultado': (wb.resultado or '').upper().strip(),
-                    'ruc':       wb.ruc or '',
-                    'email':     wb.email or '',
-                    'cargo':     wb.cargo or '',
-                }
-                # Si el Sheet registra CLIENTE y aún no encontramos Client por teléfono,
-                # intentar por RUC del Sheet
-                if not client and sheet_info.get('ruc'):
-                    client = Client.query.filter_by(dni=sheet_info['ruc']).first()
-
-        # 4) Construir cliente_info
-        if client:
-            cliente_info = {
-                'tipo':         'cliente',
-                'nombre':       f"{client.nombres or ''} {client.apellido_paterno or ''}".strip(),
-                'razon_social': client.razon_social or '',
-                'doc':          client.dni,
-                'doc_tipo':     client.document_type,
-                'email':        client.email or '',
-                'canal':        client.registration_canal or '',
-                'kyc':          client.kyc_status or '',
-                'sheet_resultado': sheet_info.get('resultado') if sheet_info else '',
-                'en_sheet':     sheet_info is not None,
-            }
-        elif sheet_info and sheet_info.get('resultado') in ('CLIENTE',):
-            # Sheet dice CLIENTE pero no encontramos registro en DB → requiere revisión
-            cliente_info = {
-                'tipo':         'requiere_revision',
-                'razon_social': sheet_info.get('empresa', ''),
-                'ruc':          sheet_info.get('ruc', ''),
-                'email':        sheet_info.get('email', ''),
-                'rubro':        sheet_info.get('rubro', ''),
-                'nota':         'Sheet lo clasifica como CLIENTE pero no hay registro en la base de datos.',
-                'en_sheet':     True,
-            }
-        elif prospecto_obj:
-            cliente_info = {
-                'tipo':         'prospecto',
-                'nombre':       prospecto_obj.nombre_contacto or '',
-                'razon_social': prospecto_obj.razon_social or '',
-                'ruc':          prospecto_obj.ruc or '',
-                'email':        prospecto_obj.email or '',
-                'estado':       prospecto_obj.estado_comercial or '',
-                'rubro':        prospecto_obj.rubro or '',
-                'sheet_resultado': sheet_info.get('resultado') if sheet_info else '',
-                'en_sheet':     sheet_info is not None,
-            }
-        elif sheet_info:
-            # Solo en Sheet (no en Prospecto ni Client)
-            resultado = sheet_info.get('resultado', '')
-            cliente_info = {
-                'tipo':         'sheet_only',
-                'razon_social': sheet_info.get('empresa', ''),
-                'rubro':        sheet_info.get('rubro', ''),
-                'email':        sheet_info.get('email', ''),
-                'cargo':        sheet_info.get('cargo', ''),
-                'ruc':          sheet_info.get('ruc', ''),
-                'estado':       resultado,
-                'en_sheet':     True,
-            }
+        from app.services.wa_identidad import identificar
+        client, prospecto_obj, cliente_info = identificar(numero)
+        if not normalize_phone_9d(numero):
+            num_e164 = num9 = numero
 
         # Stats de mensajes
         all_nums = list({numero, num_e164, num9})
@@ -877,14 +731,18 @@ def api_actividades(numero):
         primer_msg = db.session.query(_func.min(WaMessage.created_at)).filter(num_cond).scalar()
         dias_contacto = (now_peru() - primer_msg).days if primer_msg else 0
 
+        from app.services.wa_seguimiento import seguimiento
+        _seguimiento = seguimiento([numero]).get(normalize_phone_9d(numero))
         # Campañas WA
         campanas_q = WaCampanaProspecto.query.filter(
             WaCampanaProspecto.numero.in_(all_nums)
         ).order_by(WaCampanaProspecto.id.desc()).limit(5).all()
         campanas = [{
-            'campana': c.campana or '',
-            'estado':  c.estado or 'enviado',
-            'fecha':   c.creado_en.strftime('%d/%m %H:%M') if c.creado_en else '',
+            'campana':    c.campana or '',
+            'estado':     c.estado or 'enviado',
+            'fecha':      c.creado_en.strftime('%d/%m %H:%M') if c.creado_en else '',
+            'fecha_envio': c.fecha_envio.isoformat() if c.fecha_envio else None,
+            'respondio':  c.respondio_en is not None,
         } for c in campanas_q]
 
         # Actividades
@@ -932,6 +790,7 @@ def api_actividades(numero):
                 'campanas_enviadas': len(campanas_q),
                 'dias_contacto':     max(dias_contacto, 0),
             },
+            'seguimiento': _seguimiento,
             'campanas':    campanas,
             'actividades': actividades,
         })
@@ -1060,7 +919,7 @@ def webhook_receive():
                     _st_status = st.get('status', '')  # sent / delivered / read / failed
                     if not _st_wa_id or not _st_status:
                         continue
-                    registro = WaCampanaProspecto.query.filter_by(wa_id=_st_wa_id).first()
+                    registro = WaCampanaProspecto.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
                     if not registro:
                         continue
 
@@ -1135,6 +994,13 @@ def webhook_receive():
             numero    = f"+{msg.get('from', '')}"
             wa_id     = msg.get('id', '')
             tipo      = msg.get('type', '')
+            # Serializar reintentos simultáneos de Meta antes de generar efectos.
+            if wa_id:
+                if db.session.get_bind().dialect.name == 'postgresql':
+                    from sqlalchemy import text as _sql
+                    db.session.execute(_sql('SELECT pg_advisory_xact_lock(hashtext(:id))'), {'id': wa_id})
+                if wa_id in _newly_inserted or WaMessage.query.filter_by(wa_id=wa_id).first():
+                    continue
 
             media_id_val   = ''
             media_tipo_val = ''
@@ -1263,6 +1129,8 @@ def webhook_receive():
                 media_tipo = media_tipo_val,
             )
             db.session.add(wa_msg)
+            from app.services.wa_seguimiento import vincular_respuesta
+            vincular_respuesta(numero, now_peru())
             if wa_id:
                 _newly_inserted.add(wa_id)
 
@@ -1307,6 +1175,13 @@ def webhook_receive():
                 log.warning(f'[CRM Webhook] No se pudo vincular WA entrante a prospecto: {_e}')
 
         db.session.commit()
+        unicos = {}
+        for mensaje in messages:
+            if mensaje.get('id') in _newly_inserted:
+                unicos.setdefault(mensaje['id'], mensaje)
+        messages = list(unicos.values())
+        if not messages:
+            return jsonify(status='ok')
         log.info(f'[CRM Webhook] {len(messages)} mensaje(s) recibido(s)')
 
         # Si una conversación marcada como "resuelta" recibe nuevo mensaje, resetear estado
@@ -1626,11 +1501,15 @@ def api_media_proxy(media_id):
 def api_wa_novedades():
     """Devuelve el conteo de mensajes entrantes no leídos."""
     try:
+        from app.models.wa_bot_session import WaBotSession
         count = WaMessage.query.filter_by(leido=False, direccion='entrante').count()
-        return jsonify({'ok': True, 'unread': count})
+        esp = WaBotSession.query.filter_by(estado_atencion='esperando').count()
+        return jsonify({'ok': True, 'unread': count, 'no_leidos': count,
+                        'nuevos_mensajes': count, 'esperando_asesor': esp})
     except Exception as e:
         log.error(f'[CRM] wa-novedades error: {e}')
-        return jsonify({'ok': True, 'unread': 0})
+        return jsonify({'ok': True, 'unread': 0, 'no_leidos': 0,
+                        'nuevos_mensajes': 0, 'esperando_asesor': 0})
 
 
 # ── IMPORT desde Google Sheets (uso único) ────────────────────────
@@ -2459,7 +2338,10 @@ def api_resolver(numero):
     """Marca la conversación como resuelta y reactiva el bot."""
     from app.models.wa_bot_session import WaBotSession
     try:
-        ses = WaBotSession.query.filter_by(numero=numero).first()
+        ses = WaBotSession.query.filter_by(numero=numero).with_for_update().first()
+        if ses and ses.assigned_to not in (None, current_user.id):
+            db.session.rollback()
+            return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
         if ses:
             ses.estado_atencion = 'resuelto'
             ses.bot_pausado     = False
@@ -2480,7 +2362,7 @@ def api_nota():
     """Guarda una nota interna sobre la conversación (no se envía al cliente)."""
     data   = request.get_json() or {}
     numero = data.get('numero', '').strip()
-    texto  = data.get('texto', '').strip()
+    texto  = data.get('texto', data.get('nota', '')).strip()
     if not numero or not texto:
         return jsonify({'ok': False, 'error': 'Faltan datos'}), 400
 
@@ -2555,7 +2437,8 @@ def api_guardar_contacto():
             ses = WaBotSession(numero=numero, estado='inicio')
             db.session.add(ses)
         ses.nombre_guardado  = nombre
-        ses.empresa_guardada = empresa
+        if 'empresa' in data:
+            ses.empresa_guardada = empresa
         # Propagar a mensajes del historial si los existentes tienen nombre vacío
         if nombre:
             WaMessage.query.filter(
@@ -2830,6 +2713,7 @@ def campana_wa_panel():
 @crm_bp.route('/api/wa-campana-stats')
 @csrf.exempt
 @login_required
+@require_role('Master')
 def api_wa_campana_stats():
     """Retorna estadísticas de la campaña de reactivación WA para el panel."""
     import traceback
@@ -2887,6 +2771,8 @@ def api_wa_campana_stats():
         return jsonify({
             'ok':             True,
             'por_secuencia':  por_seq,
+            'reactivaciones_hoy': WaBotSession.query.filter(
+                WaBotSession.campana_ultimo_envio >= hoy_start).count(),
             'total_opt_out':  total_opt_out,
             'total_pausados': total_pausados,
             'enviados_hoy':   enviados_hoy_list,
@@ -3070,6 +2956,21 @@ def _ejecutar_campana_wa(job_id, compra, venta, dry_run, limite):
             seq       = item['seq']
             seq_nuevo = seq + 1
             numero_dest = s.numero.lstrip('+')
+            from app.models.wa_commercial_config import WaCommercialConfig
+            from app.models.wa_prospecto_base import WaProspectoBase
+            from app.services.wa_seguimiento import motivo_bloqueo
+            db.session.expire_all()
+            if not dry_run and (os.getenv('WA_MARKETING_ENABLED', '').strip().lower() != 'true'
+                                or WaCommercialConfig.get('pausa_activa')):
+                job['estado'] = 'detenida'
+                return
+            # Los contactos de la base se gestionan en el Worker, sin doble campaña.
+            if (s.opt_out_wa or s.campana_pausada or s.bot_pausado or
+                    s.estado_atencion in ('esperando', 'en_atencion') or
+                    motivo_bloqueo(s.numero) or
+                    WaProspectoBase.query.filter_by(numero=normalize_phone_9d(s.numero)).first()):
+                job['progreso'] = idx
+                continue
 
             # ── Revalidar contra clientes justo antes de enviar ──────────────
             if _normalizar_telefono(s.numero) in numeros_clientes:
@@ -3161,6 +3062,10 @@ def api_wa_campana_lanzar():
     venta   = str(data.get('venta', '')).strip()
     dry_run = bool(data.get('dry_run', False))
     limite  = int(data.get('limite', 300))
+    from app.models.wa_commercial_config import WaCommercialConfig
+    if not dry_run and (os.getenv('WA_MARKETING_ENABLED', '').strip().lower() != 'true'
+                        or WaCommercialConfig.get('pausa_activa')):
+        return jsonify(ok=False, error='Marketing desactivado o en pausa'), 409
 
     if not compra or not venta:
         return jsonify({'ok': False, 'error': 'Faltan compra y/o venta'}), 400
@@ -3244,7 +3149,7 @@ def api_prospectos_panel():
     q      = request.args.get('q', '').strip()
 
     # ── Todos los envíos exitosos, agrupados por número ───────────────────────
-    _EXITO = ('enviado', 'entregado', 'leido')
+    _EXITO = ('entregado', 'leido')
     camps_all = db.session.query(WaCampanaProspecto).filter(
         WaCampanaProspecto.estado.in_(_EXITO)
     ).order_by(WaCampanaProspecto.numero, WaCampanaProspecto.fecha_envio).all()
@@ -3271,9 +3176,14 @@ def api_prospectos_panel():
     all_base = bq.order_by(WaProspectoBase.fecha_wa.desc().nullslast(), WaProspectoBase.fecha_email.desc().nullslast()).all()
 
     # ── Conteos por tab ───────────────────────────────────────────────────────
+    from app.services.wa_seguimiento import seguimiento
+    ciclos = seguimiento()
+    def nivel(n):
+        ciclo = ciclos.get(n, {})
+        return ciclo.get('contactos', 0)
     _c = {0: 0, 1: 0, 2: 0, 3: 0}
     for p in all_base:
-        n = min(len(camps_map.get(p.numero, [])), 3)
+        n = nivel(p.numero)
         _c[n] += 1
 
     # ── Construir filas filtradas ─────────────────────────────────────────────
@@ -3282,10 +3192,10 @@ def api_prospectos_panel():
     rows_all = []
     for p in all_base:
         plist = camps_map.get(p.numero, [])
-        n     = len(plist)
+        n     = nivel(p.numero)
         nbucket = min(n, 3)
 
-        if tab == 'disponibles' and n != 0: continue
+        if tab == 'disponibles' and (n != 0 or ciclos.get(p.numero, {}).get('bloqueo')): continue
         if tab == 'c1'          and n != 1: continue
         if tab == 'c2'          and n != 2: continue
         if tab == 'c3'          and n < 3:  continue
@@ -3298,7 +3208,7 @@ def api_prospectos_panel():
                 'respondio': c.respondio_en.strftime('%d/%m/%Y') if c.respondio_en else '',
             }
 
-        contactos = [_cinfo(c) for c in plist[:3]]
+        contactos = [_cinfo(c) for c in plist[-n:]] if n else []
 
         rows_all.append({
             'id':           p.id,
@@ -3313,7 +3223,8 @@ def api_prospectos_panel():
             'resultado':    (p.resultado or '').upper(),
             'wa_validado':  p.wa_validado or 'sin_historial',
             'fecha_email':  p.fecha_email.strftime('%d/%m/%Y') if p.fecha_email else '',
-            'num_contactos': n,
+            'num_contactos': ciclos.get(p.numero, {}).get('contactos', 0),
+            'seguimiento': ciclos.get(p.numero),
             'semaforo':     _SEM.get(nbucket, 'rojo'),
             'contactos':    contactos,
         })
@@ -3443,9 +3354,17 @@ def api_asignar():
     if not numero:
         return jsonify({'ok': False, 'error': 'Falta numero'}), 400
 
-    session = WaBotSession.query.filter_by(numero=numero).first()
+    accion = data.get('accion')
+    if accion is not None and accion not in ('tomar', 'devolver'):
+        return jsonify(ok=False, error='Acción no válida'), 400
+    session = WaBotSession.query.filter_by(numero=numero).with_for_update().first()
     if not session:
-        return jsonify({'ok': False, 'error': 'Sesión no encontrada'}), 404
+        return jsonify(ok=False, error='Sesión no encontrada'), 404
+    if accion:
+        if session.assigned_to is not None and session.assigned_to != current_user.id:
+            db.session.rollback()
+            return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
+        asesor_id = current_user.id if accion == 'tomar' else None
 
     if asesor_id:
         u = User.query.get(int(asesor_id))

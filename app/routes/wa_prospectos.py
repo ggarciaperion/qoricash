@@ -37,6 +37,8 @@ from app.models.wa_bot_session import WaBotSession
 from app.models.wa_prospecto_base import WaProspectoBase
 from app.models.wa_message import WaMessage
 from app.utils.formatters import now_peru
+from app.services.wa_seguimiento import bloqueados, motivo_bloqueo
+from app.models.wa_commercial_config import WaCommercialConfig
 from app.services.meta_wa_config import (
     get_messages_url, get_phone_id, classify_error, build_error_msg,
     CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL, normalize_phone_9d,
@@ -191,7 +193,7 @@ def index():
         from flask import abort
         abort(403)
     import os
-    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
     _MESES_ES = [
         '', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
         'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
@@ -493,7 +495,7 @@ def api_enviar():
 
     # Kill switch global de marketing — verificar antes de cualquier procesamiento
     import os as _os
-    if _os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+    if _os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() != 'true':
         return jsonify({'ok': False, 'error': 'Envíos WA deshabilitados (WA_MARKETING_ENABLED=false)'}), 503
 
     data = request.get_json(silent=True) or {}
@@ -566,6 +568,12 @@ def api_enviar():
                 'numero': numero, 'nombre': nombre, 'empresa': empresa,
                 'estado': 'baja_wa', 'error': 'opt_out_wa en sesión bot',
             })
+            continue
+
+        bloqueo = 'pausa' if WaCommercialConfig.get('pausa_activa') else motivo_bloqueo(numero)
+        if bloqueo:
+            resultados.append(dict(numero=numero, nombre=nombre, empresa=empresa,
+                                   estado='omitido', error=bloqueo))
             continue
 
         # Verificar dedup por campana
@@ -814,10 +822,8 @@ def api_campana_detalle(campana_nombre):
 def _check_wa_key():
     """Valida X-WA-Key contra SYNC_API_KEY o CRM_API_KEY (Render usa SYNC_API_KEY)."""
     key = request.headers.get('X-WA-Key', '')
-    expected = (os.environ.get('SYNC_API_KEY') or
-                os.environ.get('CRM_API_KEY') or
-                'qoricash_crm_2026')
-    return key == expected
+    expected = (os.environ.get('SYNC_API_KEY') or os.environ.get('CRM_API_KEY') or '').strip()
+    return bool(expected) and key == expected
 
 
 @wa_prospectos_bp.route('/api/auto/marketing-impact')
@@ -904,7 +910,7 @@ def api_wa_marketing_impact():
     if excluidos_cliente is not None:
         elegibles_estimados = max(0, elegibles_base - excluidos_cliente)
 
-    marketing_enabled = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_enabled = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
 
     return jsonify({
         'ok':                 True,
@@ -957,7 +963,7 @@ def api_verificar_elegible():
     if not sync_key or request.headers.get('X-WA-Key', '') != sync_key:
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
-    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+    if os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() != 'true':
         return jsonify({'ok': True, 'elegible': False, 'motivo': 'marketing_desactivado'})
 
     numero_raw = request.args.get('numero', '').strip()
@@ -969,8 +975,16 @@ def api_verificar_elegible():
     if not num9:
         return jsonify({'ok': False, 'error': 'numero inválido'}), 400
 
+    if WaCommercialConfig.get('pausa_activa'):
+        return jsonify(ok=True, elegible=False, motivo='pausa')
+    bloqueo = motivo_bloqueo(num9)
+    if bloqueo:
+        return jsonify(ok=True, elegible=False, motivo=bloqueo)
+
     # ── Verificar WaProspectoBase (opt_out_wa, no_contactar) ──────────────────
     base = WaProspectoBase.query.filter_by(numero=num9).first()
+    if not base or base.wa_validado == 'sin_wa':
+        return jsonify(ok=True, elegible=False, motivo='sin_destinatario')
     if base:
         if base.opt_out_wa:
             return jsonify({'ok': True, 'elegible': False, 'motivo': 'baja_wa'})
@@ -1020,7 +1034,8 @@ def api_verificar_elegible():
         if modo == 'fase2':
             log.error('[verificar_elegible] client check FAILED (fail-closed fase2): %s', _ce)
             return jsonify({'ok': True, 'elegible': False, 'motivo': 'error_client_check'})
-        log.warning('[verificar_elegible] client check failed (fail-open fase1): %s', _ce)
+        log.error('[verificar_elegible] client check failed: %s', type(_ce).__name__)
+        return jsonify(ok=True, elegible=False, motivo='error_client_check')
 
     return jsonify({'ok': True, 'elegible': True, 'motivo': None})
 
@@ -1061,11 +1076,13 @@ def api_auto_elegibles():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     # ── Kill switch de marketing WA ───────────────────────────────────────────
-    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
+    if os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() != 'true':
         log.info('[auto/elegibles] WA_MARKETING_ENABLED=false — retornando lista vacía')
         return jsonify({'ok': True, 'total': 0, 'prospectos': [],
                         'motivo': 'WA_MARKETING_ENABLED=false'})
 
+    if WaCommercialConfig.get('pausa_activa'):
+        return jsonify(ok=True, total=0, prospectos=[], motivo='pausa')
     limite_cap   = 300 if request.args.get('modo', 'fase1').lower() == 'fase2' else 200
     limite       = min(int(request.args.get('limite', 50)), limite_cap)
     dias_recency = int(request.args.get('dias_recency', 7))
@@ -1085,14 +1102,12 @@ def api_auto_elegibles():
             log.error('[auto/elegibles] Error modo fase2: %s', _e2)
             return jsonify({'ok': False, 'error': 'error interno modo fase2'}), 500
 
-    from datetime import timezone as _tz
-    ahora_utc    = datetime.now(_tz.utc)
-    cutoff_naive = (ahora_utc - timedelta(days=dias_recency)).replace(tzinfo=None)
+    cutoff_naive = now_peru() - timedelta(days=max(1, dias_recency))
 
-    # ── Consulta base (modo fase1 — mantiene fecha_email gate para compatibilidad) ──
+    # ── Consulta base (modo fase1) ────────────────────────────────────────────
+    # fecha_email gate eliminado: sync_wa_prospectos.py ya no requiere email previo
     rows_q = (WaProspectoBase.query
               .filter(WaProspectoBase.wa_validado != 'sin_wa')
-              .filter(WaProspectoBase.fecha_email.isnot(None))
               .filter(WaProspectoBase.opt_out_wa != True)
               .filter(WaProspectoBase.no_contactar != True)
               .filter(
@@ -1104,12 +1119,15 @@ def api_auto_elegibles():
               # NOTE: bot_optout_nums filtrado en Python (ver abajo)
               .order_by(
                   WaProspectoBase.wa_validado.desc(),
-                  WaProspectoBase.fecha_email.desc(),
+                  WaProspectoBase.id.desc(),
               )
               .limit(None)   # sin límite en DB — se pagina en Python
               .yield_per(200))  # streaming para evitar cargar todo en RAM
 
     # ── Cargar listas de exclusión antes del loop ─────────────────────────────
+    # Fase 1: números en período de descanso (ciclo comercial)
+    _nums_en_descanso_f1 = bloqueados()
+
     # Bot opt-out
     _bot_optout_nums = set()
     for (_bnum,) in db.session.query(WaBotSession.numero).filter(
@@ -1149,6 +1167,8 @@ def api_auto_elegibles():
     # ── Iterar streaming hasta completar limite elegibles ─────────────────────
     elegibles = []
     for r in rows_q:
+        if r.numero in _nums_en_descanso_f1:
+            continue
         if r.numero in _bot_optout_nums:
             continue
         if r.numero in nums_clientes:
@@ -1195,11 +1215,22 @@ def api_auto_marcar_enviado():
     if not numero:
         return jsonify({'ok': False, 'error': 'numero requerido'}), 400
 
-    num9 = numero[-9:] if len(numero) >= 9 else numero
+    num9 = normalize_phone_9d(numero)
+    if not num9 or not wa_id or not campana:
+        return jsonify(ok=False, error='Faltan datos de envío'), 400
     ahora = now_peru()
-
-    # Actualizar WaProspectoBase
-    base = WaProspectoBase.query.filter_by(numero=num9).first()
+    # Serializar reintentos por prospecto antes de cualquier efecto secundario.
+    base = WaProspectoBase.query.filter_by(numero=num9).with_for_update().first()
+    if not base:
+        return jsonify(ok=False, error='Prospecto desconocido'), 404
+    previo = WaCampanaProspecto.query.filter(or_(
+        WaCampanaProspecto.wa_id == wa_id,
+        db.and_(WaCampanaProspecto.numero == f'+51{num9}',
+                WaCampanaProspecto.campana == campana))).first()
+    if previo:
+        if previo.wa_id == wa_id and previo.numero == f'+51{num9}':
+            return jsonify(ok=True, num9=num9, duplicado=True)
+        return jsonify(ok=False, error='Conflicto de envío. Revisar campaña'), 409
     if base:
         base.fecha_wa      = ahora
         base.wa_validado   = 'con_wa'
@@ -1209,30 +1240,23 @@ def api_auto_marcar_enviado():
     nombre  = base.nombre  if base else ''
     empresa = base.empresa if base else ''
 
-    existing = WaCampanaProspecto.query.filter_by(numero=f'+51{num9}', campana=campana).first()
-    if not existing:
-        db.session.add(WaCampanaProspecto(
-            numero           = f'+51{num9}',
-            nombre           = nombre,
-            empresa          = empresa,
-            wa_validado      = 'con_wa',
-            fecha_validacion = ahora,
-            campana          = campana,
-            plantilla        = 'qoricash_precio_dia',
-            compra           = compra,
-            venta            = venta,
-            wa_id            = wa_id or None,
-            estado           = 'enviado',
-            fecha_envio      = ahora,
-            enviado_por      = None,
-            creado_en        = ahora,
-            actualizado_en   = ahora,
-        ))
-    else:
-        existing.estado      = 'enviado'
-        existing.fecha_envio = ahora
-        existing.wa_id       = wa_id or existing.wa_id
-        existing.actualizado_en = ahora
+    db.session.add(WaCampanaProspecto(
+        numero           = f'+51{num9}',
+        nombre           = nombre,
+        empresa          = empresa,
+        wa_validado      = 'con_wa',
+        fecha_validacion = ahora,
+        campana          = campana,
+        plantilla        = 'qoricash_precio_dia',
+        compra           = compra,
+        venta            = venta,
+        wa_id            = wa_id or None,
+        estado           = 'enviado',
+        fecha_envio      = ahora,
+        enviado_por      = None,
+        creado_en        = ahora,
+        actualizado_en   = ahora,
+    ))
 
     # Upsert WaBotSession + WaMessage para que el chat aparezca en /crm/whatsapp
     num_full = f'+51{num9}'

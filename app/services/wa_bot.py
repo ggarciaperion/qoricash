@@ -49,6 +49,23 @@ ADMIN_EMAILS = ['gerencia@qoricash.pe', 'ggarcia@qoricash.pe']
 # Si la plantilla no existe aún en Meta, la función cae al fallback de email.
 ADMIN_ALERT_TEMPLATE = 'qoricash_alerta_operador'
 
+# Deduplicación de alertas admin: evita spam si el mismo evento dispara múltiples llamadas
+# en un intervalo corto (p. ej. webhooks duplicados, retries de Meta).
+_alerta_cache: dict = {}
+_ALERTA_TTL = 300  # 5 minutos
+
+
+def _alerta_ya_enviada(clave: str) -> bool:
+    """Retorna True si esta clave de alerta ya fue enviada en los últimos 5 min."""
+    now = _time.time()
+    vencidos = [k for k, t in _alerta_cache.items() if now - t > _ALERTA_TTL]
+    for k in vencidos:
+        del _alerta_cache[k]
+    if clave in _alerta_cache:
+        return True
+    _alerta_cache[clave] = now
+    return False
+
 
 def _notificar_admins_email(asunto, cuerpo_texto):
     """Envía email a los operadores. Siempre llega, no depende de ventana WA."""
@@ -58,8 +75,10 @@ def _notificar_admins_email(asunto, cuerpo_texto):
         from flask import current_app
         import eventlet as _ev
 
+        app = current_app._get_current_object()
+
         def _send():
-            with current_app.app_context():
+            with app.app_context():
                 try:
                     msg = MailMessage(
                         subject=asunto,
@@ -2993,7 +3012,7 @@ def _flujo_pedir_numero_doc(numero, tipo):
         send_text(numero, '🏢 Ingresa el *RUC* de tu empresa (11 dígitos):')
 
 
-def _flujo_asesor(numero, estado_anterior=None):
+def _flujo_asesor(numero, estado_anterior=None, wa_id=''):
     _btn_volver = (
         '🔙 Volver a mi cotización'
         if estado_anterior == 'viendo_cotizacion'
@@ -3006,16 +3025,19 @@ def _flujo_asesor(numero, estado_anterior=None):
         [{'id': 'btn_volver_de_asesor', 'title': _btn_volver}]
     )
     log.info(f'[WaBot] {numero} solicitó hablar con asesor.')
+    from urllib.parse import quote
     _msg_asesor = (
         f'💬 Cliente solicita asesor\n\n'
         f'WA: {numero}\n\n'
-        f'Atiéndelo en: https://app.qoricash.pe/crm/whatsapp'
+        f'Atiéndelo en: https://app.qoricash.pe/whatsapp-comercial/?numero={quote(numero, safe="")}'
     )
-    _notificar_admins_wa(_msg_asesor)
-    _notificar_admins_email(
-        f'💬 Cliente solicita asesor — {numero}',
-        _msg_asesor
-    )
+    _clave_asesor = f'asesor:{numero}:{wa_id}'
+    if not _alerta_ya_enviada(_clave_asesor):
+        _notificar_admins_email(
+            f'💬 Cliente solicita asesor — {numero}',
+            _msg_asesor
+        )
+        _notificar_admins_wa(_msg_asesor)
 
 
 def _flujo_tipo_cliente(numero):
@@ -3945,9 +3967,9 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                 _camp_row = db.session.query(_WCP2).filter_by(wa_id=context_wa_id).first()
             except Exception:
                 pass
-        if _camp_row and not _camp_row.respondio_en:
+        if _camp_row and not _camp_row.respuesta_btn:
             try:
-                _camp_row.respondio_en  = now_peru()
+                _camp_row.respondio_en = _camp_row.respondio_en or now_peru()
                 _camp_row.respuesta_btn = (texto or '')[:200]
                 db.session.flush()
             except Exception as _exc_attr:
@@ -5277,7 +5299,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                 session.estado = 'eligiendo_tipo'
 
             elif btn_id == 'btn_asesor':
-                _flujo_asesor(numero, estado_anterior=estado)
+                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
                 try:
                     session.bot_pausado = True
                     session.estado_atencion = 'esperando'
@@ -5588,7 +5610,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         r'soporte|agente|ejecutivo)\b',
                         txt_lower
                     )):
-                _flujo_asesor(numero, estado_anterior=estado)
+                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
                 try:
                     session.bot_pausado     = True
                     session.estado_atencion = 'esperando'
@@ -6879,7 +6901,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         if not _routed_m:
                             _menu_rapido(numero)
                 elif any(k in txt_lower for k in ('asesor', 'ayuda', 'ayúdame', 'ayudame', 'hablar', 'persona', 'humano', 'soporte', 'contacto')):
-                    _flujo_asesor(numero, estado_anterior=estado)
+                    _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
                     try:
                         session.bot_pausado = True
                         session.estado_atencion = 'esperando'
@@ -6940,7 +6962,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                                     session.cotiz_intentos = 0
                                 except Exception:
                                     pass
-                                _flujo_asesor(numero, estado_anterior=estado)
+                                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
                                 try:
                                     session.bot_pausado     = True
                                     session.estado_atencion = 'esperando'
@@ -7237,7 +7259,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         r'soporte|agente|ejecutivo)\b',
                         txt_lower
                     ):
-                        _flujo_asesor(numero, estado_anterior=estado)
+                        _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
                         try:
                             session.bot_pausado     = True
                             session.estado_atencion = 'esperando'

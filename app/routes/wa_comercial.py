@@ -45,7 +45,7 @@ Seguridad:
 """
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
@@ -135,7 +135,7 @@ def get_config():
         }
     # Agregar info de kill switch (no editable aquí)
     config['_kill_switch'] = {
-        'valor':       os.environ.get('WA_MARKETING_ENABLED', 'true'),
+        'valor':       os.environ.get('WA_MARKETING_ENABLED', 'false'),
         'tipo':        'env_var',
         'descripcion': 'WA_MARKETING_ENABLED — interruptor superior (env var Render, no editable aquí)',
     }
@@ -170,6 +170,9 @@ def update_config():
         pass
 
     try:
+        if clave in ('max_contactos_sin_respuesta', 'descanso_dias'):
+            if not str(valor).isdigit() or not (1 <= int(valor) <= 3 if clave == 'max_contactos_sin_respuesta' else 90 <= int(valor) <= 3650):
+                return jsonify(ok=False, error='Revisa el límite de contactos o la duración del descanso'), 400
         WaCommercialConfig.set(clave, valor, usuario=actor)
         # OBJ 7 — mantener costo_por_mensaje sincronizado si cambia tarifa o TC
         if clave in ('tarifa_referencia_usd', 'tipo_cambio_presupuesto'):
@@ -279,7 +282,7 @@ def liberar_presupuesto():
 def api_registrar_contacto():
     """
     Registra el resultado de un envío WA en WaGroupAssignment.
-    Llamado por el Worker después de cada envío (éxito o fallo).
+    Los intentos sin respuesta se ignoran. El historial de Meta determina el ciclo.
     Actualiza: ultimo_contacto, proximo_contacto_no_antes, contactos_sin_respuesta.
     Si alcanza max_sin_respuesta → activa periodo de descanso.
     """
@@ -288,7 +291,7 @@ def api_registrar_contacto():
 
     data = request.get_json(silent=True) or {}
     numero = data.get('numero', '').strip()
-    respondio = bool(data.get('respondio', False))
+    respondio = data.get('respondio') is True
 
     if not numero:
         return jsonify({'ok': False, 'error': 'numero requerido'}), 400
@@ -296,8 +299,13 @@ def api_registrar_contacto():
     if not num9:
         return jsonify({'ok': False, 'error': 'numero inválido'}), 400
 
+    # Compatibilidad con Workers anteriores. Un intento no acredita entrega.
+    if not respondio:
+        return jsonify(ok=True, contabilizado=False, fuente='webhook')
     try:
-        registrar_contacto(num9, respondio=respondio)
+        from app.services.wa_seguimiento import vincular_respuesta
+        vincular_respuesta(num9, now_peru())
+        registrar_contacto(num9, respondio=True)
         db.session.commit()
         return jsonify({'ok': True})
     except Exception as e:
@@ -395,18 +403,24 @@ def api_release_lock():
     except ValueError:
         return jsonify({'ok': False, 'error': 'fecha inválida (YYYY-MM-DD)'}), 400
 
-    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    lock = WaScheduleLock.query.filter_by(fecha=fecha).with_for_update().first()
     if not lock:
         return jsonify({'ok': False, 'error': 'lock no encontrado para fecha'}), 404
 
     try:
+        if lock.estado != 'en_progreso':
+            return jsonify(ok=False, error='Jornada no activa'), 409
         ok = release_schedule_lock(lock, enviados=enviados, excluidos=excluidos,
                                    presupuesto_consumido=presupuesto, worker_id=worker_id)
         if not ok:
             db.session.rollback()
             return jsonify({'ok': False, 'error': 'worker no es propietario del lock'}), 403
+        if data.get('pausada') is True:
+            lock.estado = 'pausada'
+            lock.completado_en = None
+            lock.heartbeat_en = None
         db.session.commit()
-        return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados})
+        return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados, 'estado': lock.estado})
     except Exception as e:
         db.session.rollback()
         log.error('[schedule-lock] Error release: %s', type(e).__name__)
@@ -534,7 +548,7 @@ def dashboard_resumen():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     hoy = now_peru()
-    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
 
     total_prospectos = WaProspectoBase.query.count()
     con_numero       = WaProspectoBase.query.filter(
@@ -738,4 +752,225 @@ def dashboard_prospectos():
         'nota_fase2': 'fecha_email ya no es gate obligatorio — elegibilidad via WaConsent',
     })
 
-# (subscription dashboard endpoints removed — out of commercial scope)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  HISTORIAL DE CONFIGURACIÓN
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/comercial/config/historial', methods=['GET'])
+@csrf.exempt
+def config_historial():
+    """Historial de cambios en parámetros de configuración comercial."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    rows = WaCommercialConfig.query.filter(
+        WaCommercialConfig.modificado_por.isnot(None)
+    ).order_by(WaCommercialConfig.actualizado_en.desc()).all()
+
+    historial = [{
+        'clave':          r.clave,
+        'valor_actual':   r.valor,
+        'valor_anterior': r.valor_anterior,
+        'modificado_por': r.modificado_por,
+        'actualizado_en': r.actualizado_en.isoformat() if r.actualizado_en else None,
+    } for r in rows]
+
+    return jsonify({'ok': True, 'historial': historial})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  DASHBOARD — ENDPOINTS FALTANTES
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/estado', methods=['GET'])
+@csrf.exempt
+def dashboard_estado():
+    """Estado real multi-factor de la campaña comercial WA."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
+
+    if not marketing_on:
+        return jsonify({
+            'ok':     True,
+            'estado': 'marketing_deshabilitado',
+            'factores': {'marketing_habilitado': False},
+        })
+
+    hoy = now_peru()
+    pausa = WaCommercialConfig.get('pausa_activa') or False
+    saldo = budget_svc.presupuesto_disponible(hoy.year, hoy.month)
+    es_lab = es_dia_laborable(hoy.date())
+
+    ventana_ini_str = str(WaCommercialConfig.get('ventana_inicio') or '09:30')
+    ventana_fin_str = str(WaCommercialConfig.get('ventana_fin')    or '14:30')
+    try:
+        vi_h, vi_m = map(int, ventana_ini_str.split(':'))
+        vf_h, vf_m = map(int, ventana_fin_str.split(':'))
+        ini = hoy.replace(hour=vi_h, minute=vi_m, second=0, microsecond=0)
+        fin = hoy.replace(hour=vf_h, minute=vf_m, second=0, microsecond=0)
+        en_ventana = ini <= hoy <= fin
+    except Exception:
+        en_ventana = False
+
+    grupo_hoy_val = grupo_del_dia(hoy)
+
+    if pausa:
+        estado = 'pausada'
+    elif not es_lab:
+        estado = 'no_laborable'
+    elif not en_ventana:
+        estado = 'fuera_de_horario'
+    else:
+        estado = 'programada'
+
+    return jsonify({
+        'ok': True,
+        'estado': estado,
+        'factores': {
+            'marketing_habilitado':    marketing_on,
+            'pausa_activa':            pausa,
+            'saldo_disponible_soles':  float(saldo) if saldo is not None else None,
+            'es_dia_laborable':        es_lab,
+            'en_ventana_horaria':      en_ventana,
+            'ventana':                 f'{ventana_ini_str}-{ventana_fin_str}',
+            'grupo_hoy':               grupo_hoy_val,
+        },
+    })
+
+
+@wa_comercial_bp.route('/dashboard/presupuesto', methods=['GET'])
+@csrf.exempt
+def dashboard_presupuesto():
+    """Detalle presupuestario del mes actual para tab Ajustes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    hoy = now_peru()
+    mes_actual = budget_svc.resumen_periodo(hoy.year, hoy.month)
+    if hoy.month == 1:
+        mes_ant_y, mes_ant_m = hoy.year - 1, 12
+    else:
+        mes_ant_y, mes_ant_m = hoy.year, hoy.month - 1
+    mes_anterior = budget_svc.resumen_periodo(mes_ant_y, mes_ant_m)
+
+    return jsonify({
+        'ok':                      True,
+        'periodos':                [mes_actual, mes_anterior],
+        'costo_por_mensaje_soles': mes_actual.get('costo_por_mensaje_soles'),
+        'tarifa_referencia_usd':   WaCommercialConfig.get('tarifa_referencia_usd'),
+        'tipo_cambio_presupuesto': WaCommercialConfig.get('tipo_cambio_presupuesto'),
+    })
+
+
+@wa_comercial_bp.route('/dashboard/salud', methods=['GET'])
+@csrf.exempt
+def dashboard_salud():
+    """Estado técnico del sistema WA para tab Ajustes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
+    sync_key_ok  = bool(os.environ.get('SYNC_API_KEY', '').strip())
+
+    tc_data = {'disponible': False, 'info': 'Sin datos'}
+    try:
+        from app.models.exchange_rate import ExchangeRate
+        last = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
+        if last:
+            ahora        = now_peru()
+            edad_min     = int((ahora - last.updated_at).total_seconds() // 60) if last.updated_at else None
+            compra       = float(last.buy_rate)
+            venta        = float(last.sell_rate)
+            tc_data      = {
+                'disponible':     True,
+                'compra':         compra,
+                'venta':          venta,
+                'info':           f'USD {compra:.4f} / {venta:.4f}',
+                'fuente':         'exchange_rates',
+                'antiguedad_min': edad_min,
+            }
+    except Exception:
+        pass
+
+    reservas_huerfanas = 0
+    try:
+        from app.models.wa_budget import WaBudgetReservation
+        hace_24h = now_peru() - timedelta(hours=24)
+        reservas_huerfanas = WaBudgetReservation.query.filter(
+            WaBudgetReservation.estado == 'pendiente',
+            WaBudgetReservation.creado_en < hace_24h,
+        ).count()
+    except Exception:
+        pass
+
+    flask_sha = os.environ.get('RENDER_GIT_COMMIT', 'local')
+    if flask_sha and len(flask_sha) > 8:
+        flask_sha = flask_sha[:8]
+
+    return jsonify({
+        'ok':                   True,
+        'marketing_activo':     marketing_on,
+        'sync_key_configurada': sync_key_ok,
+        'tipo_cambio':          tc_data,
+        'reservas_huerfanas':   reservas_huerfanas,
+        'flask_sha':            flask_sha,
+        'timestamp':            now_peru().isoformat(),
+    })
+
+
+@wa_comercial_bp.route('/dashboard/conversiones', methods=['GET'])
+@csrf.exempt
+def dashboard_conversiones():
+    """Embudo de conversiones WA: contactados → respondidos → interesados → clientes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.models.wa_campana_prospecto import WaCampanaProspecto
+
+    # Un único universo de prospectos para numerador y denominador.
+    from app.models.operation import Operation
+    from app.models.client import Client
+    filas = db.session.query(WaCampanaProspecto.numero, WaCampanaProspecto.respondio_en).filter(
+        (WaCampanaProspecto.estado.in_(['entregado', 'leido'])) |
+        WaCampanaProspecto.respondio_en.isnot(None)).distinct()
+    entregas, respuestas = set(), set()
+    for numero, respuesta in filas:
+        n = normalize_phone_9d(numero)
+        if n:
+            entregas.add(n)
+            if respuesta:
+                respuestas.add(n)
+    base = WaProspectoBase.query.filter(WaProspectoBase.numero.in_(entregas))
+    contactados = base.count()
+    respondidos = base.filter(WaProspectoBase.numero.in_(respuestas)).count()
+    interesados = base.filter(db.func.upper(WaProspectoBase.resultado).in_(['INTERESADO','COTIZO'])).count()
+    convertidos = base.filter(db.func.upper(WaProspectoBase.resultado) == 'CLIENTE').count()
+    rucs = base.with_entities(WaProspectoBase.ruc).filter(WaProspectoBase.ruc != '')
+    ops_vinculadas = db.session.query(Operation.id).join(
+        Client, Client.id == Operation.client_id
+    ).filter(Client.dni.in_(rucs.statement), Operation.status == 'Completada').count()
+
+    total_base = WaProspectoBase.query.count()
+    tasa_respuesta = round(respondidos / contactados * 100, 1) if contactados else None
+    tasa_conversion = round(convertidos / contactados * 100, 1) if contactados else None
+
+    return jsonify({
+        'ok': True,
+        'embudo': {
+            'total_base':      total_base,
+            'contactados':     contactados,
+            'respondidos':     respondidos,
+            'interesados':     interesados,
+            'convertidos':     convertidos,
+            'ops_vinculadas':  ops_vinculadas,
+        },
+        'tasas': {
+            'respuesta':   tasa_respuesta,
+            'conversion':  tasa_conversion,
+        },
+    })
+

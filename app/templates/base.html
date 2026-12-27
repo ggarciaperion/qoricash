@@ -123,20 +123,7 @@
                 <span class="sidebar-link-text">Trading Monitor</span>
             </a>
             {% endif %}
-            {% if current_user.role == 'Master' %}
-            <a class="sidebar-link {% if request.endpoint == 'crm.whatsapp_panel' %}active{% endif %}"
-               href="{{ url_for('crm.whatsapp_panel') }}">
-                <i class="bi bi-whatsapp"></i>
-                <span class="sidebar-link-text">Chat Bot</span>
-                <span id="waBadge" class="sidebar-badge" style="display:none;">0</span>
-            </a>
-            <a class="sidebar-link {% if request.endpoint in ('crm.prospectos_panel', 'crm.campana_wa_panel') %}active{% endif %}"
-               href="{{ url_for('crm.prospectos_panel') }}">
-                <i class="bi bi-people-fill"></i>
-                <span class="sidebar-link-text">Prospectos WA</span>
-                <span id="ppUrgBadge" class="sidebar-badge" style="display:none;background:#dc2626;"></span>
-            </a>
-            {% endif %}
+
 
             {% if current_user.role in ['Master', 'Presidente de Negocios', 'Trader'] %}
             <a class="sidebar-link {% if request.endpoint and request.endpoint.startswith('comercial') %}active{% endif %}"
@@ -162,10 +149,11 @@
             </a>
             {% endif %}
             {% if current_user.role in ['Master', 'Presidente de Negocios', 'Trader', 'Operador', 'Middle Office'] %}
-            <a class="sidebar-link {% if request.endpoint and request.endpoint.startswith('wa_prospectos') %}active{% endif %}"
-               href="{{ url_for('wa_prospectos.index') }}">
+            <a class="sidebar-link {% if request.endpoint and (request.endpoint.startswith(('wa_unificado', 'wa_prospectos')) or request.endpoint in ['crm.whatsapp_panel','crm.prospectos_panel','crm.campana_wa_panel']) %}active{% endif %}"
+               href="{{ url_for('wa_unificado.index') }}">
                 <i class="bi bi-whatsapp"></i>
-                <span class="sidebar-link-text">Campañas WhatsApp</span>
+                <span class="sidebar-link-text">WA Comercial</span>
+                <span id="waBadgeUnif" class="sidebar-badge" style="display:none;">0</span>
             </a>
             {% endif %}
 
@@ -868,20 +856,8 @@
         fetch('/crm/api/wa-novedades', { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
             .then(r => r.json())
             .then(data => {
-                const n = data.unread || 0;
-                const badge = document.getElementById('waBadge');
-                if (badge) {
-                    badge.textContent = n > 99 ? '99+' : n;
-                    badge.style.display = n > 0 ? 'inline-flex' : 'none';
-                }
-            }).catch(() => {});
-    }
-    function updatePpBadge() {
-        fetch('/crm/api/resumen-operativo', { credentials: 'same-origin' })
-            .then(r => r.json())
-            .then(data => {
-                const n = data.sin_respuesta || 0;
-                const badge = document.getElementById('ppUrgBadge');
+                const n = data.esperando_asesor || data.unread || 0;
+                const badge = document.getElementById('waBadgeUnif');
                 if (badge) {
                     badge.textContent = n > 99 ? '99+' : n;
                     badge.style.display = n > 0 ? 'inline-flex' : 'none';
@@ -889,16 +865,9 @@
             }).catch(() => {});
     }
     document.addEventListener('DOMContentLoaded', function() {
-        // Limpiar badge si estamos en el panel de WhatsApp
-        if (window.location.pathname.indexOf('/crm/whatsapp') === 0) {
-            const b = document.getElementById('waBadge');
-            if (b) b.style.display = 'none';
-        } else {
-            updateWaBadge();
-        }
+        if (document.getElementById('wac-app')) return;
+        updateWaBadge();
         setInterval(updateWaBadge, 30000);
-        updatePpBadge();
-        setInterval(updatePpBadge, 120000);
     });
     {% endif %}
     </script>
