@@ -14,67 +14,7 @@ Ejecutar:
 """
 import sys
 import os
-import types
 import time
-from unittest.mock import MagicMock, patch, PropertyMock
-from datetime import datetime
-
-
-# ── Minimal stubs to allow app import ────────────────────────────────────────
-
-def _stub_modules():
-    app_pkg = types.ModuleType('app')
-    sys.modules.setdefault('app', app_pkg)
-
-    ext = types.ModuleType('app.extensions')
-    db = MagicMock()
-    db.Model = object
-    db.Column = MagicMock(return_value=None)
-    db.Integer = MagicMock()
-    db.String = MagicMock(return_value=MagicMock())
-    db.Text = MagicMock()
-    db.Boolean = MagicMock()
-    db.DateTime = MagicMock()
-    db.Float = MagicMock()
-    db.Numeric = MagicMock()
-    db.or_ = MagicMock()
-    db.case = MagicMock()
-    db.session = MagicMock()
-    ext.db = db
-    ext.migrate = MagicMock()
-    ext.login_manager = MagicMock()
-    ext.csrf = MagicMock()
-    ext.socketio = MagicMock()
-    ext.limiter = MagicMock()
-    ext.mail = MagicMock()
-    ext.cors = MagicMock()
-    sys.modules.setdefault('app.extensions', ext)
-
-    tz = types.ModuleType('app.utils.formatters')
-    tz.now_peru = lambda: datetime(2026, 12, 27, 10, 0, 0)
-    sys.modules.setdefault('app.utils.formatters', tz)
-    sys.modules.setdefault('app.utils', types.ModuleType('app.utils'))
-
-    for mod in [
-        'app.models.wa_bot_session', 'app.models.wa_message',
-        'app.models.wa_prospecto_base', 'app.models.wa_campana_prospecto',
-        'app.models.wa_commercial_config', 'app.models.wa_group',
-        'app.services.meta_wa_config', 'sqlalchemy', 'sqlalchemy.orm',
-        'eventlet', 'flask_mail', 'anthropic', 'requests',
-        'app.utils.security', 'app.utils.roles',
-    ]:
-        sys.modules.setdefault(mod, types.ModuleType(mod))
-
-    # Flask-Login current_user mock
-    login = types.ModuleType('flask_login')
-    login.login_required = lambda f: f
-    login.current_user = MagicMock()
-    login.current_user.is_authenticated = True
-    login.current_user.role = 'Master'
-    sys.modules.setdefault('flask_login', login)
-
-
-_stub_modules()
 
 
 # ── Tests: _alerta_ya_enviada deduplication ───────────────────────────────────
