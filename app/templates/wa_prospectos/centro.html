@@ -59,9 +59,6 @@
     <button class="wa-nav-btn" data-w-nav="prospectos" role="tab">
       <i class="bi bi-people"></i> Prospectos
     </button>
-    <button class="wa-nav-btn" data-w-nav="suscripciones" role="tab">
-      <i class="bi bi-check-circle"></i> Suscripciones
-    </button>
     <button class="wa-nav-btn" data-w-nav="presupuesto" role="tab">
       <i class="bi bi-wallet2"></i> Presupuesto
     </button>
@@ -102,12 +99,7 @@
   <div id="wav-prospectos" class="wa-view"></div>
 
   {# ══════════════════════════════════════════════════════
-     VISTA 5: SUSCRIPCIONES
-     ══════════════════════════════════════════════════════ #}
-  <div id="wav-suscripciones" class="wa-view"></div>
-
-  {# ══════════════════════════════════════════════════════
-     VISTA 6: PRESUPUESTO
+     VISTA 5: PRESUPUESTO
      ══════════════════════════════════════════════════════ #}
   <div id="wav-presupuesto" class="wa-view"></div>
 
@@ -130,7 +122,5 @@
 {% endblock %}
 
 {% block extra_js %}
-{# QR code generator (cliente, sin servidor) #}
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
 <script src="{{ url_for('static', filename='wa_centro/wa-centro.js') }}?v=3"></script>
 {% endblock %}

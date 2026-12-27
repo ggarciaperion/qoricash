@@ -41,8 +41,6 @@ from app.services.meta_wa_config import (
     get_messages_url, get_phone_id, classify_error, build_error_msg,
     CODES_SIN_WA, CODES_OPT_OUT_META, META_BASE_URL, normalize_phone_9d,
 )
-from app.services.wa_pilot_mode import numero_autorizado_piloto
-
 log = logging.getLogger(__name__)
 
 wa_prospectos_bp = Blueprint('wa_prospectos', __name__, url_prefix='/wa-prospectos')
@@ -530,7 +528,7 @@ def api_enviar():
 
     ahora = now_peru()
     resultados = []
-    ok_cnt = fallido_cnt = sin_wa_cnt = duplicado_cnt = piloto_bloq_cnt = 0
+    ok_cnt = fallido_cnt = sin_wa_cnt = duplicado_cnt = 0
 
     for item in lista:
         pid     = item.get('prospecto_id')
@@ -539,15 +537,6 @@ def api_enviar():
         empresa = (item.get('empresa') or '').strip()
 
         if not numero:
-            continue
-
-        # Pilot mode: bloquear si número no está en lista autorizada
-        if not numero_autorizado_piloto(numero):
-            resultados.append({
-                'numero': numero, 'nombre': nombre, 'empresa': empresa,
-                'estado': 'piloto_bloqueado', 'error': 'Número no autorizado en modo piloto',
-            })
-            piloto_bloq_cnt += 1
             continue
 
         # Normalizar nombre
@@ -729,8 +718,7 @@ def api_enviar():
 
     log.info(
         f'[WA Prospectos] Campaña {campana!r} — '
-        f'OK:{ok_cnt} SinWA:{sin_wa_cnt} Fallidos:{fallido_cnt} Duplicados:{duplicado_cnt} '
-        f'PilotoBloq:{piloto_bloq_cnt}'
+        f'OK:{ok_cnt} SinWA:{sin_wa_cnt} Fallidos:{fallido_cnt} Duplicados:{duplicado_cnt}'
     )
 
     return jsonify({
@@ -742,7 +730,6 @@ def api_enviar():
             'sin_wa':         sin_wa_cnt,
             'fallidos':       fallido_cnt,
             'duplicados':     duplicado_cnt,
-            'piloto_bloqueados': piloto_bloq_cnt,
         },
         'resultados': resultados,
     })
@@ -1453,57 +1440,3 @@ def api_backfill_primer_contacto():
         'no_encontrados': no_encontrados,
     })
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  ELEGIBLES SUSCRIPTORES FASE 3B — Para consumo del Worker
-# ══════════════════════════════════════════════════════════════════════════════
-
-@wa_prospectos_bp.route('/api/auto/elegibles-suscriptores')
-@csrf.exempt
-def api_auto_elegibles_suscriptores():
-    """
-    GET /wa-prospectos/api/auto/elegibles-suscriptores
-    Autenticación: X-WA-Key
-
-    Retorna suscriptores activos+verificados para el Worker Fase 3B.
-    Estos suscriptores son INDEPENDIENTES de grupos A-E, frecuencia_min_dias
-    y max_contactos_sin_respuesta del motor de prospectos.
-
-    El Worker es responsable de:
-    - Respetar sus.frecuencia_dias entre envíos (via campo 'frecuencia_dias')
-    - Deduplicar con la lista de prospectos (eliminar del prospecto si ya es suscriptor)
-    - Mantener presupuesto compartido (via /api/comercial/presupuesto/reservar)
-    - Verificar ventana horaria y feriados
-    - Respetar WA_MARKETING_ENABLED=false (kill switch)
-
-    Respuesta:
-      {ok, total, suscriptores: [{id, numero, nombre, frecuencia, frecuencia_dias,
-                                  ultimo_envio, total_enviados, ciclo_actual}]}
-    """
-    if not _check_wa_key():
-        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
-
-    # Kill switch de marketing — suscriptores también respetan este interruptor
-    if os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'false':
-        return jsonify({'ok': True, 'total': 0, 'suscriptores': [],
-                        'motivo': 'WA_MARKETING_ENABLED=false'})
-
-    try:
-        from app.services.wa_suscriptor_service import elegibles_suscriptores
-        elegibles = elegibles_suscriptores()
-        payload = []
-        for s in elegibles:
-            payload.append({
-                'id':             s.id,
-                'numero':         s.numero,
-                'nombre':         s.nombre,
-                'frecuencia':     s.frecuencia,
-                'frecuencia_dias': s.frecuencia_dias,
-                'ultimo_envio':   s.ultimo_envio.isoformat() if s.ultimo_envio else None,
-                'total_enviados': s.total_enviados,
-                'ciclo_actual':   s.ciclo_actual,
-            })
-        return jsonify({'ok': True, 'total': len(payload), 'suscriptores': payload})
-    except Exception as _exc:
-        log.error('[elegibles-suscriptores] Error: %s', _exc)
-        return jsonify({'ok': False, 'error': 'error interno'}), 500
