@@ -2,7 +2,7 @@
 {% block title %}WhatsApp Comercial — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=4">
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=5">
 {% endblock %}
 
 {% block content %}
@@ -140,7 +140,7 @@
             <th>Rubro</th>
             <th>WA</th>
             <th>Resultado</th>
-            <th>Último contacto WA</th>
+            <th>Seguimiento WA</th>
           </tr>
         </thead>
         <tbody id="wacProspBody">
@@ -240,11 +240,19 @@
         </div>
       </div>
     </div>
+    <details class="wac-config-card">
+      <summary>Herramientas avanzadas</summary>
+      <p><a href="/wa-prospectos/">Programación y presupuesto</a></p>
+      {% if user_role in ('Master', 'Presidente de Negocios') %}
+      <p><a href="/crm/whatsapp">Historial y herramientas de chat</a></p>
+      <p><a href="/crm/prospectos">Detalle de contactos por campaña</a></p>
+      {% endif %}
+    </details>
   </div>
 
 </div>{# /#wac-app #}
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=5"></script>
 {% endblock %}

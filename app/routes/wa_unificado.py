@@ -48,7 +48,7 @@ def index():
     if err:
         return err
     import os
-    wa_marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'true'
+    wa_marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'false').lower() == 'true'
     from app.utils.formatters import now_peru
     import re
     raw = request.args.get('numero', '').strip()
@@ -94,8 +94,8 @@ def api_resumen():
         ).count()
 
         # Campañas enviadas (mes actual)
-        from datetime import datetime
-        ahora = datetime.now()
+        from app.utils.formatters import now_peru
+        ahora = now_peru()
         mes_inicio = ahora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         enviados_mes = WaCampanaProspecto.query.filter(
             WaCampanaProspecto.fecha_envio >= mes_inicio
@@ -125,6 +125,8 @@ def api_resumen():
 @wa_unificado_bp.route('/api/conversaciones')
 @login_required
 def api_conversaciones():
+    if current_user.role not in ('Master', 'Presidente de Negocios'):
+        return jsonify(ok=False, error='Acceso no autorizado'), 403
     err = _require_wa_role()
     if err:
         return err
@@ -162,17 +164,19 @@ def api_conversaciones():
 @wa_unificado_bp.route('/api/mensajes/<numero>')
 @login_required
 def api_mensajes(numero):
+    if current_user.role not in ('Master', 'Presidente de Negocios'):
+        return jsonify(ok=False, error='Acceso no autorizado'), 403
     err = _require_wa_role()
     if err:
         return err
     try:
         msgs = (WaMessage.query
                 .filter(WaMessage.numero == numero)
-                .order_by(WaMessage.created_at.asc())
+                .order_by(WaMessage.created_at.desc(), WaMessage.id.desc())
                 .limit(200)
                 .all())
         result = []
-        for m in msgs:
+        for m in reversed(msgs):
             result.append({
                 'id': m.id,
                 'direccion': m.direccion or 'entrante',
@@ -228,11 +232,15 @@ def api_prospectos():
                       .limit(per_page)
                       .all())
 
+        from app.services.wa_seguimiento import seguimiento
+        ciclos = seguimiento([p.numero for p in prospectos])
         result = []
         for p in prospectos:
             result.append({
                 'id': p.id,
                 'numero': p.numero,
+                'seguimiento': ciclos.get(p.numero),
+                'no_contactar': bool(p.no_contactar),
                 'nombre': p.nombre or '',
                 'empresa': p.empresa or '',
                 'rubro': p.rubro or '',
@@ -298,8 +306,11 @@ def api_config():
         return err
     try:
         from app.models.wa_commercial_config import WaCommercialConfig
-        claves = ['max_diario', 'hora_inicio', 'hora_fin', 'pausa_activa', 'presupuesto_mensual_soles']
-        cfg = {c: WaCommercialConfig.get(c) for c in claves}
+        from app.services.wa_seguimiento import limites
+        cfg = {c: WaCommercialConfig.get(c) for c in ['pausa_activa', 'presupuesto_mensual_soles']}
+        cfg['hora_inicio'] = WaCommercialConfig.get('ventana_inicio')
+        cfg['hora_fin'] = WaCommercialConfig.get('ventana_fin')
+        cfg['limite'], cfg['descanso'] = limites()
         return jsonify({'ok': True, 'config': cfg})
     except Exception as e:
         log.error('[wa_unificado] api_config error: %s', e)
@@ -315,7 +326,7 @@ def api_estado():
         return err
     try:
         import os
-        marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'true'
+        marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'false').lower() == 'true'
         from app.models.wa_commercial_config import WaCommercialConfig
         pausa = WaCommercialConfig.get('pausa_activa', False)
         return jsonify({

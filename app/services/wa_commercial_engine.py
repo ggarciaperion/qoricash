@@ -225,7 +225,8 @@ def elegibles_fase2(grupo: str, limite: int, dias_recency: int = 7) -> list[dict
     nums_clientes, rucs_clientes = _cargar_clientes()   # raises si falla
     nums_consent = _cargar_consents_autorizados()
     nums_en_grupo = _cargar_grupo(grupo)
-    nums_en_descanso = _cargar_en_descanso(ahora)
+    from app.services.wa_seguimiento import bloqueados
+    nums_en_descanso = bloqueados()
     nums_email_hoy, rucs_email_hoy = _cargar_email_hoy(hoy_midnight)
 
     # ── Consulta base con rotación equitativa ─────────────────────────────────
@@ -433,8 +434,8 @@ def registrar_contacto(numero: str, respondio: bool = False):
         ga.contactos_sin_respuesta = 0
     else:
         ga.contactos_sin_respuesta = (ga.contactos_sin_respuesta or 0) + 1
-        max_sin_resp = WaCommercialConfig.get('max_contactos_sin_respuesta') or 4
-        if ga.contactos_sin_respuesta >= int(max_sin_resp):
+        max_sin_resp = WaCommercialConfig.get('max_contactos_sin_respuesta') or 3
+        if ga.contactos_sin_respuesta >= min(3, int(max_sin_resp)):
             descanso = WaCommercialConfig.get('descanso_dias') or 90
             ga.en_descanso_hasta       = ahora + timedelta(days=int(descanso))
             ga.contactos_sin_respuesta = 0

@@ -19,7 +19,8 @@
     novedades:      () => _get(BASE_CRM + '/api/wa-novedades'),
     prospectos:     (p) => _get(BASE_WAC + '/api/prospectos?' + new URLSearchParams(p)),
     campanas:       () => _get(BASE_WAC + '/api/campanas'),
-    reactivacion:   () => _get(BASE_CRM + '/api/resumen-operativo'),
+    reactivacion:   () => ['Master','Presidente de Negocios'].includes(document.getElementById('wac-app').dataset.user)
+      ? _get(BASE_CRM + '/api/wa-campana-stats') : Promise.resolve(null),
     conversiones:   () => _get('/wa-prospectos/api/dashboard/conversiones'),
     config:         () => _get(BASE_WAC + '/api/config'),
     estado:         () => _get(BASE_WAC + '/api/estado'),
@@ -101,8 +102,8 @@
     }, 350));
 
     // Cargar tab inicial
-    if (document.getElementById('wac-app').dataset.user !== 'Master') {
-      document.querySelector('[data-tab="conversaciones"]').hidden = true;
+    if (!['Master', 'Presidente de Negocios'].includes(document.getElementById('wac-app').dataset.user)) {
+      document.querySelector('[data-tab="conversaciones"]').style.display = 'none';
       goTab('prospectos');
       API.estado().then(actualizarEstadoGlobal);
       return;
@@ -311,6 +312,13 @@
     }).join('');
   }
 
+  function seguimientoLabel(ciclo) {
+    if (!ciclo) return '—';
+    if (ciclo.bloqueo === 'respondio') return 'Respondió · seguimiento detenido';
+    if (ciclo.bloqueo === 'descanso') return 'Descanso hasta ' + fmtFecha(ciclo.hasta);
+    return Number(ciclo.contactos) + ' de ' + Number(ciclo.limite) + ' entregados';
+  }
+
   function renderFichaComercial(dataAct, dataBotSt, numero) {
     const f = document.getElementById('wacFichaContenido');
     if (!f) return;
@@ -337,7 +345,7 @@
       '<div class="wac-ficha-row">' +
         '<span>' + fmtFecha(c.fecha_envio || c.fecha) + '</span>' +
         '<span class="wac-tag-small ' + (c.respondio ? 'wac-tag-ok' : '') + '">' +
-          (c.respondio ? 'Respondió' : 'Sin resp.') +
+          (c.respondio ? 'Respondió' : ({fallido: 'Fallido', leido: 'Leído', entregado: 'Entregado', enviado: 'Enviado'}[c.estado] || 'Pendiente')) +
         '</span>' +
       '</div>'
     ).join('') || '<p class="wac-empty-msg small">Sin contactos WA registrados</p>';
@@ -365,6 +373,7 @@
       '</div>' +
       '<div class="wac-ficha-seccion">' +
         '<div class="wac-ficha-seccion-title">Últimos registros de campaña</div>' +
+        '<div class="wac-ficha-row">' + esc(seguimientoLabel(dataAct.seguimiento)) + '</div>' +
         histCamps +
       '</div>' +
       (sess.notas
@@ -498,9 +507,17 @@
   //  TAB PROSPECTOS
   // ════════════════════════════════════════════════════════════════════════
 
+  let prospectosSeq = 0;
   async function cargarProspectos() {
+    const seq = ++prospectosSeq;
     const data = await API.prospectos({q: S.prospQ, page: S.prospPage, per_page: 50});
-    if (!data.ok) return;
+    if (seq !== prospectosSeq) return;
+    if (!data.ok) {
+      setText('wacProspTotal', 'No se pudieron actualizar los prospectos');
+      document.getElementById('wacProspBody').replaceChildren();
+      document.getElementById('wacProspPager').replaceChildren();
+      return;
+    }
 
     S.prospTotal = data.total || 0;
     setText('wacProspTotal', S.prospTotal.toLocaleString('es-PE') + ' prospectos');
@@ -523,7 +540,7 @@
         '<td><span class="wac-tag-small ' + (p.wa_validado === 'con_wa' ? 'wac-tag-ok' : '') + '">' +
           esc(p.wa_validado || '—') + '</span></td>' +
         '<td>' + esc(p.resultado || '—') + '</td>' +
-        '<td>' + fmtFecha(p.fecha_wa) + '</td>' +
+        '<td>' + (p.opt_out_wa || p.no_contactar ? 'No contactar' : esc(seguimientoLabel(p.seguimiento))) + '<br><small>' + fmtFecha(p.fecha_wa) + '</small></td>' +
       '</tr>'
     ).join('');
 
@@ -544,7 +561,7 @@
   }
 
   function abrirProspecto(numero) {
-    if (document.getElementById('wac-app').dataset.user !== 'Master') return;
+    if (!['Master', 'Presidente de Negocios'].includes(document.getElementById('wac-app').dataset.user)) return;
     goTab('conversaciones');
     seleccionarConversacion(numero);
   }
@@ -591,10 +608,10 @@
     if (reactPanel) {
       if (react && react.ok) {
         reactPanel.innerHTML =
-          '<div class="wac-kpi-card"><div class="wac-kpi-label">Enviados hoy</div><div class="wac-kpi-val">' + (react.enviados_hoy != null ? react.enviados_hoy : '—') + '</div></div>' +
-          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 1</div><div class="wac-kpi-val">' + (react.seq1 != null ? react.seq1 : '—') + '</div></div>' +
-          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 2</div><div class="wac-kpi-val">' + (react.seq2 != null ? react.seq2 : '—') + '</div></div>' +
-          '<div class="wac-kpi-card"><div class="wac-kpi-label">Opt-outs</div><div class="wac-kpi-val">' + (react.opt_outs != null ? react.opt_outs : '—') + '</div></div>';
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Enviados hoy</div><div class="wac-kpi-val">' + (react.reactivaciones_hoy != null ? react.reactivaciones_hoy : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 1</div><div class="wac-kpi-val">' + (react.por_secuencia?.[1] != null ? react.por_secuencia?.[1] : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 2</div><div class="wac-kpi-val">' + (react.por_secuencia?.[2] != null ? react.por_secuencia?.[2] : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Opt-outs</div><div class="wac-kpi-val">' + (react.total_opt_out != null ? react.total_opt_out : '—') + '</div></div>';
       } else {
         reactPanel.innerHTML = '<p class="wac-empty-msg">Motor de reactivación sin datos disponibles</p>';
       }
@@ -604,13 +621,13 @@
     const convPanel = document.getElementById('wacCampConvPanel');
     if (convPanel) {
       if (conv && conv.ok) {
-        const e = conv;
+        const e = conv.embudo || {};
         convPanel.innerHTML =
           row('Base total',   e.total_base)  +
           row('Contactados',  e.contactados) +
           row('Respondieron', e.respondidos) +
           row('Interesados',  e.interesados) +
-          row('Convertidos',  e.convertidos);
+          row('Clientes en la base', e.convertidos);
       } else {
         convPanel.innerHTML = '<p class="wac-empty-msg">Sin datos de conversión</p>';
       }
@@ -639,6 +656,7 @@
         cfgRow('Pausa manual',        c.pausa_activa ? 'Activa' : 'Inactiva') +
         cfgRow('Horario',             (esc(c.hora_inicio || '—')) + ' – ' + (esc(c.hora_fin || '—'))) +
         cfgRow('Presupuesto mensual', 'S/ ' + (esc(String(c.presupuesto_mensual_soles ?? '—')))) +
+        cfgRow('Seguimiento', Number(c.limite) + ' entregas · ' + Number(c.descanso) + ' días de descanso') +
         cfgRow('Modo motor',          (estadoData && estadoData.modo) ? estadoData.modo : 'fase1');
     }
 

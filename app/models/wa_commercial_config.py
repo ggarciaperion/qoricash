@@ -8,7 +8,7 @@ Claves predeterminadas:
   capacidad_diaria_max          300        int    Máximo mensajes/día absoluto
   volumen_inicial               25         int    Volumen de arranque
   frecuencia_min_dias           7          int    Días mínimos entre contactos al mismo número
-  max_contactos_sin_respuesta   4          int    Contactos consecutivos sin respuesta antes de descanso
+  max_contactos_sin_respuesta   3          int    Contactos consecutivos sin respuesta antes de descanso
   descanso_dias                 90         int    Días de descanso tras alcanzar max sin respuesta
   dias_operativos               1,2,3,4,5  str    Días (0=dom,1=lun,...,6=sab) — solo lun-vie
   ventana_inicio                09:30      str    Inicio ventana Lima HH:MM
@@ -27,7 +27,7 @@ DEFAULTS: dict = {
     'capacidad_diaria_max':         ('300',      'integer', 'Máximo mensajes WA por día'),
     'volumen_inicial':              ('25',       'integer', 'Volumen de arranque diario'),
     'frecuencia_min_dias':          ('7',        'integer', 'Días mínimos entre contactos al mismo número'),
-    'max_contactos_sin_respuesta':  ('4',        'integer', 'Contactos consecutivos sin respuesta antes de descanso'),
+    'max_contactos_sin_respuesta':  ('3',        'integer', 'Contactos consecutivos sin respuesta antes de descanso'),
     'descanso_dias':                ('90',       'integer', 'Días de descanso tras agotar contactos sin respuesta'),
     'dias_operativos':              ('1,2,3,4,5','string',  'Días operativos (0=dom,1=lun,…,6=sab)'),
     'ventana_inicio':               ('09:30',    'string',  'Inicio de ventana de envío Lima HH:MM'),
@@ -140,6 +140,7 @@ class WaCommercialConfig(db.Model):
           ventana_fin: '12:30' → '14:30' (Fase 3 — fuente única de verdad)
         """
         _STALE = {
+            'max_contactos_sin_respuesta': ('4', '3'),
             'ventana_fin': ('12:30', '14:30'),
         }
         for clave, (old_val, new_val) in _STALE.items():

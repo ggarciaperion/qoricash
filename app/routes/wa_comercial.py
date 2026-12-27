@@ -135,7 +135,7 @@ def get_config():
         }
     # Agregar info de kill switch (no editable aquí)
     config['_kill_switch'] = {
-        'valor':       os.environ.get('WA_MARKETING_ENABLED', 'true'),
+        'valor':       os.environ.get('WA_MARKETING_ENABLED', 'false'),
         'tipo':        'env_var',
         'descripcion': 'WA_MARKETING_ENABLED — interruptor superior (env var Render, no editable aquí)',
     }
@@ -170,6 +170,9 @@ def update_config():
         pass
 
     try:
+        if clave in ('max_contactos_sin_respuesta', 'descanso_dias'):
+            if not str(valor).isdigit() or not (1 <= int(valor) <= 3 if clave == 'max_contactos_sin_respuesta' else 90 <= int(valor) <= 3650):
+                return jsonify(ok=False, error='Revisa el límite de contactos o la duración del descanso'), 400
         WaCommercialConfig.set(clave, valor, usuario=actor)
         # OBJ 7 — mantener costo_por_mensaje sincronizado si cambia tarifa o TC
         if clave in ('tarifa_referencia_usd', 'tipo_cambio_presupuesto'):
@@ -279,7 +282,7 @@ def liberar_presupuesto():
 def api_registrar_contacto():
     """
     Registra el resultado de un envío WA en WaGroupAssignment.
-    Llamado por el Worker después de cada envío (éxito o fallo).
+    Los intentos sin respuesta se ignoran. El historial de Meta determina el ciclo.
     Actualiza: ultimo_contacto, proximo_contacto_no_antes, contactos_sin_respuesta.
     Si alcanza max_sin_respuesta → activa periodo de descanso.
     """
@@ -288,7 +291,7 @@ def api_registrar_contacto():
 
     data = request.get_json(silent=True) or {}
     numero = data.get('numero', '').strip()
-    respondio = bool(data.get('respondio', False))
+    respondio = data.get('respondio') is True
 
     if not numero:
         return jsonify({'ok': False, 'error': 'numero requerido'}), 400
@@ -296,8 +299,13 @@ def api_registrar_contacto():
     if not num9:
         return jsonify({'ok': False, 'error': 'numero inválido'}), 400
 
+    # Compatibilidad con Workers anteriores. Un intento no acredita entrega.
+    if not respondio:
+        return jsonify(ok=True, contabilizado=False, fuente='webhook')
     try:
-        registrar_contacto(num9, respondio=respondio)
+        from app.services.wa_seguimiento import vincular_respuesta
+        vincular_respuesta(num9, now_peru())
+        registrar_contacto(num9, respondio=True)
         db.session.commit()
         return jsonify({'ok': True})
     except Exception as e:
@@ -395,18 +403,24 @@ def api_release_lock():
     except ValueError:
         return jsonify({'ok': False, 'error': 'fecha inválida (YYYY-MM-DD)'}), 400
 
-    lock = WaScheduleLock.query.filter_by(fecha=fecha).first()
+    lock = WaScheduleLock.query.filter_by(fecha=fecha).with_for_update().first()
     if not lock:
         return jsonify({'ok': False, 'error': 'lock no encontrado para fecha'}), 404
 
     try:
+        if lock.estado != 'en_progreso':
+            return jsonify(ok=False, error='Jornada no activa'), 409
         ok = release_schedule_lock(lock, enviados=enviados, excluidos=excluidos,
                                    presupuesto_consumido=presupuesto, worker_id=worker_id)
         if not ok:
             db.session.rollback()
             return jsonify({'ok': False, 'error': 'worker no es propietario del lock'}), 403
+        if data.get('pausada') is True:
+            lock.estado = 'pausada'
+            lock.completado_en = None
+            lock.heartbeat_en = None
         db.session.commit()
-        return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados})
+        return jsonify({'ok': True, 'fecha': fecha_str, 'enviados': enviados, 'estado': lock.estado})
     except Exception as e:
         db.session.rollback()
         log.error('[schedule-lock] Error release: %s', type(e).__name__)
@@ -534,7 +548,7 @@ def dashboard_resumen():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
     hoy = now_peru()
-    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
 
     total_prospectos = WaProspectoBase.query.count()
     con_numero       = WaProspectoBase.query.filter(
@@ -777,7 +791,7 @@ def dashboard_estado():
     if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
-    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
 
     if not marketing_on:
         return jsonify({
@@ -859,7 +873,7 @@ def dashboard_salud():
     if not _check_view() and not _check_wa_key():
         return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
 
-    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', '').strip().lower() == 'true'
     sync_key_ok  = bool(os.environ.get('SYNC_API_KEY', '').strip())
 
     tc_data = {'disponible': False, 'info': 'Sin datos'}
@@ -917,31 +931,28 @@ def dashboard_conversiones():
 
     from app.models.wa_campana_prospecto import WaCampanaProspecto
 
-    # Contactados = prospectos con al menos un envío exitoso
-    contactados = db.session.query(
-        WaCampanaProspecto.numero_id
-    ).filter(WaCampanaProspecto.estado.in_(['enviado', 'entregado', 'leido', 'respondido'])
-    ).distinct().count()
-
-    respondidos = db.session.query(
-        WaCampanaProspecto.numero_id
-    ).filter(WaCampanaProspecto.estado == 'respondido').distinct().count()
-
-    # Resultado desde Google Sheets (campo sincronizado en WaProspectoBase)
-    interesados  = WaProspectoBase.query.filter(
-        WaProspectoBase.resultado.in_(['INTERESADO', 'COTIZO'])
-    ).count()
-    convertidos  = WaProspectoBase.query.filter_by(resultado='CLIENTE').count()
-
-    # Operaciones vinculadas: clientes que tienen RUC en común con prospectos de Fase 1
-    ops_vinculadas = 0
-    try:
-        from app.models.client import Client
-        ops_vinculadas = db.session.query(Client.id).join(
-            WaProspectoBase, Client.dni == WaProspectoBase.ruc
-        ).filter(Client.dni.isnot(None), WaProspectoBase.ruc.isnot(None)).count()
-    except Exception:
-        pass
+    # Un único universo de prospectos para numerador y denominador.
+    from app.models.operation import Operation
+    from app.models.client import Client
+    filas = db.session.query(WaCampanaProspecto.numero, WaCampanaProspecto.respondio_en).filter(
+        (WaCampanaProspecto.estado.in_(['entregado', 'leido'])) |
+        WaCampanaProspecto.respondio_en.isnot(None)).distinct()
+    entregas, respuestas = set(), set()
+    for numero, respuesta in filas:
+        n = normalize_phone_9d(numero)
+        if n:
+            entregas.add(n)
+            if respuesta:
+                respuestas.add(n)
+    base = WaProspectoBase.query.filter(WaProspectoBase.numero.in_(entregas))
+    contactados = base.count()
+    respondidos = base.filter(WaProspectoBase.numero.in_(respuestas)).count()
+    interesados = base.filter(db.func.upper(WaProspectoBase.resultado).in_(['INTERESADO','COTIZO'])).count()
+    convertidos = base.filter(db.func.upper(WaProspectoBase.resultado) == 'CLIENTE').count()
+    rucs = base.with_entities(WaProspectoBase.ruc).filter(WaProspectoBase.ruc != '')
+    ops_vinculadas = db.session.query(Operation.id).join(
+        Client, Client.id == Operation.client_id
+    ).filter(Client.dni.in_(rucs.statement), Operation.status == 'Completada').count()
 
     total_base = WaProspectoBase.query.count()
     tasa_respuesta = round(respondidos / contactados * 100, 1) if contactados else None

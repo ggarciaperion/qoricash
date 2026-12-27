@@ -3967,9 +3967,9 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                 _camp_row = db.session.query(_WCP2).filter_by(wa_id=context_wa_id).first()
             except Exception:
                 pass
-        if _camp_row and not _camp_row.respondio_en:
+        if _camp_row and not _camp_row.respuesta_btn:
             try:
-                _camp_row.respondio_en  = now_peru()
+                _camp_row.respondio_en = _camp_row.respondio_en or now_peru()
                 _camp_row.respuesta_btn = (texto or '')[:200]
                 db.session.flush()
             except Exception as _exc_attr:
