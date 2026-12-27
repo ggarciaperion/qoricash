@@ -2,25 +2,23 @@
 {% block title %}WhatsApp Comercial — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=2">
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=4">
 {% endblock %}
 
 {% block content %}
-<div id="wac-app"
+<div id="wac-app" data-inicial="{{ numero_inicial|default('')|e }}"
      data-marketing-on="{{ 'true' if wa_marketing_on else 'false' }}"
      data-user="{{ user_role | default('') }}">
 
   {# ── Cabecera ─────────────────────────────────────────────────────────── #}
   <div class="wac-header">
     <div class="wac-header-left">
-      <div class="wac-header-icon"><i class="bi bi-whatsapp"></i></div>
+      <div class="wac-header-icon" aria-hidden="true">Q</div>
       <div>
         <div class="wac-header-title">WhatsApp Comercial</div>
         <div class="wac-header-sub">
           {{ wa_fecha_hoy }}
-          {% if not wa_marketing_on %}
-          <span class="wac-badge-off">MODO PILOTO</span>
-          {% endif %}
+
         </div>
       </div>
     </div>
@@ -85,7 +83,7 @@
             <span class="wac-estado-badge" id="wacChatEstadoBadge"></span>
           </div>
           <div class="wac-chat-header-actions">
-            <button id="wacBtnBotToggle" class="wac-btn wac-btn-sm" title="Pausar/Activar bot">
+            <button id="wacBtnBotToggle" class="wac-btn wac-btn-sm" title="Gestionar atención">
               <i class="bi bi-robot"></i> <span id="wacBotLabel">Bot</span>
             </button>
             <button id="wacBtnResolver" class="wac-btn wac-btn-sm wac-btn-success" title="Resolver">
@@ -102,8 +100,8 @@
             <i class="bi bi-sticky-fill"></i> Modo nota interna
           </div>
           <div class="wac-input-row">
-            <textarea id="wacMensajeInput" rows="2" placeholder="Escribe un mensaje..."></textarea>
-            <button id="wacBtnEnviar" class="wac-btn wac-btn-primary">
+            <textarea id="wacMensajeInput" aria-label="Mensaje" rows="2" placeholder="Escribe un mensaje..."></textarea>
+            <button id="wacBtnEnviar" aria-label="Enviar mensaje" class="wac-btn wac-btn-primary">
               <i class="bi bi-send-fill"></i>
             </button>
           </div>
@@ -128,7 +126,7 @@
     <div class="wac-prosp-toolbar">
       <div class="wac-search-wrap">
         <i class="bi bi-search"></i>
-        <input type="text" id="wacProspSearch" placeholder="Buscar nombre, empresa o número...">
+        <input type="text" id="wacProspSearch" placeholder="Nombre, empresa, RUC, correo o teléfono">
       </div>
       <div id="wacProspTotal" class="wac-prosp-count">— prospectos</div>
     </div>
@@ -238,7 +236,7 @@
           </div>
           <p class="wac-config-note">y por correo a:<br>
             gerencia@qoricash.pe · ggarcia@qoricash.pe</p>
-          <p class="wac-config-note">Las alertas se deduplictan cada 5 minutos por número.</p>
+          <p class="wac-config-note">Las solicitudes se distinguen por evento cuando Meta proporciona su identificador.</p>
         </div>
       </div>
     </div>
@@ -248,15 +246,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=3"></script>
-{% if numero_inicial %}
-<script>
-  document.addEventListener('DOMContentLoaded', function() {
-    // Abrir contacto directo desde URL ?numero=...
-    if (window.WacSeleccionar && '{{ numero_inicial | e }}') {
-      setTimeout(() => window.WacSeleccionar('{{ numero_inicial | e }}'), 600);
-    }
-  });
-</script>
-{% endif %}
+<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=4"></script>
 {% endblock %}

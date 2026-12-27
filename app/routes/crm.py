@@ -253,7 +253,9 @@ def api_conversaciones():
                 return (1, lid)
             return (2, lid)
         result.sort(key=_sort_key)
-        return jsonify({'conversaciones': result, 'total': len(result)})
+        if request.args.get('formato') == 'panel':
+            return jsonify({'conversaciones': result, 'total': len(result)})
+        return jsonify(result)
     except Exception as e:
         log.error(f'[CRM] api_conversaciones error: {e}')
         return jsonify({'error': str(e)}), 500
@@ -353,6 +355,8 @@ def api_mensajes(numero):
         ses = WaBotSession.query.filter_by(numero=numero).first()
         if ses:
             sesion_info = {
+                'nombre_guardado': ses.nombre_guardado or '',
+                'empresa_guardada': ses.empresa_guardada or '',
                 'estado':          ses.estado or '',
                 'estado_atencion': getattr(ses, 'estado_atencion', 'bot') or 'bot',
                 'bot_pausado':     ses.bot_pausado,
@@ -424,7 +428,7 @@ def api_bot_status(numero):
             'assigned_name':  assigned_name,
         })
     except Exception:
-        return jsonify({'ok': True, 'bot_pausado': False, 'estado_atencion': 'bot'})
+        return jsonify(ok=False, error='Estado del bot no disponible'), 503
 
 
 # ── API — enviar mensaje de texto libre ──────────────────────────
@@ -441,11 +445,17 @@ def api_enviar():
 
     # Formato sin + (consistente con send_text / send_template del bot)
     digits = ''.join(c for c in numero if c.isdigit())
-    if not digits.startswith('51'):
+    if not numero.startswith('+') and len(digits) == 9 and digits.startswith('9'):
         digits = f'51{digits}'
     # numero_db: con + (como está guardado en WaMessage); destino_wa: sin + (para Meta API)
     numero_db  = f'+{digits}'
     destino_wa = digits
+
+    from app.models.wa_bot_session import WaBotSession
+    ses = WaBotSession.query.filter_by(numero=numero_db).with_for_update().first()
+    if ses and ses.assigned_to not in (None, current_user.id):
+        db.session.rollback()
+        return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
 
     headers = {'Authorization': f'Bearer {WA_ACCESS_TOKEN}', 'Content-Type': 'application/json'}
     payload = {
@@ -477,17 +487,14 @@ def api_enviar():
             origen    = 'asesor',
         )
         db.session.add(msg)
-        # Marcar que un asesor está atendiendo
-        try:
-            from app.models.wa_bot_session import WaBotSession
-            ses = WaBotSession.query.filter_by(numero=numero_db).first()
-            if ses:
-                ses.estado_atencion = 'en_atencion'
-                ses.assigned_to     = current_user.id
-        except Exception:
-            pass
+        if not ses:
+            ses = WaBotSession(numero=numero_db, estado='inicio')
+            db.session.add(ses)
+        ses.estado_atencion = 'en_atencion'
+        ses.assigned_to = current_user.id
+        ses.bot_pausado = True
         db.session.commit()
-        return jsonify({'ok': True})
+        return jsonify(ok=True, estado_atencion='en_atencion')
     else:
         try:
             err_body = resp.json().get('error', {})
@@ -2472,7 +2479,10 @@ def api_resolver(numero):
     """Marca la conversación como resuelta y reactiva el bot."""
     from app.models.wa_bot_session import WaBotSession
     try:
-        ses = WaBotSession.query.filter_by(numero=numero).first()
+        ses = WaBotSession.query.filter_by(numero=numero).with_for_update().first()
+        if ses and ses.assigned_to not in (None, current_user.id):
+            db.session.rollback()
+            return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
         if ses:
             ses.estado_atencion = 'resuelto'
             ses.bot_pausado     = False
@@ -2568,7 +2578,8 @@ def api_guardar_contacto():
             ses = WaBotSession(numero=numero, estado='inicio')
             db.session.add(ses)
         ses.nombre_guardado  = nombre
-        ses.empresa_guardada = empresa
+        if 'empresa' in data:
+            ses.empresa_guardada = empresa
         # Propagar a mensajes del historial si los existentes tienen nombre vacío
         if nombre:
             WaMessage.query.filter(
@@ -3456,9 +3467,17 @@ def api_asignar():
     if not numero:
         return jsonify({'ok': False, 'error': 'Falta numero'}), 400
 
-    session = WaBotSession.query.filter_by(numero=numero).first()
+    accion = data.get('accion')
+    if accion is not None and accion not in ('tomar', 'devolver'):
+        return jsonify(ok=False, error='Acción no válida'), 400
+    session = WaBotSession.query.filter_by(numero=numero).with_for_update().first()
     if not session:
-        return jsonify({'ok': False, 'error': 'Sesión no encontrada'}), 404
+        return jsonify(ok=False, error='Sesión no encontrada'), 404
+    if accion:
+        if session.assigned_to is not None and session.assigned_to != current_user.id:
+            db.session.rollback()
+            return jsonify(ok=False, error='Otro asesor está atendiendo este chat.'), 409
+        asesor_id = current_user.id if accion == 'tomar' else None
 
     if asesor_id:
         u = User.query.get(int(asesor_id))

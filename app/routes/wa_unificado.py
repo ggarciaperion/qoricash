@@ -44,10 +44,20 @@ def _require_wa_role():
 @wa_unificado_bp.route('/')
 @login_required
 def index():
+    err = _require_wa_role()
+    if err:
+        return err
     import os
     wa_marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'true'
     from app.utils.formatters import now_peru
-    numero_inicial = request.args.get('numero', '').strip()
+    import re
+    raw = request.args.get('numero', '').strip()
+    numero_inicial = ''
+    if re.fullmatch(r'\+?[1-9][0-9]{7,14}', raw):
+        digits = raw.lstrip('+')
+        if not raw.startswith('+') and re.fullmatch(r'9[0-9]{8}', digits):
+            digits = '51' + digits
+        numero_inicial = '+' + digits
     return render_template(
         'wa_unificado/centro.html',
         wa_marketing_on=wa_marketing_on,
@@ -205,6 +215,8 @@ def api_prospectos():
                 db.or_(
                     WaProspectoBase.nombre.ilike(like),
                     WaProspectoBase.empresa.ilike(like),
+                    WaProspectoBase.ruc.ilike(like),
+                    WaProspectoBase.email.ilike(like),
                     WaProspectoBase.numero.ilike(like),
                 )
             )

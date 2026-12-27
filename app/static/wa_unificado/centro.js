@@ -12,7 +12,7 @@
   const API = {
     // Lectura — usa CRM para conversaciones (tiene cliente_info completo)
     resumen:        () => _get(BASE_WAC + '/api/resumen'),
-    conversaciones: () => _get(BASE_CRM + '/api/conversaciones'),
+    conversaciones: () => _get(BASE_CRM + '/api/conversaciones?formato=panel'),
     mensajes:       (n) => _get(BASE_CRM + '/api/mensajes/' + enc(n)),
     actividades:    (n) => _get(BASE_CRM + '/api/actividades/' + enc(n)),
     botStatus:      (n) => _get(BASE_CRM + '/api/bot-status/' + enc(n)),
@@ -27,7 +27,7 @@
     // Acciones — CRM (donde vive la lógica real)
     enviar:          (numero, mensaje)          => _post(BASE_CRM + '/api/enviar', {numero, mensaje}),
     nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, texto: nota}),
-    botToggle:       (numero)                   => _post(BASE_CRM + '/api/bot-toggle/' + enc(numero)),
+    asignar:         (numero, accion) => _post(BASE_CRM + '/api/asignar', {numero, accion}),
     resolver:        (numero)                   => _post(BASE_CRM + '/api/resolver/' + enc(numero)),
     guardarContacto: (numero, nombre, empresa)  => _post(BASE_CRM + '/api/guardar-contacto', {numero, nombre, empresa}),
   };
@@ -101,7 +101,15 @@
     }, 350));
 
     // Cargar tab inicial
+    if (document.getElementById('wac-app').dataset.user !== 'Master') {
+      document.querySelector('[data-tab="conversaciones"]').hidden = true;
+      goTab('prospectos');
+      API.estado().then(actualizarEstadoGlobal);
+      return;
+    }
     goTab('conversaciones');
+    const inicial = document.getElementById('wac-app').dataset.inicial;
+    if (inicial) seleccionarConversacion(inicial);
     startPolling();
   }
 
@@ -132,11 +140,18 @@
   // ════════════════════════════════════════════════════════════════════════
 
   async function cargarConversaciones() {
+    const seq = ++listSeq;
     const data = await API.conversaciones();
-    S.convs = data.conversaciones || data.data || [];
+    if (seq !== listSeq) return;
+    const rows = Array.isArray(data) ? data : data.conversaciones || data.data;
+    if (!Array.isArray(rows)) {
+      setText('wacConvItems', 'No se pudo actualizar la bandeja. Comprueba tu sesión.');
+      return;
+    }
+    S.convs = rows.slice().sort((a,b) => Number(b.estado_atencion === 'esperando') - Number(a.estado_atencion === 'esperando'));
     renderConvLista(S.convs);
     actualizarBadgeConv(S.convs);
-    actualizarEstadoGlobal();
+    actualizarEstadoGlobal(await API.estado());
   }
 
   function renderConvLista(convs) {
@@ -191,22 +206,47 @@
     if (badgeUnif) { badgeUnif.style.display = esperando > 0 ? '' : 'none'; badgeUnif.textContent = esperando; }
   }
 
-  async function seleccionarConversacion(numero) {
-    // Guardar borrador del contacto anterior antes de cambiar
-    const inputPrev = document.getElementById('wacMensajeInput');
-    if (inputPrev && S.numero && S.numero !== numero) {
-      S.drafts.set(S.numero, inputPrev.value);
-      S.modoNotaPor.set(S.numero, S.modoNota);
-    }
+  let viewSeq = 0, listSeq = 0, msgSeq = 0;
+  const sending = new Set();
+  const draftKey = () => S.numero + (S.modoNota ? '/nota' : '/mensaje');
 
-    S.numero   = numero;
-    S.modoNota = S.modoNotaPor.get(numero) || false;
+  function saveDraft() {
+    if (!S.numero) return;
+    const value = document.getElementById('wacMensajeInput').value;
+    if (value) S.drafts.set(draftKey(), value);
+    else S.drafts.delete(draftKey());
+    S.modoNotaPor.set(S.numero, S.modoNota);
+  }
 
-    // Restaurar borrador del nuevo contacto
-    if (inputPrev) {
-      inputPrev.value = S.drafts.get(numero) || '';
-    }
+  function syncEditor() {
+    const input = document.getElementById('wacMensajeInput');
+    const send = document.getElementById('wacBtnEnviar');
+    const label = S.modoNota ? 'Guardar nota interna' : 'Enviar mensaje';
+    input.value = S.drafts.get(draftKey()) || '';
+    input.disabled = send.disabled = sending.has(draftKey());
+    input.placeholder = S.modoNota ? 'Nota privada para el equipo' : 'Escribe un mensaje de WhatsApp…';
+    send.setAttribute('aria-label', label);
+    send.title = label;
+    send.innerHTML = S.modoNota ? 'Guardar nota' : 'Enviar';
     setDisplay('wacNotaModeIndicator', S.modoNota ? '' : 'none');
+    document.getElementById('wacBtnNotaToggle').classList.toggle('wac-btn-active', S.modoNota);
+  }
+
+  async function seleccionarConversacion(numero) {
+    if (!/^\+?[1-9]\d{7,14}$/.test(numero)) return;
+    if (/^9\d{8}$/.test(numero)) numero = '51' + numero;
+    if (!numero.startsWith('+')) numero = '+' + numero;
+    saveDraft();
+    const seq = ++viewSeq;
+    ++msgSeq;
+    S.numero = numero;
+    S.modoNota = S.modoNotaPor.get(numero) || false;
+    S.ready = false;
+    syncEditor();
+    setText('wacMensajesArea', 'Cargando conversación…');
+    setText('wacFichaContenido', '');
+    setText('wacChatEstadoBadge', '');
+    setText('wacBotLabel', '…');
 
     // Marcar activo
     document.querySelectorAll('.wac-conv-item').forEach(el => {
@@ -216,9 +256,9 @@
     // Mostrar UI
     setDisplay('wacChatEmpty', 'none');
     setDisplay('wacChatHeader', '');
-    setDisplay('wacChatInputBar', '');
+    setDisplay('wacChatInputBar', 'none');
     setDisplay('wacConvFicha', '');
-    setDisplay('wacNotaModeIndicator', 'none');
+    document.getElementById('wacBtnBotToggle').disabled = true;
 
     // Placeholder en header
     setText('wacChatNumero', fmtNum(numero));
@@ -231,8 +271,16 @@
       API.botStatus(numero),
     ]);
 
+    if (seq !== viewSeq) return;
+    if (!Array.isArray(dataMsgs.mensajes) || !dataBotSt.ok || dataAct.ok === false) {
+      setText('wacMensajesArea', 'No se pudo cargar el chat. Vuelve a seleccionar el contacto.');
+      return;
+    }
+    S.ready = true;
+    document.getElementById('wacBtnBotToggle').disabled = false;
+    setDisplay('wacChatInputBar', '');
     renderMensajes(dataMsgs);
-    renderFichaComercial(dataAct, dataBotSt, numero);
+    renderFichaComercial({...dataAct, sesion: dataMsgs.sesion_info}, dataBotSt, numero);
     actualizarHeaderChat(dataMsgs, dataBotSt);
 
     // Scroll al final
@@ -250,7 +298,7 @@
     }
     area.innerHTML = msgs.map(m => {
       const esSal  = m.direccion === 'saliente';
-      const esNota = m.tipo === 'nota' || m.origen === 'nota';
+      const esNota = m.direccion === 'interna' || m.tipo === 'nota_interna' || m.tipo === 'nota' || m.origen === 'nota';
       const cls    = esNota ? 'wac-msg wac-msg-nota' : (esSal ? 'wac-msg wac-msg-out' : 'wac-msg wac-msg-in');
       const texto  = esc(m.contenido || m.mensaje || '');
       const hora   = fmtFechaHora(m.created_at || m.fecha);
@@ -274,15 +322,16 @@
 
     const nombre  = sess.nombre_guardado  || ci.nombre       || '';
     const empresa = sess.empresa_guardada || ci.razon_social  || '';
-    const tipo    = ci.tipo || 'desconocido';
+    const tipo = ci.tipo || (dataAct.ok && !ci.nombre ? 'contacto_nuevo' : 'desconocido');
 
     const tipoLabel = {
       cliente:          '🟢 Cliente registrado',
       prospecto:        '🔵 Prospecto (Sheet)',
+      sheet_only:       '🔵 Prospecto',
       contacto_nuevo:   '⚪ Contacto nuevo',
       requiere_revision:'🟡 Requiere revisión',
       desconocido:      '⚫ No identificado',
-    }[tipo] || tipo;
+    }[tipo] || esc(tipo);
 
     const histCamps = camps.slice(0, 3).map(c =>
       '<div class="wac-ficha-row">' +
@@ -315,7 +364,7 @@
           '<span class="wac-tag-small">' + estadoLabel(bot.estado_atencion) + '</span></div>' +
       '</div>' +
       '<div class="wac-ficha-seccion">' +
-        '<div class="wac-ficha-seccion-title">Últimos 3 contactos WA</div>' +
+        '<div class="wac-ficha-seccion-title">Últimos registros de campaña</div>' +
         histCamps +
       '</div>' +
       (sess.notas
@@ -329,9 +378,9 @@
   }
 
   function actualizarHeaderChat(dataMsgs, dataBotSt) {
-    const sess = (dataMsgs && dataMsgs.sesion) ? dataMsgs.sesion : {};
+    const sess = dataMsgs.sesion_info || dataMsgs.sesion || {};
     const bot  = dataBotSt || {};
-    const nombre = sess.nombre_guardado || sess.empresa_guardada || fmtNum(S.numero);
+    const nombre = sess.nombre_guardado || sess.empresa_guardada || S.convs.find(c => c.numero === S.numero)?.nombre || fmtNum(S.numero);
 
     setText('wacChatNombre', nombre);
     setText('wacChatNumero', fmtNum(S.numero));
@@ -344,7 +393,8 @@
     }
 
     S.botActivo = !bot.bot_pausado;
-    setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
+    S.accion = bot.estado_atencion === 'en_atencion' && bot.bot_pausado ? 'devolver' : 'tomar';
+    setText('wacBotLabel', S.accion === 'tomar' ? 'Tomar chat' : 'Devolver al bot');
     const btnBot = document.getElementById('wacBtnBotToggle');
     if (btnBot) btnBot.classList.toggle('wac-btn-active', !S.botActivo);
 
@@ -354,92 +404,94 @@
       : 'Escribe un mensaje de WhatsApp...';
   }
 
+  async function refreshMessages(follow = false) {
+    if (!S.ready) return;
+    const seq = ++msgSeq;
+    const data = await API.mensajes(S.numero);
+    if (seq !== msgSeq || !Array.isArray(data.mensajes)) return;
+    const area = document.getElementById('wacMensajesArea');
+    const nearEnd = area.scrollHeight - area.scrollTop - area.clientHeight < 60;
+    const oldTop = area.scrollTop;
+    renderMensajes(data);
+    area.scrollTop = follow || nearEnd ? area.scrollHeight : oldTop;
+  }
+
   async function enviarMensaje() {
-    if (!S.numero) return;
+    if (!S.numero || !S.ready) return;
     const input = document.getElementById('wacMensajeInput');
-    if (!input) return;
     const texto = input.value.trim();
-    if (!texto) return;
-
-    // Capturar destinatario en este momento para detectar cambio asíncrono
-    const destinatario = S.numero;
-    const esModoNota   = S.modoNota;
-
-    input.value    = '';
-    input.disabled = true;
-    S.drafts.delete(destinatario);
-
+    const key = draftKey(), numero = S.numero, nota = S.modoNota;
+    if (!texto || sending.has(key)) return;
+    sending.add(key);
+    input.value = '';
+    S.drafts.delete(key);
+    syncEditor();
     try {
-      // Validar que el usuario no haya cambiado de contacto mientras esperábamos
-      if (S.numero !== destinatario) {
-        S.drafts.set(destinatario, texto); // devolver el borrador al contacto correcto
-        input.disabled = false;
-        return;
-      }
-      const res = esModoNota
-        ? await API.nota(destinatario, texto)
-        : await API.enviar(destinatario, texto);
-
-      if (res.ok || res.success || res.enviado) {
-        const dataMsgs = await API.mensajes(S.numero);
-        renderMensajes(dataMsgs);
-        const area = document.getElementById('wacMensajesArea');
-        if (area) area.scrollTop = area.scrollHeight;
-      } else {
-        alert('Error al enviar: ' + (res.error || res.message || 'error desconocido'));
+      const res = await (nota ? API.nota(numero, texto) : API.enviar(numero, texto));
+      if (!(res.ok || res.success || res.enviado)) {
+        S.drafts.set(key, texto);
+        alert('Confirma el historial de ' + fmtNum(numero) + ' antes de reintentar. Se conservó el borrador.');
+      } else if (numero === S.numero) {
+        if (!nota && res.estado_atencion === 'en_atencion') {
+          S.botActivo = false;
+          S.accion = 'devolver';
+          setText('wacBotLabel', 'Devolver al bot');
+        }
+        await refreshMessages(true);
       }
     } finally {
-      input.disabled = false;
-      input.focus();
+      sending.delete(key);
+      if (key === draftKey()) syncEditor();
     }
   }
 
   async function toggleBot() {
-    if (!S.numero) return;
-    const res = await API.botToggle(S.numero);
-    if (res.ok || res.success) {
-      // Usar estado devuelto por el server (fuente de verdad)
-      S.botActivo = res.bot_pausado !== undefined ? !res.bot_pausado : !S.botActivo;
-      setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
-      const btn = document.getElementById('wacBtnBotToggle');
-      if (btn) btn.classList.toggle('wac-btn-active', !S.botActivo);
-    }
+    if (!S.ready) return;
+    const seq = viewSeq;
+    const btn = document.getElementById('wacBtnBotToggle');
+    btn.disabled = true;
+    const res = await API.asignar(S.numero, S.accion);
+    if (seq !== viewSeq) return;
+    btn.disabled = false;
+    if (res.ok) await seleccionarConversacion(S.numero);
+    else alert(res.error || 'No se pudo actualizar la atención.');
   }
 
   async function resolverConv() {
-    if (!S.numero) return;
-    if (!confirm('¿Marcar esta conversación como resuelta?')) return;
+    if (!S.ready || !confirm('¿Marcar esta conversación como resuelta?')) return;
+    const seq = viewSeq;
     const res = await API.resolver(S.numero);
-    if (res.ok || res.success) {
-      S.numero = null;
-      setDisplay('wacChatHeader', 'none');
-      setDisplay('wacChatInputBar', 'none');
-      setDisplay('wacConvFicha', 'none');
-      setDisplay('wacChatEmpty', '');
-      const area = document.getElementById('wacMensajesArea');
-      if (area) area.innerHTML = '';
-      await cargarConversaciones();
-    }
+    if (seq !== viewSeq) return;
+    if (!res.ok) return alert('No se pudo resolver la conversación.');
+    saveDraft();
+    ++viewSeq;
+    ++msgSeq;
+    S.numero = null;
+    S.ready = false;
+    for (const id of ['wacChatHeader','wacChatInputBar','wacConvFicha']) setDisplay(id, 'none');
+    setDisplay('wacChatEmpty', '');
+    setText('wacMensajesArea', '');
+    await cargarConversaciones();
   }
 
   function toggleModoNota() {
+    if (!S.ready) return;
+    saveDraft();
     S.modoNota = !S.modoNota;
-    setDisplay('wacNotaModeIndicator', S.modoNota ? '' : 'none');
-    const input = document.getElementById('wacMensajeInput');
-    if (input) input.placeholder = S.modoNota
-      ? 'Escribe una nota interna (solo visible para operadores)...'
-      : 'Escribe un mensaje de WhatsApp...';
-    const btn = document.getElementById('wacBtnNotaToggle');
-    if (btn) btn.classList.toggle('wac-btn-active', S.modoNota);
+    syncEditor();
   }
 
   async function guardarContacto() {
-    if (!S.numero) return;
-    const input = document.getElementById('wacFichaNombre');
-    const nombre = input ? input.value.trim() : '';
+    if (!S.ready) return;
+    const nombre = document.getElementById('wacFichaNombre').value.trim();
     if (!nombre) return;
-    const res = await API.guardarContacto(S.numero, nombre, '');
-    if (res.ok || res.success) setText('wacChatNombre', nombre);
+    const seq = viewSeq;
+    const res = await API.guardarContacto(S.numero, nombre);
+    if (seq !== viewSeq) return;
+    if (res.ok || res.success) {
+      setText('wacChatNombre', nombre);
+      cargarConversaciones();
+    } else alert('No se pudo guardar el nombre.');
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -492,6 +544,7 @@
   }
 
   function abrirProspecto(numero) {
+    if (document.getElementById('wac-app').dataset.user !== 'Master') return;
     goTab('conversaciones');
     seleccionarConversacion(numero);
   }
@@ -576,19 +629,23 @@
     const [configData, estadoData] = await Promise.all([API.config(), API.estado()]);
 
     const motorDiv = document.getElementById('wacConfigMotor');
-    if (motorDiv) {
+    if (motorDiv && (!configData.ok || !estadoData.ok)) {
+      motorDiv.textContent = 'Configuración sin confirmar';
+    } else if (motorDiv) {
       const c   = (configData && configData.config) ? configData.config : {};
       const mkt = estadoData && estadoData.marketing_enabled;
       motorDiv.innerHTML =
         cfgRow('Marketing WA',       '<span class="wac-tag-small ' + (mkt ? 'wac-tag-ok' : 'wac-tag-off') + '">' + (mkt ? 'Activo' : 'Desactivado') + '</span>') +
         cfgRow('Pausa manual',        c.pausa_activa ? 'Activa' : 'Inactiva') +
-        cfgRow('Horario',             (c.hora_inicio || '09:30') + ' – ' + (c.hora_fin || '14:30')) +
-        cfgRow('Presupuesto mensual', 'S/ ' + (c.presupuesto_mensual_soles || '—')) +
+        cfgRow('Horario',             (esc(c.hora_inicio || '—')) + ' – ' + (esc(c.hora_fin || '—'))) +
+        cfgRow('Presupuesto mensual', 'S/ ' + (esc(String(c.presupuesto_mensual_soles ?? '—')))) +
         cfgRow('Modo motor',          (estadoData && estadoData.modo) ? estadoData.modo : 'fase1');
     }
 
     const estadoDiv = document.getElementById('wacConfigEstado');
-    if (estadoDiv && estadoData) {
+    if (estadoDiv && !estadoData.ok) {
+      estadoDiv.textContent = 'Estado sin confirmar';
+    } else if (estadoDiv) {
       const mkt2 = estadoData.marketing_enabled;
       estadoDiv.innerHTML =
         cfgRow('Marketing habilitado', '<span class="wac-tag-small ' + (mkt2 ? 'wac-tag-ok' : 'wac-tag-off') + '">' + (mkt2 ? 'Sí' : 'No') + '</span>') +
@@ -607,10 +664,15 @@
     const badge = document.getElementById('wacEstadoGlobal');
     const texto = document.getElementById('wacEstadoTexto');
     if (!badge || !texto) return;
-    if (!estadoData) { texto.textContent = 'Sin estado'; return; }
+    if (!estadoData?.ok) { texto.textContent = 'Estado sin confirmar'; return; }
+    if (estadoData.marketing_enabled && estadoData.pausa_activa) {
+      badge.className = 'wac-estado-badge wac-estado-pausa';
+      texto.textContent = 'Prospección en pausa';
+      return;
+    }
     if (estadoData.marketing_enabled) {
       badge.className = 'wac-estado-badge wac-estado-ok';
-      texto.textContent = 'Motor activo';
+      texto.textContent = 'Marketing habilitado';
     } else {
       badge.className = 'wac-estado-badge wac-estado-off';
       texto.textContent = 'Marketing desactivado';
@@ -629,7 +691,11 @@
         const badgeConv = document.getElementById('wacBadgeConv');
         if (badgeConv) { badgeConv.style.display = esperando > 0 ? '' : 'none'; badgeConv.textContent = esperando; }
         if ((data.no_leidos > 0 || data.nuevos_mensajes > 0) && S.tab === 'conversaciones') {
-          cargarConversaciones();
+          await cargarConversaciones();
+          if (S.ready && S.tab === 'conversaciones' && !document.hidden &&
+              S.convs.some(c => c.numero === S.numero && c.no_leidos > 0)) {
+            await refreshMessages();
+          }
         }
       }
     }, 15000);
