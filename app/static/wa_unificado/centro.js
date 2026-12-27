@@ -1,358 +1,676 @@
 /* ═══ WhatsApp Comercial — Centro Unificado JS ══════════════════════════════
    Tabs: Conversaciones | Prospectos | Campañas | Configuración
    ═══════════════════════════════════════════════════════════════════════════ */
-
 'use strict';
 
 (function WacApp() {
 
   // ── API client ────────────────────────────────────────────────────────────
-  const BASE = '/whatsapp-comercial';
+  const BASE_WAC = '/whatsapp-comercial';
+  const BASE_CRM = '/crm';
+
   const API = {
-    get: (path) => fetch(BASE + path, { credentials: 'same-origin' }).then(r => r.json()),
-    resumen:         () => API.get('/api/resumen'),
-    conversaciones:  () => API.get('/api/conversaciones'),
-    mensajes:        (n) => API.get(`/api/mensajes/${encodeURIComponent(n)}`),
-    prospectos:      (params) => API.get(`/api/prospectos?${new URLSearchParams(params)}`),
-    campanas:        () => API.get('/api/campanas'),
-    config:          () => API.get('/api/config'),
-    estado:          () => API.get('/api/estado'),
-    novedades:       (desde) => API.get(`/api/novedades-conv?desde_id=${desde}`),
+    // Lectura — usa CRM para conversaciones (tiene cliente_info completo)
+    resumen:        () => _get(BASE_WAC + '/api/resumen'),
+    conversaciones: () => _get(BASE_CRM + '/api/conversaciones'),
+    mensajes:       (n) => _get(BASE_CRM + '/api/mensajes/' + enc(n)),
+    actividades:    (n) => _get(BASE_CRM + '/api/actividades/' + enc(n)),
+    botStatus:      (n) => _get(BASE_CRM + '/api/bot-status/' + enc(n)),
+    novedades:      () => _get(BASE_CRM + '/api/wa-novedades'),
+    prospectos:     (p) => _get(BASE_WAC + '/api/prospectos?' + new URLSearchParams(p)),
+    campanas:       () => _get(BASE_WAC + '/api/campanas'),
+    reactivacion:   () => _get(BASE_CRM + '/api/resumen-operativo'),
+    conversiones:   () => _get('/wa-prospectos/api/dashboard/conversiones'),
+    config:         () => _get(BASE_WAC + '/api/config'),
+    estado:         () => _get(BASE_WAC + '/api/estado'),
+
+    // Acciones — CRM (donde vive la lógica real)
+    enviar:          (numero, mensaje)          => _post(BASE_CRM + '/api/enviar', {numero, mensaje}),
+    nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, nota}),
+    botToggle:       (numero)                   => _post(BASE_CRM + '/api/bot-toggle/' + enc(numero)),
+    resolver:        (numero)                   => _post(BASE_CRM + '/api/resolver/' + enc(numero)),
+    guardarContacto: (numero, nombre, empresa)  => _post(BASE_CRM + '/api/guardar-contacto', {numero, nombre, empresa}),
   };
 
-  // ── Estado ────────────────────────────────────────────────────────────────
-  let _tabActivo      = 'conversaciones';
-  let _convActiva     = null;
-  let _convUltimoId   = 0;
-  let _prospPage      = 1;
-  let _prospQ         = '';
-  let _pollInterval   = null;
-  let _searchTimer    = null;
+  function enc(n) { return encodeURIComponent(n); }
 
-  // ── Init ──────────────────────────────────────────────────────────────────
-  document.addEventListener('DOMContentLoaded', () => {
-    _bindTabs();
-    _bindConvSearch();
-    _bindProspSearch();
-    _loadTab('conversaciones');
-    _startPolling();
-    _loadEstado();
-  });
+  function _get(url) {
+    return fetch(url, {credentials: 'same-origin'})
+      .then(r => r.json())
+      .catch(() => ({ok: false, error: 'network'}));
+  }
 
-  // ── Tabs ──────────────────────────────────────────────────────────────────
-  function _bindTabs() {
+  function _post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body || {}),
+    }).then(r => r.json()).catch(() => ({ok: false, error: 'network'}));
+  }
+
+  // ── Estado global ─────────────────────────────────────────────────────────
+  const S = {
+    tab:        'conversaciones',
+    numero:     null,
+    modoNota:   false,
+    botActivo:  true,
+    pollId:     null,
+    convs:      [],
+    prospPage:  1,
+    prospQ:     '',
+    prospTotal: 0,
+  };
+
+  // ── Inicialización ────────────────────────────────────────────────────────
+  function init() {
+    // Tabs
     document.querySelectorAll('.wac-tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const tab = btn.dataset.tab;
-        document.querySelectorAll('.wac-tab').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        document.querySelectorAll('.wac-panel').forEach(p => p.style.display = 'none');
-        const panel = document.getElementById(`wac-tab-${tab}`);
-        if (panel) panel.style.display = '';
-        if (tab !== _tabActivo) {
-          _tabActivo = tab;
-          _loadTab(tab);
-        }
-      });
+      btn.addEventListener('click', () => goTab(btn.dataset.tab));
     });
+
+    // Búsqueda y filtro conversaciones
+    const convSearch = document.getElementById('wacConvSearch');
+    const convFiltro = document.getElementById('wacConvFiltro');
+    if (convSearch) convSearch.addEventListener('input', debounce(() => renderConvLista(S.convs), 200));
+    if (convFiltro) convFiltro.addEventListener('change', () => cargarConversaciones());
+
+    // Acciones chat
+    const btnEnviar     = document.getElementById('wacBtnEnviar');
+    const inputMensaje  = document.getElementById('wacMensajeInput');
+    const btnBotToggle  = document.getElementById('wacBtnBotToggle');
+    const btnResolver   = document.getElementById('wacBtnResolver');
+    const btnNotaToggle = document.getElementById('wacBtnNotaToggle');
+
+    if (btnEnviar)    btnEnviar.addEventListener('click', enviarMensaje);
+    if (inputMensaje) inputMensaje.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); enviarMensaje(); }
+    });
+    if (btnBotToggle)  btnBotToggle.addEventListener('click', toggleBot);
+    if (btnResolver)   btnResolver.addEventListener('click', resolverConv);
+    if (btnNotaToggle) btnNotaToggle.addEventListener('click', toggleModoNota);
+
+    // Búsqueda prospectos
+    const prospSearch = document.getElementById('wacProspSearch');
+    if (prospSearch) prospSearch.addEventListener('input', debounce(() => {
+      S.prospQ = prospSearch.value.trim();
+      S.prospPage = 1;
+      cargarProspectos();
+    }, 350));
+
+    // Cargar tab inicial
+    goTab('conversaciones');
+    startPolling();
   }
 
-  function _loadTab(tab) {
-    if (tab === 'conversaciones') _loadConversaciones();
-    if (tab === 'prospectos')     _loadProspectos(1, _prospQ);
-    if (tab === 'campanas')       _loadCampanas();
-    if (tab === 'configuracion')  _loadConfig();
+  function debounce(fn, ms) {
+    let t;
+    return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
   }
 
-  // ── Estado badge ──────────────────────────────────────────────────────────
-  function _loadEstado() {
-    API.estado().then(d => {
-      const badge = document.getElementById('wacEstadoBadge');
-      const txt   = document.getElementById('wacEstadoTexto');
-      if (!badge || !txt) return;
-      badge.className = 'wac-estado-badge';
-      if (!d.ok) { badge.classList.add('wac-estado-off'); txt.textContent = 'Error'; return; }
-      if (!d.marketing_enabled) {
-        badge.classList.add('wac-estado-off'); txt.textContent = 'Marketing OFF';
-      } else if (d.pausa_activa) {
-        badge.classList.add('wac-estado-pausa'); txt.textContent = `Pausado (${d.modo})`;
-      } else {
-        badge.classList.add('wac-estado-ok'); txt.textContent = `Activo · ${d.modo}`;
-      }
-    }).catch(() => {});
+  // ── Navegación tabs ───────────────────────────────────────────────────────
+  function goTab(tab) {
+    S.tab = tab;
+    document.querySelectorAll('.wac-tab').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    document.querySelectorAll('.wac-panel').forEach(p => {
+      const isActive = p.id === 'wac-tab-' + tab;
+      p.style.display = isActive ? '' : 'none';
+      p.classList.toggle('active', isActive);
+    });
+    if (tab === 'conversaciones') cargarConversaciones();
+    else if (tab === 'prospectos') cargarProspectos();
+    else if (tab === 'campanas') cargarCampanas();
+    else if (tab === 'configuracion') cargarConfiguracion();
   }
 
-  // ── Conversaciones ────────────────────────────────────────────────────────
-  function _loadConversaciones() {
-    API.conversaciones().then(d => {
-      if (!d.ok) return;
-      _renderConvList(d.conversaciones);
-      if (d.conversaciones.length > 0) {
-        _convUltimoId = Math.max(...d.conversaciones.map((_, i) => i));
-      }
-    }).catch(() => {});
+  // ════════════════════════════════════════════════════════════════════════
+  //  TAB CONVERSACIONES
+  // ════════════════════════════════════════════════════════════════════════
+
+  async function cargarConversaciones() {
+    const data = await API.conversaciones();
+    S.convs = data.conversaciones || data.data || [];
+    renderConvLista(S.convs);
+    actualizarBadgeConv(S.convs);
+    actualizarEstadoGlobal();
   }
 
-  function _renderConvList(convs) {
-    const container = document.getElementById('wacConvItems');
-    if (!container) return;
-    const q = (document.getElementById('wacConvSearch')?.value || '').toLowerCase();
-    const filtered = q
-      ? convs.filter(c => c.numero.includes(q) || (c.nombre || '').toLowerCase().includes(q))
-      : convs;
+  function renderConvLista(convs) {
+    const filtroEl = document.getElementById('wacConvFiltro');
+    const searchEl = document.getElementById('wacConvSearch');
+    const items    = document.getElementById('wacConvItems');
+    if (!items) return;
 
-    if (!filtered.length) {
-      container.innerHTML = '<div class="wac-loading">Sin conversaciones</div>';
+    const filtro = filtroEl ? filtroEl.value : '';
+    const q      = searchEl ? searchEl.value.toLowerCase().trim() : '';
+
+    let lista = convs || [];
+    if (filtro) lista = lista.filter(c => c.estado_atencion === filtro);
+    if (q) lista = lista.filter(c =>
+      (c.numero  || '').toLowerCase().includes(q) ||
+      (c.nombre  || '').toLowerCase().includes(q) ||
+      (c.empresa || '').toLowerCase().includes(q)
+    );
+
+    if (!lista.length) {
+      items.innerHTML = '<p class="wac-empty-msg">Sin conversaciones</p>';
       return;
     }
-    container.innerHTML = filtered.map(c => `
-      <div class="wac-conv-item ${_convActiva === c.numero ? 'active' : ''}"
-           data-numero="${_esc(c.numero)}">
-        <div class="wac-conv-item-meta">
-          <span class="wac-conv-item-numero">${_esc(c.numero)}</span>
-          <span class="wac-estado-pill ${_esc(c.estado_atencion)}">${_estadoLabel(c.estado_atencion)}</span>
-        </div>
-        ${c.nombre ? `<div class="wac-conv-item-nombre">${_esc(c.nombre)}${c.empresa ? ' · ' + _esc(c.empresa) : ''}</div>` : ''}
-        <div class="wac-conv-item-meta">
-          <span class="wac-conv-item-preview">${_esc((c.ultimo_mensaje || '').slice(0, 50))}</span>
-          <span class="wac-conv-item-time">${_relTime(c.fecha)}</span>
-        </div>
-      </div>
-    `).join('');
 
-    container.querySelectorAll('.wac-conv-item').forEach(el => {
-      el.addEventListener('click', () => _abrirConv(el.dataset.numero));
-    });
+    items.innerHTML = lista.map(c => {
+      const isActiva = c.numero === S.numero;
+      const estadoClass = {
+        esperando:   'item-esperando',
+        en_atencion: 'item-atencion',
+        bot:         'item-bot',
+        resuelto:    'item-resuelto',
+      }[c.estado_atencion] || '';
+      const unread  = (c.no_leidos > 0) ? '<span class="wac-badge-unread">' + c.no_leidos + '</span>' : '';
+      const nombre  = esc(c.nombre || c.empresa || fmtNum(c.numero));
+      return '<div class="wac-conv-item ' + (isActiva ? 'active ' : '') + estadoClass + '" ' +
+             'onclick="WacSeleccionar(\'' + esc(c.numero) + '\')" data-numero="' + esc(c.numero) + '">' +
+        '<div class="wac-conv-item-top"><strong class="wac-conv-nombre">' + nombre + '</strong>' + unread + '</div>' +
+        '<div class="wac-conv-item-preview">' + esc((c.ultimo_mensaje || '').slice(0, 55)) + '</div>' +
+        '<div class="wac-conv-item-meta">' +
+          '<span class="wac-estado-pill ' + (c.estado_atencion || 'bot') + '">' + estadoLabel(c.estado_atencion) + '</span>' +
+          '<small>' + fmtFecha(c.fecha_ultimo) + '</small>' +
+        '</div>' +
+        '</div>';
+    }).join('');
   }
 
-  function _abrirConv(numero) {
-    _convActiva = numero;
+  function actualizarBadgeConv(convs) {
+    const esperando = (convs || []).filter(c => c.estado_atencion === 'esperando').length;
+    const badge = document.getElementById('wacBadgeConv');
+    const badgeUnif = document.getElementById('waBadgeUnif');
+    if (badge) { badge.style.display = esperando > 0 ? '' : 'none'; badge.textContent = esperando; }
+    if (badgeUnif) { badgeUnif.style.display = esperando > 0 ? '' : 'none'; badgeUnif.textContent = esperando; }
+  }
+
+  async function seleccionarConversacion(numero) {
+    S.numero  = numero;
+    S.modoNota = false;
+
+    // Marcar activo
     document.querySelectorAll('.wac-conv-item').forEach(el => {
       el.classList.toggle('active', el.dataset.numero === numero);
     });
-    const panel = document.getElementById('wacChatPanel');
-    if (!panel) return;
-    panel.innerHTML = '<div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando mensajes...</div>';
-    API.mensajes(numero).then(d => {
-      if (!d.ok) { panel.innerHTML = '<div class="wac-loading">Error al cargar mensajes</div>'; return; }
-      _renderChat(panel, d);
-    }).catch(() => {
-      panel.innerHTML = '<div class="wac-loading">Error de red</div>';
-    });
+
+    // Mostrar UI
+    setDisplay('wacChatEmpty', 'none');
+    setDisplay('wacChatHeader', '');
+    setDisplay('wacChatInputBar', '');
+    setDisplay('wacConvFicha', '');
+    setDisplay('wacNotaModeIndicator', 'none');
+
+    // Placeholder en header
+    setText('wacChatNumero', fmtNum(numero));
+    setText('wacChatNombre', '...');
+
+    // Cargar datos en paralelo
+    const [dataMsgs, dataAct, dataBotSt] = await Promise.all([
+      API.mensajes(numero),
+      API.actividades(numero),
+      API.botStatus(numero),
+    ]);
+
+    renderMensajes(dataMsgs);
+    renderFichaComercial(dataAct, dataBotSt, numero);
+    actualizarHeaderChat(dataMsgs, dataBotSt);
+
+    // Scroll al final
+    const area = document.getElementById('wacMensajesArea');
+    if (area) area.scrollTop = area.scrollHeight;
   }
 
-  function _renderChat(panel, d) {
-    const sess = d.sesion || {};
-    panel.innerHTML = `
-      <div class="wac-chat-header">
-        <div>
-          <div class="wac-chat-numero">${_esc(_convActiva)}</div>
-          <div class="wac-chat-nombre">
-            ${sess.nombre ? _esc(sess.nombre) : ''}
-            ${sess.empresa ? ' · ' + _esc(sess.empresa) : ''}
-          </div>
-        </div>
-        <span class="wac-estado-pill ${_esc(sess.estado_atencion || 'bot')}">${_estadoLabel(sess.estado_atencion || 'bot')}</span>
-      </div>
-      <div class="wac-chat-msgs" id="wacChatMsgs">
-        ${d.mensajes.map(m => `
-          <div>
-            <div class="wac-msg ${_esc(m.direccion || 'entrante')}">${_esc(m.contenido || '')}</div>
-            <div class="wac-msg-time" style="text-align:${m.direccion === 'saliente' ? 'right' : 'left'}">${_fmtDate(m.fecha)}</div>
-          </div>
-        `).join('')}
-      </div>
-    `;
-    const msgs = document.getElementById('wacChatMsgs');
-    if (msgs) msgs.scrollTop = msgs.scrollHeight;
+  function renderMensajes(data) {
+    const area = document.getElementById('wacMensajesArea');
+    if (!area) return;
+    const msgs = data.mensajes || data.data || [];
+    if (!msgs.length) {
+      area.innerHTML = '<p class="wac-empty-msg">Sin mensajes en este número</p>';
+      return;
+    }
+    area.innerHTML = msgs.map(m => {
+      const esSal  = m.direccion === 'saliente';
+      const esNota = m.tipo === 'nota' || m.origen === 'nota';
+      const cls    = esNota ? 'wac-msg wac-msg-nota' : (esSal ? 'wac-msg wac-msg-out' : 'wac-msg wac-msg-in');
+      const texto  = esc(m.contenido || m.mensaje || '');
+      const hora   = fmtFechaHora(m.created_at || m.fecha);
+      const entrega = (esSal && m.estado_entrega) ? '<small class="wac-entrega">' + esc(m.estado_entrega) + '</small>' : '';
+      return '<div class="' + cls + '">' +
+        (esNota ? '<div class="wac-nota-label">📌 Nota interna</div>' : '') +
+        '<div class="wac-msg-bubble">' + texto + '</div>' +
+        '<div class="wac-msg-meta"><small>' + hora + '</small>' + entrega + '</div>' +
+        '</div>';
+    }).join('');
   }
 
-  function _bindConvSearch() {
-    const inp = document.getElementById('wacConvSearch');
-    if (!inp) return;
-    inp.addEventListener('input', () => {
-      clearTimeout(_searchTimer);
-      _searchTimer = setTimeout(() => _loadConversaciones(), 250);
-    });
+  function renderFichaComercial(dataAct, dataBotSt, numero) {
+    const f = document.getElementById('wacFichaContenido');
+    if (!f) return;
+
+    const ci   = (dataAct && dataAct.cliente_info) ? dataAct.cliente_info : {};
+    const sess = (dataAct && dataAct.sesion)        ? dataAct.sesion       : {};
+    const camps = (dataAct && dataAct.campanas)     ? dataAct.campanas     : [];
+    const bot  = dataBotSt || {};
+
+    const nombre  = sess.nombre_guardado  || ci.nombre       || '';
+    const empresa = sess.empresa_guardada || ci.razon_social  || '';
+    const tipo    = ci.tipo || 'desconocido';
+
+    const tipoLabel = {
+      cliente:          '🟢 Cliente registrado',
+      prospecto:        '🔵 Prospecto (Sheet)',
+      contacto_nuevo:   '⚪ Contacto nuevo',
+      requiere_revision:'🟡 Requiere revisión',
+      desconocido:      '⚫ No identificado',
+    }[tipo] || tipo;
+
+    const histCamps = camps.slice(0, 3).map(c =>
+      '<div class="wac-ficha-row">' +
+        '<span>' + fmtFecha(c.fecha_envio || c.fecha) + '</span>' +
+        '<span class="wac-tag-small ' + (c.respondio ? 'wac-tag-ok' : '') + '">' +
+          (c.respondio ? 'Respondió' : 'Sin resp.') +
+        '</span>' +
+      '</div>'
+    ).join('') || '<p class="wac-empty-msg small">Sin contactos WA registrados</p>';
+
+    f.innerHTML =
+      '<div class="wac-ficha-seccion">' +
+        '<div class="wac-ficha-tipo">' + tipoLabel + '</div>' +
+        '<div class="wac-ficha-nombre-wrap">' +
+          '<input type="text" class="wac-ficha-input" id="wacFichaNombre" value="' + esc(nombre) + '" placeholder="Nombre...">' +
+        '</div>' +
+        '<div class="wac-ficha-numero-wa">📱 ' + fmtNum(numero) + '</div>' +
+        (empresa ? '<div class="wac-ficha-empresa">🏢 ' + esc(empresa) + '</div>' : '') +
+        (ci.ruc   ? '<div class="wac-ficha-ruc small">RUC: '  + esc(ci.ruc)   + '</div>' : '') +
+        (ci.email ? '<div class="wac-ficha-email small">✉ '   + esc(ci.email) + '</div>' : '') +
+      '</div>' +
+      '<div class="wac-ficha-seccion">' +
+        '<div class="wac-ficha-seccion-title">Estado chatbot</div>' +
+        '<div class="wac-ficha-row"><span>Bot activo</span>' +
+          '<span class="wac-tag-small ' + (bot.bot_activo ? 'wac-tag-ok' : 'wac-tag-off') + '">' +
+            (bot.bot_activo ? 'Sí' : 'Pausado') + '</span></div>' +
+        '<div class="wac-ficha-row"><span>Atención</span>' +
+          '<span class="wac-tag-small">' + estadoLabel(bot.estado_atencion) + '</span></div>' +
+      '</div>' +
+      '<div class="wac-ficha-seccion">' +
+        '<div class="wac-ficha-seccion-title">Últimos 3 contactos WA</div>' +
+        histCamps +
+      '</div>' +
+      (sess.notas
+        ? '<div class="wac-ficha-seccion"><div class="wac-ficha-seccion-title">Notas</div><p class="small">' + esc(sess.notas) + '</p></div>'
+        : '') +
+      '<div class="wac-ficha-actions">' +
+        '<button class="wac-btn wac-btn-sm wac-btn-outline" onclick="WacGuardarContacto()">' +
+          '<i class="bi bi-floppy"></i> Guardar ficha' +
+        '</button>' +
+      '</div>';
   }
 
-  // ── Prospectos ────────────────────────────────────────────────────────────
-  function _loadProspectos(page, q) {
-    _prospPage = page;
-    _prospQ    = q || '';
-    const tbody = document.getElementById('wacProspBody');
-    const total = document.getElementById('wacProspTotal');
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</td></tr>';
+  function actualizarHeaderChat(dataMsgs, dataBotSt) {
+    const sess = (dataMsgs && dataMsgs.sesion) ? dataMsgs.sesion : {};
+    const bot  = dataBotSt || {};
+    const nombre = sess.nombre_guardado || sess.empresa_guardada || fmtNum(S.numero);
 
-    API.prospectos({ page, per_page: 50, q: _prospQ }).then(d => {
-      if (!d.ok) return;
-      if (total) total.textContent = `${d.total} prospectos`;
-      if (!tbody) return;
-      if (!d.prospectos.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="wac-loading">Sin resultados</td></tr>';
-        _renderPager(0, 1);
-        return;
+    setText('wacChatNombre', nombre);
+    setText('wacChatNumero', fmtNum(S.numero));
+
+    const estadoBadge = document.getElementById('wacChatEstadoBadge');
+    if (estadoBadge) {
+      const estado = bot.estado_atencion || 'bot';
+      estadoBadge.textContent  = estadoLabel(estado);
+      estadoBadge.className    = 'wac-estado-badge wac-estado-' + estado.replace(/_/g, '-');
+    }
+
+    S.botActivo = bot.bot_activo !== false;
+    setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
+    const btnBot = document.getElementById('wacBtnBotToggle');
+    if (btnBot) btnBot.classList.toggle('wac-btn-active', !S.botActivo);
+
+    const input = document.getElementById('wacMensajeInput');
+    if (input) input.placeholder = S.modoNota
+      ? 'Escribe una nota interna (solo visible para operadores)...'
+      : 'Escribe un mensaje de WhatsApp...';
+  }
+
+  async function enviarMensaje() {
+    if (!S.numero) return;
+    const input = document.getElementById('wacMensajeInput');
+    if (!input) return;
+    const texto = input.value.trim();
+    if (!texto) return;
+
+    input.value    = '';
+    input.disabled = true;
+
+    try {
+      const res = S.modoNota
+        ? await API.nota(S.numero, texto)
+        : await API.enviar(S.numero, texto);
+
+      if (res.ok || res.success || res.enviado) {
+        const dataMsgs = await API.mensajes(S.numero);
+        renderMensajes(dataMsgs);
+        const area = document.getElementById('wacMensajesArea');
+        if (area) area.scrollTop = area.scrollHeight;
+      } else {
+        alert('Error al enviar: ' + (res.error || res.message || 'error desconocido'));
       }
-      tbody.innerHTML = d.prospectos.map(p => `
-        <tr>
-          <td>${_esc(p.numero)}</td>
-          <td>${_esc(p.nombre)}</td>
-          <td>${_esc(p.empresa)}</td>
-          <td>${_esc(p.rubro)}</td>
-          <td>${_waChip(p.wa_validado)}</td>
-          <td>${_esc(p.resultado)}</td>
-          <td>${p.fecha_wa ? _fmtDate(p.fecha_wa) : '—'}</td>
-        </tr>
-      `).join('');
-      _renderPager(d.total, page);
-    }).catch(() => {});
+    } finally {
+      input.disabled = false;
+      input.focus();
+    }
   }
 
-  function _renderPager(total, page) {
+  async function toggleBot() {
+    if (!S.numero) return;
+    const res = await API.botToggle(S.numero);
+    if (res.ok || res.success) {
+      S.botActivo = !S.botActivo;
+      setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
+      const btn = document.getElementById('wacBtnBotToggle');
+      if (btn) btn.classList.toggle('wac-btn-active', !S.botActivo);
+    }
+  }
+
+  async function resolverConv() {
+    if (!S.numero) return;
+    if (!confirm('¿Marcar esta conversación como resuelta?')) return;
+    const res = await API.resolver(S.numero);
+    if (res.ok || res.success) {
+      S.numero = null;
+      setDisplay('wacChatHeader', 'none');
+      setDisplay('wacChatInputBar', 'none');
+      setDisplay('wacConvFicha', 'none');
+      setDisplay('wacChatEmpty', '');
+      const area = document.getElementById('wacMensajesArea');
+      if (area) area.innerHTML = '';
+      await cargarConversaciones();
+    }
+  }
+
+  function toggleModoNota() {
+    S.modoNota = !S.modoNota;
+    setDisplay('wacNotaModeIndicator', S.modoNota ? '' : 'none');
+    const input = document.getElementById('wacMensajeInput');
+    if (input) input.placeholder = S.modoNota
+      ? 'Escribe una nota interna (solo visible para operadores)...'
+      : 'Escribe un mensaje de WhatsApp...';
+    const btn = document.getElementById('wacBtnNotaToggle');
+    if (btn) btn.classList.toggle('wac-btn-active', S.modoNota);
+  }
+
+  async function guardarContacto() {
+    if (!S.numero) return;
+    const input = document.getElementById('wacFichaNombre');
+    const nombre = input ? input.value.trim() : '';
+    if (!nombre) return;
+    const res = await API.guardarContacto(S.numero, nombre, '');
+    if (res.ok || res.success) setText('wacChatNombre', nombre);
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  TAB PROSPECTOS
+  // ════════════════════════════════════════════════════════════════════════
+
+  async function cargarProspectos() {
+    const data = await API.prospectos({q: S.prospQ, page: S.prospPage, per_page: 50});
+    if (!data.ok) return;
+
+    S.prospTotal = data.total || 0;
+    setText('wacProspTotal', S.prospTotal.toLocaleString('es-PE') + ' prospectos');
+
+    const tbody = document.getElementById('wacProspBody');
+    if (!tbody) return;
+
+    if (!data.prospectos || !data.prospectos.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="wac-empty-msg">Sin resultados</td></tr>';
+      renderPager();
+      return;
+    }
+
+    tbody.innerHTML = data.prospectos.map(p =>
+      '<tr class="wac-prosp-row" onclick="WacAbrirProspecto(\'' + esc(p.numero) + '\')" style="cursor:pointer;">' +
+        '<td>' + fmtNum(p.numero) + '</td>' +
+        '<td>' + esc(p.nombre || '') + '</td>' +
+        '<td>' + esc(p.empresa || '') + '</td>' +
+        '<td>' + esc(p.rubro || '') + '</td>' +
+        '<td><span class="wac-tag-small ' + (p.wa_validado === 'con_wa' ? 'wac-tag-ok' : '') + '">' +
+          esc(p.wa_validado || '—') + '</span></td>' +
+        '<td>' + esc(p.resultado || '—') + '</td>' +
+        '<td>' + fmtFecha(p.fecha_wa) + '</td>' +
+      '</tr>'
+    ).join('');
+
+    renderPager();
+  }
+
+  function renderPager() {
     const pager = document.getElementById('wacProspPager');
     if (!pager) return;
-    const pages = Math.ceil(total / 50);
-    if (pages <= 1) { pager.innerHTML = ''; return; }
-    let html = '';
-    if (page > 1) html += `<button class="wac-pager-btn" data-page="${page - 1}">‹ Anterior</button>`;
-    html += `<span class="wac-pager-btn active">${page} / ${pages}</span>`;
-    if (page < pages) html += `<button class="wac-pager-btn" data-page="${page + 1}">Siguiente ›</button>`;
-    pager.innerHTML = html;
-    pager.querySelectorAll('[data-page]').forEach(btn => {
-      btn.addEventListener('click', () => _loadProspectos(parseInt(btn.dataset.page), _prospQ));
-    });
+    const totalPages = Math.ceil(S.prospTotal / 50);
+    if (totalPages <= 1) { pager.innerHTML = ''; return; }
+    pager.innerHTML =
+      '<button class="wac-pager-btn" onclick="WacProspPage(' + (S.prospPage - 1) + ')"' +
+        (S.prospPage <= 1 ? ' disabled' : '') + '>‹</button>' +
+      '<span style="font-size:.85rem;">Página ' + S.prospPage + ' de ' + totalPages + '</span>' +
+      '<button class="wac-pager-btn" onclick="WacProspPage(' + (S.prospPage + 1) + ')"' +
+        (S.prospPage >= totalPages ? ' disabled' : '') + '>›</button>';
   }
 
-  function _bindProspSearch() {
-    const inp = document.getElementById('wacProspSearch');
-    if (!inp) return;
-    inp.addEventListener('input', () => {
-      clearTimeout(_searchTimer);
-      _searchTimer = setTimeout(() => _loadProspectos(1, inp.value.trim()), 350);
-    });
+  function abrirProspecto(numero) {
+    goTab('conversaciones');
+    seleccionarConversacion(numero);
   }
 
-  // ── Campañas ──────────────────────────────────────────────────────────────
-  function _loadCampanas() {
-    Promise.all([API.campanas(), API.resumen()]).then(([cd, rd]) => {
-      if (rd.ok) {
-        _setKpi('wacKpiEnviados',  rd.campanas?.enviados_este_mes ?? '—');
-        _setKpi('wacKpiTotal',     rd.prospectos?.total ?? '—');
-        _setKpi('wacKpiConWa',     rd.prospectos?.con_wa ?? '—');
-        _setKpi('wacKpiEsperando', rd.conversaciones?.esperando_asesor ?? '—');
+  // ════════════════════════════════════════════════════════════════════════
+  //  TAB CAMPAÑAS
+  // ════════════════════════════════════════════════════════════════════════
+
+  async function cargarCampanas() {
+    const [resumen, campData, react, conv] = await Promise.all([
+      API.resumen(),
+      API.campanas(),
+      API.reactivacion(),
+      API.conversiones(),
+    ]);
+
+    // KPIs
+    if (resumen && resumen.ok) {
+      setText('wacKpiEnviados',  (resumen.campanas   && resumen.campanas.enviados_este_mes  != null) ? resumen.campanas.enviados_este_mes  : '—');
+      setText('wacKpiTotal',     (resumen.prospectos && resumen.prospectos.total            != null) ? resumen.prospectos.total            : '—');
+      setText('wacKpiConWa',     (resumen.prospectos && resumen.prospectos.con_wa           != null) ? resumen.prospectos.con_wa           : '—');
+      setText('wacKpiEsperando', (resumen.conversaciones && resumen.conversaciones.esperando_asesor != null) ? resumen.conversaciones.esperando_asesor : '—');
+    }
+
+    // Tabla campañas
+    const tbody = document.getElementById('wacCampBody');
+    if (tbody && campData && campData.ok && campData.campanas && campData.campanas.length) {
+      tbody.innerHTML = campData.campanas.map(c =>
+        '<tr>' +
+          '<td>' + esc(c.campana || '—') + '</td>' +
+          '<td>' + (c.total || 0) + '</td>' +
+          '<td>' + (c.respondidos || 0) + '</td>' +
+          '<td>' + (c.tasa_respuesta || 0) + '%</td>' +
+          '<td>' + fmtFecha(c.inicio) + '</td>' +
+          '<td>' + fmtFecha(c.fin) + '</td>' +
+        '</tr>'
+      ).join('');
+    } else if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="6" class="wac-empty-msg">Sin campañas registradas</td></tr>';
+    }
+
+    // Panel Motor Reactivación
+    const reactPanel = document.getElementById('wacReactivacionPanel');
+    if (reactPanel) {
+      if (react && react.ok) {
+        reactPanel.innerHTML =
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Enviados hoy</div><div class="wac-kpi-val">' + (react.enviados_hoy != null ? react.enviados_hoy : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 1</div><div class="wac-kpi-val">' + (react.seq1 != null ? react.seq1 : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Secuencia 2</div><div class="wac-kpi-val">' + (react.seq2 != null ? react.seq2 : '—') + '</div></div>' +
+          '<div class="wac-kpi-card"><div class="wac-kpi-label">Opt-outs</div><div class="wac-kpi-val">' + (react.opt_outs != null ? react.opt_outs : '—') + '</div></div>';
+      } else {
+        reactPanel.innerHTML = '<p class="wac-empty-msg">Motor de reactivación sin datos disponibles</p>';
       }
-      if (!cd.ok) return;
-      const tbody = document.getElementById('wacCampBody');
-      if (!tbody) return;
-      if (!cd.campanas.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="wac-loading">Sin campañas registradas</td></tr>';
-        return;
+    }
+
+    // Embudo conversión
+    const convPanel = document.getElementById('wacCampConvPanel');
+    if (convPanel) {
+      if (conv && conv.ok) {
+        const e = conv;
+        convPanel.innerHTML =
+          row('Base total',   e.total_base)  +
+          row('Contactados',  e.contactados) +
+          row('Respondieron', e.respondidos) +
+          row('Interesados',  e.interesados) +
+          row('Convertidos',  e.convertidos);
+      } else {
+        convPanel.innerHTML = '<p class="wac-empty-msg">Sin datos de conversión</p>';
       }
-      tbody.innerHTML = cd.campanas.map(c => `
-        <tr>
-          <td>${_esc(c.campana || '—')}</td>
-          <td>${c.total}</td>
-          <td>${c.respondidos}</td>
-          <td>${c.tasa_respuesta}%</td>
-          <td>${c.inicio ? _fmtDate(c.inicio) : '—'}</td>
-          <td>${c.fin ? _fmtDate(c.fin) : '—'}</td>
-        </tr>
-      `).join('');
-    }).catch(() => {});
+    }
   }
 
-  // ── Configuración ─────────────────────────────────────────────────────────
-  function _loadConfig() {
-    Promise.all([API.config(), API.estado()]).then(([cd, ed]) => {
-      const motorDiv = document.getElementById('wacConfigMotor');
-      const estadoDiv = document.getElementById('wacConfigEstado');
-      if (motorDiv && cd.ok) {
-        const cfg = cd.config;
-        motorDiv.innerHTML = Object.keys(cfg).length ? Object.entries(cfg).map(([k, v]) => `
-          <div class="wac-config-row">
-            <span class="wac-config-key">${_esc(k)}</span>
-            <span class="wac-config-val">${_esc(String(v))}</span>
-          </div>
-        `).join('') : '<div class="wac-loading">Sin configuración</div>';
-      }
-      if (estadoDiv && ed.ok) {
-        estadoDiv.innerHTML = `
-          <div class="wac-config-row">
-            <span class="wac-config-key">Marketing</span>
-            <span class="wac-config-val" style="color:${ed.marketing_enabled ? '#22c55e' : '#ef4444'}">${ed.marketing_enabled ? 'ACTIVO' : 'DESACTIVADO'}</span>
-          </div>
-          <div class="wac-config-row">
-            <span class="wac-config-key">Modo</span>
-            <span class="wac-config-val">${_esc(ed.modo)}</span>
-          </div>
-          <div class="wac-config-row">
-            <span class="wac-config-key">Pausa activa</span>
-            <span class="wac-config-val" style="color:${ed.pausa_activa ? '#f59e0b' : '#94a3b8'}">${ed.pausa_activa ? 'SÍ' : 'No'}</span>
-          </div>
-        `;
-      }
-    }).catch(() => {});
+  function row(label, val) {
+    return '<div class="wac-embudo-row"><span>' + label + '</span><strong>' + (val != null ? val : '—') + '</strong></div>';
   }
 
-  // ── Polling ───────────────────────────────────────────────────────────────
-  function _startPolling() {
-    _pollInterval = setInterval(() => {
-      API.novedades(_convUltimoId).then(d => {
-        if (!d.ok) return;
-        const badge = document.getElementById('wacBadgeConv');
-        if (badge) {
-          const n = d.esperando_asesor || 0;
-          badge.style.display = n > 0 ? '' : 'none';
-          badge.textContent = n;
+  // ════════════════════════════════════════════════════════════════════════
+  //  TAB CONFIGURACIÓN
+  // ════════════════════════════════════════════════════════════════════════
+
+  async function cargarConfiguracion() {
+    const [configData, estadoData] = await Promise.all([API.config(), API.estado()]);
+
+    const motorDiv = document.getElementById('wacConfigMotor');
+    if (motorDiv) {
+      const c   = (configData && configData.config) ? configData.config : {};
+      const mkt = estadoData && estadoData.marketing_enabled;
+      motorDiv.innerHTML =
+        cfgRow('Marketing WA',       '<span class="wac-tag-small ' + (mkt ? 'wac-tag-ok' : 'wac-tag-off') + '">' + (mkt ? 'Activo' : 'Desactivado') + '</span>') +
+        cfgRow('Pausa manual',        c.pausa_activa ? 'Activa' : 'Inactiva') +
+        cfgRow('Horario',             (c.hora_inicio || '09:30') + ' – ' + (c.hora_fin || '14:30')) +
+        cfgRow('Presupuesto mensual', 'S/ ' + (c.presupuesto_mensual_soles || '—')) +
+        cfgRow('Modo motor',          (estadoData && estadoData.modo) ? estadoData.modo : 'fase1');
+    }
+
+    const estadoDiv = document.getElementById('wacConfigEstado');
+    if (estadoDiv && estadoData) {
+      const mkt2 = estadoData.marketing_enabled;
+      estadoDiv.innerHTML =
+        cfgRow('Marketing habilitado', '<span class="wac-tag-small ' + (mkt2 ? 'wac-tag-ok' : 'wac-tag-off') + '">' + (mkt2 ? 'Sí' : 'No') + '</span>') +
+        cfgRow('Pausa activa',          estadoData.pausa_activa ? 'Sí' : 'No') +
+        cfgRow('Motor',                 estadoData.modo || '—');
+    }
+
+    actualizarEstadoGlobal(estadoData);
+  }
+
+  function cfgRow(key, val) {
+    return '<div class="wac-config-row"><span class="wac-config-key">' + key + '</span><span class="wac-config-val">' + val + '</span></div>';
+  }
+
+  function actualizarEstadoGlobal(estadoData) {
+    const badge = document.getElementById('wacEstadoGlobal');
+    const texto = document.getElementById('wacEstadoTexto');
+    if (!badge || !texto) return;
+    if (!estadoData) { texto.textContent = 'Sin estado'; return; }
+    if (estadoData.marketing_enabled) {
+      badge.className = 'wac-estado-badge wac-estado-ok';
+      texto.textContent = 'Motor activo';
+    } else {
+      badge.className = 'wac-estado-badge wac-estado-off';
+      texto.textContent = 'Marketing desactivado';
+    }
+  }
+
+  // ── POLLING ───────────────────────────────────────────────────────────────
+  function startPolling() {
+    clearInterval(S.pollId);
+    S.pollId = setInterval(async () => {
+      const data = await API.novedades();
+      if (data && (data.ok || data.no_leidos !== undefined)) {
+        const esperando = data.esperando_asesor || 0;
+        const badge = document.getElementById('waBadgeUnif');
+        if (badge) { badge.style.display = esperando > 0 ? '' : 'none'; badge.textContent = esperando; }
+        const badgeConv = document.getElementById('wacBadgeConv');
+        if (badgeConv) { badgeConv.style.display = esperando > 0 ? '' : 'none'; badgeConv.textContent = esperando; }
+        if ((data.no_leidos > 0 || data.nuevos_mensajes > 0) && S.tab === 'conversaciones') {
+          cargarConversaciones();
         }
-        if (d.nuevos > 0 && _tabActivo === 'conversaciones') {
-          _convUltimoId = d.ultimo_id;
-          _loadConversaciones();
-          if (_convActiva) _abrirConv(_convActiva);
-        }
-      }).catch(() => {});
+      }
     }, 15000);
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
-  function _esc(s) {
-    return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  function esc(s) {
+    if (s == null) return '';
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  function _estadoLabel(s) {
-    const m = { bot: 'Bot', esperando: 'Esperando', en_atencion: 'En atención', resuelto: 'Resuelto' };
-    return m[s] || s || '—';
+  function fmtNum(n) {
+    if (!n) return '—';
+    const d = String(n).replace(/\D/g, '');
+    if (d.length === 11 && d.startsWith('51')) {
+      return '+51 ' + d.slice(2, 5) + ' ' + d.slice(5, 8) + ' ' + d.slice(8);
+    }
+    return String(n);
   }
 
-  function _waChip(v) {
-    if (v === 'con_wa')  return '<span style="color:#22c55e;font-weight:600">✓ Válido</span>';
-    if (v === 'sin_wa')  return '<span style="color:#ef4444">✗ Sin WA</span>';
-    if (v === 'error')   return '<span style="color:#f59e0b">? Error</span>';
-    return '<span style="color:#94a3b8">—</span>';
-  }
-
-  function _relTime(iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    const diff = (Date.now() - d) / 1000;
-    if (diff < 60)   return 'ahora';
-    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-    if (diff < 86400)return `${Math.floor(diff / 3600)}h`;
-    return d.toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit' });
-  }
-
-  function _fmtDate(iso) {
+  function fmtFecha(iso) {
     if (!iso) return '—';
-    const d = new Date(iso);
-    return d.toLocaleString('es-PE', {
-      day: '2-digit', month: '2-digit', year: 'numeric',
-      hour: '2-digit', minute: '2-digit',
-    });
+    try { return new Date(iso).toLocaleDateString('es-PE'); } catch { return String(iso); }
   }
 
-  function _setKpi(id, val) {
+  function fmtFechaHora(iso) {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleString('es-PE', {
+        hour: '2-digit', minute: '2-digit',
+        day: '2-digit', month: '2-digit',
+      });
+    } catch { return String(iso); }
+  }
+
+  function estadoLabel(e) {
+    return {
+      bot:         'Bot',
+      esperando:   'Espera asesor',
+      en_atencion: 'En atención',
+      resuelto:    'Resuelto',
+    }[e] || e || '—';
+  }
+
+  function setText(id, val) {
     const el = document.getElementById(id);
-    if (el) el.textContent = val.toLocaleString?.() ?? val;
+    if (el) el.textContent = val;
+  }
+
+  function setDisplay(id, val) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = val;
+  }
+
+  // ── Funciones globales (onclick HTML inline) ──────────────────────────────
+  window.WacSeleccionar    = (n) => seleccionarConversacion(n);
+  window.WacGuardarContacto = guardarContacto;
+  window.WacAbrirProspecto = (n) => abrirProspecto(n);
+  window.WacProspPage      = (p) => { S.prospPage = p; cargarProspectos(); };
+
+  // ── Arranque ──────────────────────────────────────────────────────────────
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
   }
 
 })();

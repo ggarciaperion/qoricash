@@ -2,25 +2,18 @@
 {% block title %}WhatsApp Comercial — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=2">
 {% endblock %}
 
 {% block content %}
-{# ═══════════════════════════════════════════════════════════
-   WHATSAPP COMERCIAL — Centro Unificado
-   data-marketing-on: 'true' | 'false'  → inyectado por Flask
-   data-user:         rol del usuario   → usado por JS para controles
-   ═══════════════════════════════════════════════════════════ #}
 <div id="wac-app"
      data-marketing-on="{{ 'true' if wa_marketing_on else 'false' }}"
      data-user="{{ user_role | default('') }}">
 
-  {# ── Cabecera ─────────────────────────────────────────── #}
+  {# ── Cabecera ─────────────────────────────────────────────────────────── #}
   <div class="wac-header">
     <div class="wac-header-left">
-      <div class="wac-header-icon">
-        <i class="bi bi-whatsapp"></i>
-      </div>
+      <div class="wac-header-icon"><i class="bi bi-whatsapp"></i></div>
       <div>
         <div class="wac-header-title">WhatsApp Comercial</div>
         <div class="wac-header-sub">
@@ -32,58 +25,105 @@
       </div>
     </div>
     <div class="wac-header-right">
-      <div id="wacEstadoBadge" class="wac-estado-badge wac-estado-loading">
+      <div id="wacEstadoGlobal" class="wac-estado-badge wac-estado-loading">
         <i class="bi bi-circle-fill"></i>
         <span id="wacEstadoTexto">Cargando...</span>
       </div>
     </div>
   </div>
 
-  {# ── Tabs ─────────────────────────────────────────────── #}
+  {# ── Tabs ─────────────────────────────────────────────────────────────── #}
   <div class="wac-tabs">
     <button class="wac-tab active" data-tab="conversaciones">
-      <i class="bi bi-chat-dots"></i>
-      Conversaciones
+      <i class="bi bi-chat-dots"></i> Conversaciones
       <span id="wacBadgeConv" class="wac-tab-badge" style="display:none;">0</span>
     </button>
     <button class="wac-tab" data-tab="prospectos">
-      <i class="bi bi-people"></i>
-      Prospectos
+      <i class="bi bi-people"></i> Prospectos
     </button>
     <button class="wac-tab" data-tab="campanas">
-      <i class="bi bi-megaphone"></i>
-      Campañas
+      <i class="bi bi-megaphone"></i> Campañas
     </button>
     <button class="wac-tab" data-tab="configuracion">
-      <i class="bi bi-gear"></i>
-      Configuración
+      <i class="bi bi-gear"></i> Configuración
     </button>
   </div>
 
-  {# ── Tab: Conversaciones ──────────────────────────────── #}
+  {# ══ TAB: CONVERSACIONES ═══════════════════════════════════════════════ #}
   <div id="wac-tab-conversaciones" class="wac-panel active">
     <div class="wac-conv-layout">
-      {# Lista de conversaciones #}
-      <div class="wac-conv-list" id="wacConvList">
-        <div class="wac-conv-search">
-          <i class="bi bi-search"></i>
-          <input type="text" id="wacConvSearch" placeholder="Buscar número o nombre...">
+
+      {# Columna izquierda: lista ─────────────────────────── #}
+      <div class="wac-conv-col-lista" id="wacConvLista">
+        <div class="wac-conv-search-bar">
+          <input type="text" id="wacConvSearch" placeholder="Buscar...">
+          <select id="wacConvFiltro">
+            <option value="">Todos</option>
+            <option value="esperando">Esperando asesor</option>
+            <option value="en_atencion">En atención</option>
+            <option value="bot">Bot activo</option>
+            <option value="resuelto">Resueltos</option>
+          </select>
         </div>
-        <div id="wacConvItems" class="wac-conv-items">
+        <div id="wacConvItems">
           <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
         </div>
       </div>
-      {# Panel de mensajes #}
-      <div class="wac-chat-panel" id="wacChatPanel">
-        <div class="wac-chat-empty">
+
+      {# Columna central: mensajes + input ───────────────── #}
+      <div class="wac-conv-col-chat" id="wacConvChat">
+        <div class="wac-chat-empty-state" id="wacChatEmpty">
           <i class="bi bi-chat-square-text"></i>
           <p>Selecciona una conversación</p>
         </div>
+        <div class="wac-chat-header" id="wacChatHeader" style="display:none;">
+          <div class="wac-chat-header-info">
+            <strong id="wacChatNombre">—</strong>
+            <small id="wacChatNumero"></small>
+          </div>
+          <div class="wac-chat-header-badges">
+            <span class="wac-estado-badge" id="wacChatEstadoBadge"></span>
+          </div>
+          <div class="wac-chat-header-actions">
+            <button id="wacBtnBotToggle" class="wac-btn wac-btn-sm" title="Pausar/Activar bot">
+              <i class="bi bi-robot"></i> <span id="wacBotLabel">Bot</span>
+            </button>
+            <button id="wacBtnResolver" class="wac-btn wac-btn-sm wac-btn-success" title="Resolver">
+              <i class="bi bi-check-circle"></i> Resolver
+            </button>
+            <button id="wacBtnNotaToggle" class="wac-btn wac-btn-sm wac-btn-warning" title="Nota interna">
+              <i class="bi bi-sticky"></i> Nota
+            </button>
+          </div>
+        </div>
+        <div class="wac-mensajes-area" id="wacMensajesArea"></div>
+        <div class="wac-chat-input-bar" id="wacChatInputBar" style="display:none;">
+          <div id="wacNotaModeIndicator" class="wac-nota-mode-indicator" style="display:none;">
+            <i class="bi bi-sticky-fill"></i> Modo nota interna
+          </div>
+          <div class="wac-input-row">
+            <textarea id="wacMensajeInput" rows="2" placeholder="Escribe un mensaje..."></textarea>
+            <button id="wacBtnEnviar" class="wac-btn wac-btn-primary">
+              <i class="bi bi-send-fill"></i>
+            </button>
+          </div>
+        </div>
       </div>
+
+      {# Columna derecha: ficha comercial ────────────────── #}
+      <div class="wac-conv-col-ficha" id="wacConvFicha" style="display:none;">
+        <div class="wac-ficha-header">
+          <i class="bi bi-person-badge"></i> Ficha comercial
+        </div>
+        <div id="wacFichaContenido">
+          <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+        </div>
+      </div>
+
     </div>
   </div>
 
-  {# ── Tab: Prospectos ──────────────────────────────────── #}
+  {# ══ TAB: PROSPECTOS ═══════════════════════════════════════════════════ #}
   <div id="wac-tab-prospectos" class="wac-panel" style="display:none;">
     <div class="wac-prosp-toolbar">
       <div class="wac-search-wrap">
@@ -102,7 +142,7 @@
             <th>Rubro</th>
             <th>WA</th>
             <th>Resultado</th>
-            <th>Último contacto</th>
+            <th>Último contacto WA</th>
           </tr>
         </thead>
         <tbody id="wacProspBody">
@@ -113,7 +153,7 @@
     <div class="wac-pager" id="wacProspPager"></div>
   </div>
 
-  {# ── Tab: Campañas ────────────────────────────────────── #}
+  {# ══ TAB: CAMPAÑAS ═════════════════════════════════════════════════════ #}
   <div id="wac-tab-campanas" class="wac-panel" style="display:none;">
     <div class="wac-kpi-row" id="wacCampKPIs">
       <div class="wac-kpi-card">
@@ -133,6 +173,7 @@
         <div class="wac-kpi-val" id="wacKpiEsperando">—</div>
       </div>
     </div>
+
     <h3 class="wac-section-title">Historial de campañas</h3>
     <div class="wac-table-wrap">
       <table class="wac-table" id="wacCampTable">
@@ -151,6 +192,19 @@
         </tbody>
       </table>
     </div>
+
+    <div class="wac-section-sep"></div>
+    <h3 class="wac-section-title">Motor Reactivación (CRM)</h3>
+    <div id="wacReactivacionPanel" class="wac-react-grid">
+      <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+    </div>
+
+    <div class="wac-section-sep"></div>
+    <h3 class="wac-section-title">Embudo de conversión</h3>
+    <div id="wacCampConvPanel" class="wac-embudo-panel">
+      <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+    </div>
+
     {% if not wa_marketing_on %}
     <div class="wac-alert-off">
       <i class="bi bi-exclamation-triangle-fill"></i>
@@ -159,11 +213,11 @@
     {% endif %}
   </div>
 
-  {# ── Tab: Configuración ───────────────────────────────── #}
+  {# ══ TAB: CONFIGURACIÓN ════════════════════════════════════════════════ #}
   <div id="wac-tab-configuracion" class="wac-panel" style="display:none;">
     <div class="wac-config-grid">
       <div class="wac-config-card">
-        <h4><i class="bi bi-sliders"></i> Motor comercial</h4>
+        <h4><i class="bi bi-sliders"></i> Control de envíos</h4>
         <div id="wacConfigMotor" class="wac-config-body">
           <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
         </div>
@@ -175,17 +229,16 @@
         </div>
       </div>
       <div class="wac-config-card">
-        <h4><i class="bi bi-link-45deg"></i> Acceso rápido</h4>
-        <div class="wac-config-body wac-links">
-          <a href="{{ url_for('crm.whatsapp_panel') }}" target="_blank" class="wac-link-btn">
-            <i class="bi bi-chat-dots"></i> Chat Bot CRM
-          </a>
-          <a href="{{ url_for('crm.prospectos_panel') }}" target="_blank" class="wac-link-btn">
-            <i class="bi bi-people-fill"></i> Prospectos CRM
-          </a>
-          <a href="{{ url_for('wa_prospectos.index') }}" target="_blank" class="wac-link-btn">
-            <i class="bi bi-whatsapp"></i> Centro Campañas V5
-          </a>
+        <h4><i class="bi bi-whatsapp"></i> Operadores administrativos</h4>
+        <div class="wac-config-body">
+          <p class="wac-config-note">Alertas de solicitud de asesor se envían a:</p>
+          <div class="wac-admin-nums">
+            <span class="wac-tag-admin"><i class="bi bi-whatsapp"></i> +51 926 011 920</span>
+            <span class="wac-tag-admin"><i class="bi bi-whatsapp"></i> +51 906 237 356</span>
+          </div>
+          <p class="wac-config-note">y por correo a:<br>
+            gerencia@qoricash.pe · ggarcia@qoricash.pe</p>
+          <p class="wac-config-note">Las alertas se deduplictan cada 5 minutos por número.</p>
         </div>
       </div>
     </div>
@@ -195,5 +248,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=2"></script>
 {% endblock %}
