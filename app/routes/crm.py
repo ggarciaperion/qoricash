@@ -99,6 +99,13 @@ def whatsapp_panel():
     return render_template('crm/whatsapp.html')
 
 
+@crm_bp.route('/whatsapp-redirect')
+@login_required
+def whatsapp_redirect():
+    from flask import redirect, url_for
+    return redirect(url_for('wa_unificado.index'), code=301)
+
+
 # ── API — lista de conversaciones ────────────────────────────────
 @crm_bp.route('/api/conversaciones')
 @login_required

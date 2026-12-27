@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% block title %}WhatsApp Comercial — QoriCash{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_unificado/centro.css') }}?v=1">
+{% endblock %}
+
+{% block content %}
+{# ═══════════════════════════════════════════════════════════
+   WHATSAPP COMERCIAL — Centro Unificado
+   data-marketing-on: 'true' | 'false'  → inyectado por Flask
+   data-user:         rol del usuario   → usado por JS para controles
+   ═══════════════════════════════════════════════════════════ #}
+<div id="wac-app"
+     data-marketing-on="{{ 'true' if wa_marketing_on else 'false' }}"
+     data-user="{{ user_role | default('') }}">
+
+  {# ── Cabecera ─────────────────────────────────────────── #}
+  <div class="wac-header">
+    <div class="wac-header-left">
+      <div class="wac-header-icon">
+        <i class="bi bi-whatsapp"></i>
+      </div>
+      <div>
+        <div class="wac-header-title">WhatsApp Comercial</div>
+        <div class="wac-header-sub">
+          {{ wa_fecha_hoy }}
+          {% if not wa_marketing_on %}
+          <span class="wac-badge-off">MODO PILOTO</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    <div class="wac-header-right">
+      <div id="wacEstadoBadge" class="wac-estado-badge wac-estado-loading">
+        <i class="bi bi-circle-fill"></i>
+        <span id="wacEstadoTexto">Cargando...</span>
+      </div>
+    </div>
+  </div>
+
+  {# ── Tabs ─────────────────────────────────────────────── #}
+  <div class="wac-tabs">
+    <button class="wac-tab active" data-tab="conversaciones">
+      <i class="bi bi-chat-dots"></i>
+      Conversaciones
+      <span id="wacBadgeConv" class="wac-tab-badge" style="display:none;">0</span>
+    </button>
+    <button class="wac-tab" data-tab="prospectos">
+      <i class="bi bi-people"></i>
+      Prospectos
+    </button>
+    <button class="wac-tab" data-tab="campanas">
+      <i class="bi bi-megaphone"></i>
+      Campañas
+    </button>
+    <button class="wac-tab" data-tab="configuracion">
+      <i class="bi bi-gear"></i>
+      Configuración
+    </button>
+  </div>
+
+  {# ── Tab: Conversaciones ──────────────────────────────── #}
+  <div id="wac-tab-conversaciones" class="wac-panel active">
+    <div class="wac-conv-layout">
+      {# Lista de conversaciones #}
+      <div class="wac-conv-list" id="wacConvList">
+        <div class="wac-conv-search">
+          <i class="bi bi-search"></i>
+          <input type="text" id="wacConvSearch" placeholder="Buscar número o nombre...">
+        </div>
+        <div id="wacConvItems" class="wac-conv-items">
+          <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+        </div>
+      </div>
+      {# Panel de mensajes #}
+      <div class="wac-chat-panel" id="wacChatPanel">
+        <div class="wac-chat-empty">
+          <i class="bi bi-chat-square-text"></i>
+          <p>Selecciona una conversación</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {# ── Tab: Prospectos ──────────────────────────────────── #}
+  <div id="wac-tab-prospectos" class="wac-panel" style="display:none;">
+    <div class="wac-prosp-toolbar">
+      <div class="wac-search-wrap">
+        <i class="bi bi-search"></i>
+        <input type="text" id="wacProspSearch" placeholder="Buscar nombre, empresa o número...">
+      </div>
+      <div id="wacProspTotal" class="wac-prosp-count">— prospectos</div>
+    </div>
+    <div class="wac-table-wrap">
+      <table class="wac-table" id="wacProspTable">
+        <thead>
+          <tr>
+            <th>Número</th>
+            <th>Nombre</th>
+            <th>Empresa</th>
+            <th>Rubro</th>
+            <th>WA</th>
+            <th>Resultado</th>
+            <th>Último contacto</th>
+          </tr>
+        </thead>
+        <tbody id="wacProspBody">
+          <tr><td colspan="7" class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="wac-pager" id="wacProspPager"></div>
+  </div>
+
+  {# ── Tab: Campañas ────────────────────────────────────── #}
+  <div id="wac-tab-campanas" class="wac-panel" style="display:none;">
+    <div class="wac-kpi-row" id="wacCampKPIs">
+      <div class="wac-kpi-card">
+        <div class="wac-kpi-label">Enviados (mes)</div>
+        <div class="wac-kpi-val" id="wacKpiEnviados">—</div>
+      </div>
+      <div class="wac-kpi-card">
+        <div class="wac-kpi-label">Total prospectos</div>
+        <div class="wac-kpi-val" id="wacKpiTotal">—</div>
+      </div>
+      <div class="wac-kpi-card">
+        <div class="wac-kpi-label">Con WhatsApp</div>
+        <div class="wac-kpi-val" id="wacKpiConWa">—</div>
+      </div>
+      <div class="wac-kpi-card">
+        <div class="wac-kpi-label">Esperando asesor</div>
+        <div class="wac-kpi-val" id="wacKpiEsperando">—</div>
+      </div>
+    </div>
+    <h3 class="wac-section-title">Historial de campañas</h3>
+    <div class="wac-table-wrap">
+      <table class="wac-table" id="wacCampTable">
+        <thead>
+          <tr>
+            <th>Campaña</th>
+            <th>Total</th>
+            <th>Respondidos</th>
+            <th>Tasa resp.</th>
+            <th>Inicio</th>
+            <th>Fin</th>
+          </tr>
+        </thead>
+        <tbody id="wacCampBody">
+          <tr><td colspan="6" class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    {% if not wa_marketing_on %}
+    <div class="wac-alert-off">
+      <i class="bi bi-exclamation-triangle-fill"></i>
+      <strong>MODO PILOTO:</strong> WA_MARKETING_ENABLED=false — no se realizan envíos automáticos.
+    </div>
+    {% endif %}
+  </div>
+
+  {# ── Tab: Configuración ───────────────────────────────── #}
+  <div id="wac-tab-configuracion" class="wac-panel" style="display:none;">
+    <div class="wac-config-grid">
+      <div class="wac-config-card">
+        <h4><i class="bi bi-sliders"></i> Motor comercial</h4>
+        <div id="wacConfigMotor" class="wac-config-body">
+          <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+        </div>
+      </div>
+      <div class="wac-config-card">
+        <h4><i class="bi bi-activity"></i> Estado del sistema</h4>
+        <div id="wacConfigEstado" class="wac-config-body">
+          <div class="wac-loading"><i class="bi bi-arrow-repeat"></i> Cargando...</div>
+        </div>
+      </div>
+      <div class="wac-config-card">
+        <h4><i class="bi bi-link-45deg"></i> Acceso rápido</h4>
+        <div class="wac-config-body wac-links">
+          <a href="{{ url_for('crm.whatsapp_panel') }}" target="_blank" class="wac-link-btn">
+            <i class="bi bi-chat-dots"></i> Chat Bot CRM
+          </a>
+          <a href="{{ url_for('crm.prospectos_panel') }}" target="_blank" class="wac-link-btn">
+            <i class="bi bi-people-fill"></i> Prospectos CRM
+          </a>
+          <a href="{{ url_for('wa_prospectos.index') }}" target="_blank" class="wac-link-btn">
+            <i class="bi bi-whatsapp"></i> Centro Campañas V5
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>{# /#wac-app #}
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=1"></script>
+{% endblock %}

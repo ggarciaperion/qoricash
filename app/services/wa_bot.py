@@ -49,6 +49,23 @@ ADMIN_EMAILS = ['gerencia@qoricash.pe', 'ggarcia@qoricash.pe']
 # Si la plantilla no existe aún en Meta, la función cae al fallback de email.
 ADMIN_ALERT_TEMPLATE = 'qoricash_alerta_operador'
 
+# Deduplicación de alertas admin: evita spam si el mismo evento dispara múltiples llamadas
+# en un intervalo corto (p. ej. webhooks duplicados, retries de Meta).
+_alerta_cache: dict = {}
+_ALERTA_TTL = 300  # 5 minutos
+
+
+def _alerta_ya_enviada(clave: str) -> bool:
+    """Retorna True si esta clave de alerta ya fue enviada en los últimos 5 min."""
+    now = _time.time()
+    vencidos = [k for k, t in _alerta_cache.items() if now - t > _ALERTA_TTL]
+    for k in vencidos:
+        del _alerta_cache[k]
+    if clave in _alerta_cache:
+        return True
+    _alerta_cache[clave] = now
+    return False
+
 
 def _notificar_admins_email(asunto, cuerpo_texto):
     """Envía email a los operadores. Siempre llega, no depende de ventana WA."""
@@ -3009,13 +3026,15 @@ def _flujo_asesor(numero, estado_anterior=None):
     _msg_asesor = (
         f'💬 Cliente solicita asesor\n\n'
         f'WA: {numero}\n\n'
-        f'Atiéndelo en: https://app.qoricash.pe/crm/whatsapp'
+        f'Atiéndelo en: https://app.qoricash.pe/whatsapp-comercial/'
     )
-    _notificar_admins_wa(_msg_asesor)
-    _notificar_admins_email(
-        f'💬 Cliente solicita asesor — {numero}',
-        _msg_asesor
-    )
+    _clave_asesor = f'asesor:{numero}'
+    if not _alerta_ya_enviada(_clave_asesor):
+        _notificar_admins_wa(_msg_asesor)
+        _notificar_admins_email(
+            f'💬 Cliente solicita asesor — {numero}',
+            _msg_asesor
+        )
 
 
 def _flujo_tipo_cliente(numero):

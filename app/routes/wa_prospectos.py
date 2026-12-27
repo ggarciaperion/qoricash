@@ -1089,10 +1089,10 @@ def api_auto_elegibles():
     ahora_utc    = datetime.now(_tz.utc)
     cutoff_naive = (ahora_utc - timedelta(days=dias_recency)).replace(tzinfo=None)
 
-    # ── Consulta base (modo fase1 — mantiene fecha_email gate para compatibilidad) ──
+    # ── Consulta base (modo fase1) ────────────────────────────────────────────
+    # fecha_email gate eliminado: sync_wa_prospectos.py ya no requiere email previo
     rows_q = (WaProspectoBase.query
               .filter(WaProspectoBase.wa_validado != 'sin_wa')
-              .filter(WaProspectoBase.fecha_email.isnot(None))
               .filter(WaProspectoBase.opt_out_wa != True)
               .filter(WaProspectoBase.no_contactar != True)
               .filter(
@@ -1104,7 +1104,7 @@ def api_auto_elegibles():
               # NOTE: bot_optout_nums filtrado en Python (ver abajo)
               .order_by(
                   WaProspectoBase.wa_validado.desc(),
-                  WaProspectoBase.fecha_email.desc(),
+                  WaProspectoBase.id.desc(),
               )
               .limit(None)   # sin límite en DB — se pagina en Python
               .yield_per(200))  # streaming para evitar cargar todo en RAM

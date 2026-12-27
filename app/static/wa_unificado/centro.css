@@ -1,0 +1,402 @@
+/* ═══ WhatsApp Comercial — Centro Unificado CSS ══════════════════════════════
+   Paleta QoriCash: azul #196BFE, fondo #0F1117, superficie #1A1D2E
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+#wac-app {
+  --wac-blue:    #196BFE;
+  --wac-blue-lt: #4a8ffe;
+  --wac-bg:      #0F1117;
+  --wac-surf:    #1A1D2E;
+  --wac-surf2:   #22263a;
+  --wac-border:  rgba(255,255,255,.08);
+  --wac-text:    #e2e8f0;
+  --wac-muted:   #94a3b8;
+  --wac-green:   #22c55e;
+  --wac-amber:   #f59e0b;
+  --wac-red:     #ef4444;
+  font-family: 'Inter', sans-serif;
+  color: var(--wac-text);
+  background: var(--wac-bg);
+  min-height: 100vh;
+  padding: 1.5rem;
+}
+
+/* ── Cabecera ─────────────────────────────────────────────────────────────── */
+.wac-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
+}
+.wac-header-left {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+}
+.wac-header-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--wac-blue);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.3rem;
+}
+.wac-header-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #fff;
+}
+.wac-header-sub {
+  font-size: .78rem;
+  color: var(--wac-muted);
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.wac-badge-off {
+  background: var(--wac-amber);
+  color: #000;
+  font-size: .65rem;
+  font-weight: 700;
+  padding: .15rem .4rem;
+  border-radius: 4px;
+  letter-spacing: .05em;
+}
+.wac-estado-badge {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  font-size: .78rem;
+  padding: .3rem .7rem;
+  border-radius: 20px;
+  background: var(--wac-surf);
+  border: 1px solid var(--wac-border);
+}
+.wac-estado-badge.wac-estado-ok     { color: var(--wac-green); }
+.wac-estado-badge.wac-estado-pausa  { color: var(--wac-amber); }
+.wac-estado-badge.wac-estado-off    { color: var(--wac-red);   }
+.wac-estado-badge.wac-estado-loading{ color: var(--wac-muted); }
+
+/* ── Tabs ─────────────────────────────────────────────────────────────────── */
+.wac-tabs {
+  display: flex;
+  gap: .25rem;
+  border-bottom: 2px solid var(--wac-border);
+  margin-bottom: 1.5rem;
+}
+.wac-tab {
+  background: none;
+  border: none;
+  color: var(--wac-muted);
+  font-size: .88rem;
+  font-weight: 500;
+  padding: .6rem 1.1rem;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -2px;
+  transition: color .15s, border-color .15s;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+.wac-tab:hover  { color: var(--wac-text); }
+.wac-tab.active { color: var(--wac-blue); border-bottom-color: var(--wac-blue); }
+.wac-tab-badge {
+  background: var(--wac-red);
+  color: #fff;
+  font-size: .65rem;
+  font-weight: 700;
+  min-width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 9px;
+  padding: 0 4px;
+}
+
+/* ── Panel genérico ──────────────────────────────────────────────────────── */
+.wac-loading {
+  color: var(--wac-muted);
+  font-size: .85rem;
+  text-align: center;
+  padding: 2rem;
+}
+.wac-loading i { animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Conversaciones ──────────────────────────────────────────────────────── */
+.wac-conv-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 1rem;
+  height: calc(100vh - 240px);
+  min-height: 400px;
+}
+.wac-conv-list {
+  background: var(--wac-surf);
+  border-radius: 12px;
+  border: 1px solid var(--wac-border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wac-conv-search {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--wac-border);
+}
+.wac-conv-search i { color: var(--wac-muted); }
+.wac-conv-search input {
+  flex: 1;
+  background: none;
+  border: none;
+  color: var(--wac-text);
+  font-size: .88rem;
+  outline: none;
+}
+.wac-conv-items {
+  flex: 1;
+  overflow-y: auto;
+}
+.wac-conv-item {
+  padding: .75rem 1rem;
+  cursor: pointer;
+  border-bottom: 1px solid var(--wac-border);
+  transition: background .1s;
+}
+.wac-conv-item:hover   { background: var(--wac-surf2); }
+.wac-conv-item.active  { background: rgba(25,107,254,.15); }
+.wac-conv-item-numero  { font-size: .82rem; font-weight: 600; color: #fff; }
+.wac-conv-item-nombre  { font-size: .78rem; color: var(--wac-muted); }
+.wac-conv-item-preview { font-size: .78rem; color: var(--wac-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wac-conv-item-meta    { display: flex; justify-content: space-between; align-items: center; margin-top: .2rem; }
+.wac-conv-item-time    { font-size: .7rem; color: var(--wac-muted); }
+.wac-estado-pill {
+  font-size: .65rem;
+  padding: .1rem .4rem;
+  border-radius: 10px;
+  font-weight: 600;
+}
+.wac-estado-pill.bot         { background: var(--wac-surf2); color: var(--wac-muted); }
+.wac-estado-pill.esperando   { background: rgba(245,158,11,.2); color: var(--wac-amber); }
+.wac-estado-pill.en_atencion { background: rgba(25,107,254,.2); color: var(--wac-blue-lt); }
+.wac-estado-pill.resuelto    { background: rgba(34,197,94,.2);  color: var(--wac-green); }
+
+.wac-chat-panel {
+  background: var(--wac-surf);
+  border-radius: 12px;
+  border: 1px solid var(--wac-border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wac-chat-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--wac-muted);
+  gap: .75rem;
+  font-size: .95rem;
+}
+.wac-chat-empty i { font-size: 2.5rem; opacity: .4; }
+.wac-chat-header {
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--wac-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.wac-chat-numero { font-weight: 700; color: #fff; }
+.wac-chat-nombre { font-size: .8rem; color: var(--wac-muted); }
+.wac-chat-msgs {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+.wac-msg {
+  max-width: 70%;
+  padding: .5rem .75rem;
+  border-radius: 10px;
+  font-size: .85rem;
+  line-height: 1.4;
+}
+.wac-msg.entrante { background: var(--wac-surf2); align-self: flex-start; }
+.wac-msg.saliente { background: rgba(25,107,254,.25); align-self: flex-end; color: #d1e0ff; }
+.wac-msg-time { font-size: .68rem; color: var(--wac-muted); margin-top: .2rem; }
+
+/* ── Prospectos ──────────────────────────────────────────────────────────── */
+.wac-prosp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.wac-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  background: var(--wac-surf);
+  border: 1px solid var(--wac-border);
+  border-radius: 8px;
+  padding: .45rem .9rem;
+  flex: 1;
+  max-width: 380px;
+}
+.wac-search-wrap i { color: var(--wac-muted); }
+.wac-search-wrap input {
+  background: none;
+  border: none;
+  color: var(--wac-text);
+  font-size: .88rem;
+  outline: none;
+  width: 100%;
+}
+.wac-prosp-count { font-size: .82rem; color: var(--wac-muted); }
+
+/* ── Tabla compartida ─────────────────────────────────────────────────────── */
+.wac-table-wrap {
+  overflow-x: auto;
+  border-radius: 10px;
+  border: 1px solid var(--wac-border);
+}
+.wac-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .84rem;
+}
+.wac-table th {
+  background: var(--wac-surf);
+  color: var(--wac-muted);
+  font-weight: 600;
+  text-align: left;
+  padding: .65rem 1rem;
+  border-bottom: 1px solid var(--wac-border);
+  white-space: nowrap;
+}
+.wac-table td {
+  padding: .6rem 1rem;
+  border-bottom: 1px solid var(--wac-border);
+  vertical-align: middle;
+}
+.wac-table tr:last-child td { border-bottom: none; }
+.wac-table tbody tr:hover { background: var(--wac-surf2); }
+
+.wac-pager {
+  display: flex;
+  gap: .5rem;
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+.wac-pager-btn {
+  background: var(--wac-surf);
+  border: 1px solid var(--wac-border);
+  color: var(--wac-text);
+  padding: .35rem .75rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: .82rem;
+  transition: background .15s;
+}
+.wac-pager-btn:hover    { background: var(--wac-surf2); }
+.wac-pager-btn.active   { background: var(--wac-blue); border-color: var(--wac-blue); color: #fff; }
+.wac-pager-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* ── Campañas — KPIs ─────────────────────────────────────────────────────── */
+.wac-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
+.wac-kpi-card {
+  background: var(--wac-surf);
+  border: 1px solid var(--wac-border);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+.wac-kpi-label { font-size: .75rem; color: var(--wac-muted); margin-bottom: .3rem; }
+.wac-kpi-val   { font-size: 1.6rem; font-weight: 700; color: #fff; }
+
+.wac-section-title {
+  font-size: .95rem;
+  font-weight: 600;
+  color: var(--wac-text);
+  margin: 0 0 .75rem;
+}
+
+.wac-alert-off {
+  margin-top: 1.5rem;
+  background: rgba(245,158,11,.1);
+  border: 1px solid rgba(245,158,11,.3);
+  border-radius: 8px;
+  padding: .75rem 1rem;
+  font-size: .84rem;
+  color: var(--wac-amber);
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+/* ── Configuración ──────────────────────────────────────────────────────── */
+.wac-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+}
+.wac-config-card {
+  background: var(--wac-surf);
+  border: 1px solid var(--wac-border);
+  border-radius: 12px;
+  padding: 1.25rem;
+}
+.wac-config-card h4 {
+  font-size: .88rem;
+  font-weight: 700;
+  color: #fff;
+  margin: 0 0 1rem;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+.wac-config-body { font-size: .84rem; color: var(--wac-text); }
+.wac-config-row {
+  display: flex;
+  justify-content: space-between;
+  padding: .4rem 0;
+  border-bottom: 1px solid var(--wac-border);
+}
+.wac-config-row:last-child { border-bottom: none; }
+.wac-config-key   { color: var(--wac-muted); }
+.wac-config-val   { font-weight: 600; color: #fff; }
+
+.wac-links { display: flex; flex-direction: column; gap: .5rem; }
+.wac-link-btn {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  background: var(--wac-surf2);
+  border: 1px solid var(--wac-border);
+  color: var(--wac-text);
+  padding: .5rem .9rem;
+  border-radius: 7px;
+  font-size: .84rem;
+  text-decoration: none;
+  transition: background .15s, color .15s;
+}
+.wac-link-btn:hover { background: rgba(25,107,254,.15); color: var(--wac-blue-lt); }
+
+/* ── Responsive ─────────────────────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .wac-conv-layout { grid-template-columns: 1fr; height: auto; }
+  .wac-chat-panel  { height: 400px; }
+  #wac-app         { padding: 1rem; }
+}
