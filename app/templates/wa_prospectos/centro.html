@@ -2,13 +2,13 @@
 {% block title %}Centro de Campañas WA — QoriCash{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='wa_centro/wa-centro.css') }}?v=3">
+<link rel="stylesheet" href="{{ url_for('static', filename='wa_centro/wa-centro.css') }}?v=5">
 {% endblock %}
 
 {% block content %}
 {# ═══════════════════════════════════════════════════════════
    CENTRO DE CAMPAÑAS WA — QoriCash
-   Fase 3 · feature/wa-fase3-centro-campanas
+   V5 · feature/wa-centro-redesign-v5
 
    data-marketing-on: 'true' | 'false'  → inyectado por Flask
    data-user:         rol del usuario   → usado por JS para controles
@@ -45,31 +45,19 @@
     </div>
   </div>
 
-  {# ── Navegación de pestañas ───────────────────────────── #}
+  {# ── Navegación de 4 pestañas ─────────────────────────── #}
   <nav class="wa-nav" role="tablist" aria-label="Vistas del centro de campañas WA">
     <button class="wa-nav-btn active" data-w-nav="resumen" role="tab" aria-selected="true">
       <i class="bi bi-speedometer2"></i> Resumen
     </button>
-    <button class="wa-nav-btn" data-w-nav="jornadas" role="tab">
-      <i class="bi bi-collection"></i> Jornadas
-    </button>
-    <button class="wa-nav-btn" data-w-nav="calendario" role="tab">
-      <i class="bi bi-calendar3"></i> Calendario
-    </button>
     <button class="wa-nav-btn" data-w-nav="prospectos" role="tab">
       <i class="bi bi-people"></i> Prospectos
     </button>
-    <button class="wa-nav-btn" data-w-nav="presupuesto" role="tab">
-      <i class="bi bi-wallet2"></i> Presupuesto
+    <button class="wa-nav-btn" data-w-nav="actividad" role="tab">
+      <i class="bi bi-calendar3"></i> Actividad
     </button>
-    <button class="wa-nav-btn" data-w-nav="conversiones" role="tab">
-      <i class="bi bi-graph-up-arrow"></i> Conversiones
-    </button>
-    <button class="wa-nav-btn" data-w-nav="configuracion" role="tab">
-      <i class="bi bi-sliders"></i> Configuración
-    </button>
-    <button class="wa-nav-btn" data-w-nav="salud" role="tab">
-      <i class="bi bi-activity"></i> Salud
+    <button class="wa-nav-btn" data-w-nav="ajustes" role="tab">
+      <i class="bi bi-sliders"></i> Ajustes
     </button>
   </nav>
 
@@ -84,43 +72,23 @@
   </div>
 
   {# ══════════════════════════════════════════════════════
-     VISTA 2: JORNADAS
-     ══════════════════════════════════════════════════════ #}
-  <div id="wav-jornadas" class="wa-view"></div>
-
-  {# ══════════════════════════════════════════════════════
-     VISTA 3: CALENDARIO
-     ══════════════════════════════════════════════════════ #}
-  <div id="wav-calendario" class="wa-view"></div>
-
-  {# ══════════════════════════════════════════════════════
-     VISTA 4: PROSPECTOS
+     VISTA 2: PROSPECTOS
      ══════════════════════════════════════════════════════ #}
   <div id="wav-prospectos" class="wa-view"></div>
 
   {# ══════════════════════════════════════════════════════
-     VISTA 5: PRESUPUESTO
+     VISTA 3: ACTIVIDAD (jornadas + calendario)
      ══════════════════════════════════════════════════════ #}
-  <div id="wav-presupuesto" class="wa-view"></div>
+  <div id="wav-actividad" class="wa-view"></div>
 
   {# ══════════════════════════════════════════════════════
-     VISTA 7: CONVERSIONES
+     VISTA 4: AJUSTES (configuración + presupuesto + salud)
      ══════════════════════════════════════════════════════ #}
-  <div id="wav-conversiones" class="wa-view"></div>
-
-  {# ══════════════════════════════════════════════════════
-     VISTA 8: CONFIGURACIÓN
-     ══════════════════════════════════════════════════════ #}
-  <div id="wav-configuracion" class="wa-view"></div>
-
-  {# ══════════════════════════════════════════════════════
-     VISTA 9: SALUD
-     ══════════════════════════════════════════════════════ #}
-  <div id="wav-salud" class="wa-view"></div>
+  <div id="wav-ajustes" class="wa-view"></div>
 
 </div>{# /wa-app #}
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='wa_centro/wa-centro.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='wa_centro/wa-centro.js') }}?v=5"></script>
 {% endblock %}
