@@ -45,7 +45,7 @@ Seguridad:
 """
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
@@ -738,4 +738,172 @@ def dashboard_prospectos():
         'nota_fase2': 'fecha_email ya no es gate obligatorio — elegibilidad via WaConsent',
     })
 
-# (subscription dashboard endpoints removed — out of commercial scope)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  HISTORIAL DE CONFIGURACIÓN
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/comercial/config/historial', methods=['GET'])
+@csrf.exempt
+def config_historial():
+    """Historial de cambios en parámetros de configuración comercial."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    rows = WaCommercialConfig.query.filter(
+        WaCommercialConfig.modificado_por.isnot(None)
+    ).order_by(WaCommercialConfig.actualizado_en.desc()).all()
+
+    historial = [{
+        'clave':          r.clave,
+        'valor_actual':   r.valor,
+        'valor_anterior': r.valor_anterior,
+        'modificado_por': r.modificado_por,
+        'actualizado_en': r.actualizado_en.isoformat() if r.actualizado_en else None,
+    } for r in rows]
+
+    return jsonify({'ok': True, 'historial': historial})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  DASHBOARD — ENDPOINTS FALTANTES
+# ══════════════════════════════════════════════════════════════════════════════
+
+@wa_comercial_bp.route('/dashboard/estado', methods=['GET'])
+@csrf.exempt
+def dashboard_estado():
+    """Estado real multi-factor de la campaña comercial WA."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+
+    if not marketing_on:
+        return jsonify({
+            'ok':     True,
+            'estado': 'marketing_deshabilitado',
+            'factores': {'marketing_habilitado': False},
+        })
+
+    hoy = now_peru()
+    pausa = WaCommercialConfig.get('pausa_activa') or False
+    saldo = budget_svc.presupuesto_disponible(hoy.year, hoy.month)
+    es_lab = es_dia_laborable(hoy.date())
+
+    ventana_ini_str = str(WaCommercialConfig.get('ventana_inicio') or '09:30')
+    ventana_fin_str = str(WaCommercialConfig.get('ventana_fin')    or '14:30')
+    try:
+        vi_h, vi_m = map(int, ventana_ini_str.split(':'))
+        vf_h, vf_m = map(int, ventana_fin_str.split(':'))
+        ini = hoy.replace(hour=vi_h, minute=vi_m, second=0, microsecond=0)
+        fin = hoy.replace(hour=vf_h, minute=vf_m, second=0, microsecond=0)
+        en_ventana = ini <= hoy <= fin
+    except Exception:
+        en_ventana = False
+
+    grupo_hoy_val = grupo_del_dia(hoy)
+
+    if pausa:
+        estado = 'pausada'
+    elif not es_lab:
+        estado = 'no_laborable'
+    elif not en_ventana:
+        estado = 'fuera_de_horario'
+    else:
+        estado = 'programada'
+
+    return jsonify({
+        'ok': True,
+        'estado': estado,
+        'factores': {
+            'marketing_habilitado':    marketing_on,
+            'pausa_activa':            pausa,
+            'saldo_disponible_soles':  float(saldo) if saldo is not None else None,
+            'es_dia_laborable':        es_lab,
+            'en_ventana_horaria':      en_ventana,
+            'ventana':                 f'{ventana_ini_str}-{ventana_fin_str}',
+            'grupo_hoy':               grupo_hoy_val,
+        },
+    })
+
+
+@wa_comercial_bp.route('/dashboard/presupuesto', methods=['GET'])
+@csrf.exempt
+def dashboard_presupuesto():
+    """Detalle presupuestario del mes actual para tab Ajustes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    hoy = now_peru()
+    mes_actual = budget_svc.resumen_periodo(hoy.year, hoy.month)
+    if hoy.month == 1:
+        mes_ant_y, mes_ant_m = hoy.year - 1, 12
+    else:
+        mes_ant_y, mes_ant_m = hoy.year, hoy.month - 1
+    mes_anterior = budget_svc.resumen_periodo(mes_ant_y, mes_ant_m)
+
+    return jsonify({
+        'ok':                      True,
+        'periodos':                [mes_actual, mes_anterior],
+        'costo_por_mensaje_soles': mes_actual.get('costo_por_mensaje_soles'),
+        'tarifa_referencia_usd':   WaCommercialConfig.get('tarifa_referencia_usd'),
+        'tipo_cambio_presupuesto': WaCommercialConfig.get('tipo_cambio_presupuesto'),
+    })
+
+
+@wa_comercial_bp.route('/dashboard/salud', methods=['GET'])
+@csrf.exempt
+def dashboard_salud():
+    """Estado técnico del sistema WA para tab Ajustes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() != 'false'
+    sync_key_ok  = bool(os.environ.get('SYNC_API_KEY', '').strip())
+
+    tc_data = {'disponible': False, 'info': 'Sin datos'}
+    try:
+        from app.models.exchange_rate import ExchangeRate
+        last = ExchangeRate.query.order_by(ExchangeRate.updated_at.desc()).first()
+        if last:
+            ahora        = now_peru()
+            edad_min     = int((ahora - last.updated_at).total_seconds() // 60) if last.updated_at else None
+            compra       = float(last.buy_rate)
+            venta        = float(last.sell_rate)
+            tc_data      = {
+                'disponible':     True,
+                'compra':         compra,
+                'venta':          venta,
+                'info':           f'USD {compra:.4f} / {venta:.4f}',
+                'fuente':         'exchange_rates',
+                'antiguedad_min': edad_min,
+            }
+    except Exception:
+        pass
+
+    reservas_huerfanas = 0
+    try:
+        from app.models.wa_budget import WaBudgetReservation
+        hace_24h = now_peru() - timedelta(hours=24)
+        reservas_huerfanas = WaBudgetReservation.query.filter(
+            WaBudgetReservation.estado == 'pendiente',
+            WaBudgetReservation.creado_en < hace_24h,
+        ).count()
+    except Exception:
+        pass
+
+    flask_sha = os.environ.get('RENDER_GIT_COMMIT', 'local')
+    if flask_sha and len(flask_sha) > 8:
+        flask_sha = flask_sha[:8]
+
+    return jsonify({
+        'ok':                   True,
+        'marketing_activo':     marketing_on,
+        'sync_key_configurada': sync_key_ok,
+        'tipo_cambio':          tc_data,
+        'reservas_huerfanas':   reservas_huerfanas,
+        'flask_sha':            flask_sha,
+        'timestamp':            now_peru().isoformat(),
+    })
+

@@ -418,8 +418,12 @@ def registrar_contacto(numero: str, respondio: bool = False):
     """
     ga = WaGroupAssignment.query.filter_by(numero=numero).first()
     if not ga:
-        log.warning('[engine] registrar_contacto: sin asignación para número (omitido)')
-        return
+        # Fase 1: crear asignación de ciclo con grupo='F' para tracking comercial
+        ga = WaGroupAssignment(numero=numero, grupo='F', activo=True,
+                               contactos_sin_respuesta=0)
+        db.session.add(ga)
+        log.info('[engine] registrar_contacto: asignación Fase 1 creada para %s***',
+                 numero[-4:] if len(numero) >= 4 else numero)
     ahora = now_peru()
     ga.ultimo_contacto = ahora
     frecuencia = WaCommercialConfig.get('frecuencia_min_dias') or 7

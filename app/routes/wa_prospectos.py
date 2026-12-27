@@ -1110,6 +1110,15 @@ def api_auto_elegibles():
               .yield_per(200))  # streaming para evitar cargar todo en RAM
 
     # ── Cargar listas de exclusión antes del loop ─────────────────────────────
+    # Fase 1: números en período de descanso (ciclo comercial)
+    from app.models.wa_group import WaGroupAssignment
+    _ahora = datetime.now()
+    _nums_en_descanso_f1 = set()
+    for (num_ga,) in db.session.query(WaGroupAssignment.numero).filter(
+        WaGroupAssignment.en_descanso_hasta > _ahora
+    ).all():
+        _nums_en_descanso_f1.add(num_ga)
+
     # Bot opt-out
     _bot_optout_nums = set()
     for (_bnum,) in db.session.query(WaBotSession.numero).filter(
@@ -1149,6 +1158,8 @@ def api_auto_elegibles():
     # ── Iterar streaming hasta completar limite elegibles ─────────────────────
     elegibles = []
     for r in rows_q:
+        if r.numero in _nums_en_descanso_f1:
+            continue
         if r.numero in _bot_optout_nums:
             continue
         if r.numero in nums_clientes:
