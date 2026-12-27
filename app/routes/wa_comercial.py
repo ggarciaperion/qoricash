@@ -540,6 +540,9 @@ def dashboard_resumen():
     con_numero       = WaProspectoBase.query.filter(
         WaProspectoBase.wa_validado != 'sin_wa'
     ).count()
+    con_email        = WaProspectoBase.query.filter(
+        WaProspectoBase.fecha_email.isnot(None)
+    ).count()
     opt_out_wa       = WaProspectoBase.query.filter(
         WaProspectoBase.opt_out_wa == True
     ).count()
@@ -566,12 +569,13 @@ def dashboard_resumen():
         'es_dia_laborable': es_laborable,
         'grupo_hoy': grupo_hoy,
         'prospectos': {
-            'total':          total_prospectos,
-            'con_numero_wa':  con_numero,
-            'opt_out_wa':     opt_out_wa,
-            'no_contactar':   no_contactar,
+            'total':              total_prospectos,
+            'con_numero_wa':      con_numero,
+            'elegibles_email':    con_email,
+            'opt_out_wa':         opt_out_wa,
+            'no_contactar':       no_contactar,
             'autorizados_marketing': autorizados,
-            'revocados':      revocados,
+            'revocados':          revocados,
         },
         'presupuesto_mes': presupuesto,
         'ejecucion_hoy': {
