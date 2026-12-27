@@ -253,7 +253,7 @@ def api_conversaciones():
                 return (1, lid)
             return (2, lid)
         result.sort(key=_sort_key)
-        return jsonify(result)
+        return jsonify({'conversaciones': result, 'total': len(result)})
     except Exception as e:
         log.error(f'[CRM] api_conversaciones error: {e}')
         return jsonify({'error': str(e)}), 500
@@ -1635,11 +1635,15 @@ def api_media_proxy(media_id):
 def api_wa_novedades():
     """Devuelve el conteo de mensajes entrantes no leídos."""
     try:
+        from app.models.wa_bot_session import WaBotSession
         count = WaMessage.query.filter_by(leido=False, direccion='entrante').count()
-        return jsonify({'ok': True, 'unread': count})
+        esp = WaBotSession.query.filter_by(estado_atencion='esperando').count()
+        return jsonify({'ok': True, 'unread': count, 'no_leidos': count,
+                        'nuevos_mensajes': count, 'esperando_asesor': esp})
     except Exception as e:
         log.error(f'[CRM] wa-novedades error: {e}')
-        return jsonify({'ok': True, 'unread': 0})
+        return jsonify({'ok': True, 'unread': 0, 'no_leidos': 0,
+                        'nuevos_mensajes': 0, 'esperando_asesor': 0})
 
 
 # ── IMPORT desde Google Sheets (uso único) ────────────────────────
@@ -2489,7 +2493,7 @@ def api_nota():
     """Guarda una nota interna sobre la conversación (no se envía al cliente)."""
     data   = request.get_json() or {}
     numero = data.get('numero', '').strip()
-    texto  = data.get('texto', '').strip()
+    texto  = data.get('texto', data.get('nota', '')).strip()
     if not numero or not texto:
         return jsonify({'ok': False, 'error': 'Faltan datos'}), 400
 

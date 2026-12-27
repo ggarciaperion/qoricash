@@ -26,7 +26,7 @@
 
     // Acciones — CRM (donde vive la lógica real)
     enviar:          (numero, mensaje)          => _post(BASE_CRM + '/api/enviar', {numero, mensaje}),
-    nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, nota}),
+    nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, texto: nota}),
     botToggle:       (numero)                   => _post(BASE_CRM + '/api/bot-toggle/' + enc(numero)),
     resolver:        (numero)                   => _post(BASE_CRM + '/api/resolver/' + enc(numero)),
     guardarContacto: (numero, nombre, empresa)  => _post(BASE_CRM + '/api/guardar-contacto', {numero, nombre, empresa}),
@@ -60,6 +60,8 @@
     prospPage:  1,
     prospQ:     '',
     prospTotal: 0,
+    drafts:     new Map(),   // borradores independientes por número
+    modoNotaPor: new Map(),  // modo nota independiente por número
   };
 
   // ── Inicialización ────────────────────────────────────────────────────────
@@ -190,8 +192,21 @@
   }
 
   async function seleccionarConversacion(numero) {
-    S.numero  = numero;
-    S.modoNota = false;
+    // Guardar borrador del contacto anterior antes de cambiar
+    const inputPrev = document.getElementById('wacMensajeInput');
+    if (inputPrev && S.numero && S.numero !== numero) {
+      S.drafts.set(S.numero, inputPrev.value);
+      S.modoNotaPor.set(S.numero, S.modoNota);
+    }
+
+    S.numero   = numero;
+    S.modoNota = S.modoNotaPor.get(numero) || false;
+
+    // Restaurar borrador del nuevo contacto
+    if (inputPrev) {
+      inputPrev.value = S.drafts.get(numero) || '';
+    }
+    setDisplay('wacNotaModeIndicator', S.modoNota ? '' : 'none');
 
     // Marcar activo
     document.querySelectorAll('.wac-conv-item').forEach(el => {
@@ -286,14 +301,16 @@
         '</div>' +
         '<div class="wac-ficha-numero-wa">📱 ' + fmtNum(numero) + '</div>' +
         (empresa ? '<div class="wac-ficha-empresa">🏢 ' + esc(empresa) + '</div>' : '') +
-        (ci.ruc   ? '<div class="wac-ficha-ruc small">RUC: '  + esc(ci.ruc)   + '</div>' : '') +
+        (ci.ruc || (ci.doc_tipo === 'RUC' ? ci.doc : '')
+          ? '<div class="wac-ficha-ruc small">RUC: '  + esc(ci.ruc || ci.doc) + '</div>'
+          : (ci.doc ? '<div class="wac-ficha-ruc small">' + esc(ci.doc_tipo || 'Doc') + ': ' + esc(ci.doc) + '</div>' : '')) +
         (ci.email ? '<div class="wac-ficha-email small">✉ '   + esc(ci.email) + '</div>' : '') +
       '</div>' +
       '<div class="wac-ficha-seccion">' +
         '<div class="wac-ficha-seccion-title">Estado chatbot</div>' +
         '<div class="wac-ficha-row"><span>Bot activo</span>' +
-          '<span class="wac-tag-small ' + (bot.bot_activo ? 'wac-tag-ok' : 'wac-tag-off') + '">' +
-            (bot.bot_activo ? 'Sí' : 'Pausado') + '</span></div>' +
+          '<span class="wac-tag-small ' + (!bot.bot_pausado ? 'wac-tag-ok' : 'wac-tag-off') + '">' +
+            (!bot.bot_pausado ? 'Sí' : 'Pausado') + '</span></div>' +
         '<div class="wac-ficha-row"><span>Atención</span>' +
           '<span class="wac-tag-small">' + estadoLabel(bot.estado_atencion) + '</span></div>' +
       '</div>' +
@@ -326,7 +343,7 @@
       estadoBadge.className    = 'wac-estado-badge wac-estado-' + estado.replace(/_/g, '-');
     }
 
-    S.botActivo = bot.bot_activo !== false;
+    S.botActivo = !bot.bot_pausado;
     setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
     const btnBot = document.getElementById('wacBtnBotToggle');
     if (btnBot) btnBot.classList.toggle('wac-btn-active', !S.botActivo);
@@ -344,13 +361,24 @@
     const texto = input.value.trim();
     if (!texto) return;
 
+    // Capturar destinatario en este momento para detectar cambio asíncrono
+    const destinatario = S.numero;
+    const esModoNota   = S.modoNota;
+
     input.value    = '';
     input.disabled = true;
+    S.drafts.delete(destinatario);
 
     try {
-      const res = S.modoNota
-        ? await API.nota(S.numero, texto)
-        : await API.enviar(S.numero, texto);
+      // Validar que el usuario no haya cambiado de contacto mientras esperábamos
+      if (S.numero !== destinatario) {
+        S.drafts.set(destinatario, texto); // devolver el borrador al contacto correcto
+        input.disabled = false;
+        return;
+      }
+      const res = esModoNota
+        ? await API.nota(destinatario, texto)
+        : await API.enviar(destinatario, texto);
 
       if (res.ok || res.success || res.enviado) {
         const dataMsgs = await API.mensajes(S.numero);
@@ -370,7 +398,8 @@
     if (!S.numero) return;
     const res = await API.botToggle(S.numero);
     if (res.ok || res.success) {
-      S.botActivo = !S.botActivo;
+      // Usar estado devuelto por el server (fuente de verdad)
+      S.botActivo = res.bot_pausado !== undefined ? !res.bot_pausado : !S.botActivo;
       setText('wacBotLabel', S.botActivo ? 'Bot' : 'Bot pausado');
       const btn = document.getElementById('wacBtnBotToggle');
       if (btn) btn.classList.toggle('wac-btn-active', !S.botActivo);

@@ -3026,7 +3026,7 @@ def _flujo_asesor(numero, estado_anterior=None):
     _msg_asesor = (
         f'💬 Cliente solicita asesor\n\n'
         f'WA: {numero}\n\n'
-        f'Atiéndelo en: https://app.qoricash.pe/whatsapp-comercial/'
+        f'Atiéndelo en: https://app.qoricash.pe/whatsapp-comercial/?numero={numero}'
     )
     _clave_asesor = f'asesor:{numero}'
     if not _alerta_ya_enviada(_clave_asesor):

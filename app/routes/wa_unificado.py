@@ -47,11 +47,13 @@ def index():
     import os
     wa_marketing_on = os.environ.get('WA_MARKETING_ENABLED', 'true').lower() == 'true'
     from app.utils.formatters import now_peru
+    numero_inicial = request.args.get('numero', '').strip()
     return render_template(
         'wa_unificado/centro.html',
         wa_marketing_on=wa_marketing_on,
         wa_fecha_hoy=now_peru().strftime('%A %d de %B de %Y'),
         user_role=current_user.role,
+        numero_inicial=numero_inicial,
     )
 
 

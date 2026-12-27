@@ -248,5 +248,15 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='wa_unificado/centro.js') }}?v=3"></script>
+{% if numero_inicial %}
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    // Abrir contacto directo desde URL ?numero=...
+    if (window.WacSeleccionar && '{{ numero_inicial | e }}') {
+      setTimeout(() => window.WacSeleccionar('{{ numero_inicial | e }}'), 600);
+    }
+  });
+</script>
+{% endif %}
 {% endblock %}
