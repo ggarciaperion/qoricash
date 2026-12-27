@@ -110,10 +110,19 @@ class MetaWaAdapter(OtpDeliveryAdapter):
             'template': {
                 'name': self._template,
                 'language': {'code': 'es'},
-                'components': [{
-                    'type': 'body',
-                    'parameters': [{'type': 'text', 'text': codigo}],
-                }],
+                'components': [
+                    {
+                        'type': 'body',
+                        'parameters': [{'type': 'text', 'text': codigo}],
+                    },
+                    # Botón COPY_CODE de autenticación — índice 0, url con {{1}} = código
+                    {
+                        'type': 'button',
+                        'sub_type': 'url',
+                        'index': '0',
+                        'parameters': [{'type': 'text', 'text': codigo}],
+                    },
+                ],
             },
         }
         headers = {
@@ -171,13 +180,16 @@ def get_adapter() -> OtpDeliveryAdapter:
     if os.environ.get('WA_OTP_ENABLED', 'false').lower() != 'true':
         return NullAdapter()
 
-    phone_id = os.environ.get('WA_OTP_PHONE_ID', '').strip()
-    token    = os.environ.get('WA_OTP_ACCESS_TOKEN', '').strip()
+    # WA_OTP_PHONE_ID/ACCESS_TOKEN específicos; si no, usar las vars globales del servicio
+    phone_id = (os.environ.get('WA_OTP_PHONE_ID', '').strip()
+                or os.environ.get('WA_PHONE_NUMBER_ID', '').strip())
+    token    = (os.environ.get('WA_OTP_ACCESS_TOKEN', '').strip()
+                or os.environ.get('WA_ACCESS_TOKEN', '').strip())
     template = os.environ.get('WA_OTP_TEMPLATE', 'qoricash_verificacion_otp').strip()
     gv       = os.environ.get('META_GRAPH_API_VERSION', 'v21.0').strip()
 
     if not phone_id or not token:
-        log.warning('[otp] WA_OTP_ENABLED=true pero WA_OTP_PHONE_ID/ACCESS_TOKEN faltantes — usando NullAdapter')
+        log.warning('[otp] WA_OTP_ENABLED=true pero phone_id/token faltantes — usando NullAdapter')
         return NullAdapter()
 
     return MetaWaAdapter(phone_id=phone_id, access_token=token,
