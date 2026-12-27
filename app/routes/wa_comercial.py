@@ -907,3 +907,59 @@ def dashboard_salud():
         'timestamp':            now_peru().isoformat(),
     })
 
+
+@wa_comercial_bp.route('/dashboard/conversiones', methods=['GET'])
+@csrf.exempt
+def dashboard_conversiones():
+    """Embudo de conversiones WA: contactados → respondidos → interesados → clientes."""
+    if not _check_view() and not _check_wa_key():
+        return jsonify({'ok': False, 'error': 'Unauthorized'}), 401
+
+    from app.models.wa_campana_prospecto import WaCampanaProspecto
+
+    # Contactados = prospectos con al menos un envío exitoso
+    contactados = db.session.query(
+        WaCampanaProspecto.numero_id
+    ).filter(WaCampanaProspecto.estado.in_(['enviado', 'entregado', 'leido', 'respondido'])
+    ).distinct().count()
+
+    respondidos = db.session.query(
+        WaCampanaProspecto.numero_id
+    ).filter(WaCampanaProspecto.estado == 'respondido').distinct().count()
+
+    # Resultado desde Google Sheets (campo sincronizado en WaProspectoBase)
+    interesados  = WaProspectoBase.query.filter(
+        WaProspectoBase.resultado.in_(['INTERESADO', 'COTIZO'])
+    ).count()
+    convertidos  = WaProspectoBase.query.filter_by(resultado='CLIENTE').count()
+
+    # Operaciones vinculadas: clientes que tienen RUC en común con prospectos de Fase 1
+    ops_vinculadas = 0
+    try:
+        from app.models.client import Client
+        ops_vinculadas = db.session.query(Client.id).join(
+            WaProspectoBase, Client.dni == WaProspectoBase.ruc
+        ).filter(Client.dni.isnot(None), WaProspectoBase.ruc.isnot(None)).count()
+    except Exception:
+        pass
+
+    total_base = WaProspectoBase.query.count()
+    tasa_respuesta = round(respondidos / contactados * 100, 1) if contactados else None
+    tasa_conversion = round(convertidos / contactados * 100, 1) if contactados else None
+
+    return jsonify({
+        'ok': True,
+        'embudo': {
+            'total_base':      total_base,
+            'contactados':     contactados,
+            'respondidos':     respondidos,
+            'interesados':     interesados,
+            'convertidos':     convertidos,
+            'ops_vinculadas':  ops_vinculadas,
+        },
+        'tasas': {
+            'respuesta':   tasa_respuesta,
+            'conversion':  tasa_conversion,
+        },
+    })
+

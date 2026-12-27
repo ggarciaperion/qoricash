@@ -423,7 +423,7 @@ const Views = {
     const wrap = $('#wav-act-lista', elParent || document);
     if (!wrap) return;
     wrap.innerHTML = _loadingSkeleton();
-    const d = await API.jornadas();
+    const [d, convData] = await Promise.all([API.jornadas(), API.conversiones().catch(() => null)]);
     if (!d || !d.ok) { wrap.innerHTML = _errHtml(); return; }
 
     const t  = d.totales || {};
@@ -433,7 +433,37 @@ const Views = {
     const intentos  = totalHist - (t.pendientes || 0);
     const fmtTasa = v => v != null ? _fmt(v, 1) + '%' : 'Sin datos';
 
+    const conv = (convData && convData.ok) ? (convData.embudo || {}) : null;
+    const convPanel = conv ? `
+      <div class="wa-panel" style="margin-bottom:16px">
+        <div class="wa-panel-header">
+          <span class="wa-panel-title"><i class="bi bi-funnel" style="margin-right:6px;color:var(--wa-q)"></i>Embudo de Conversión</span>
+        </div>
+        <div class="wa-panel-body">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            ${[
+              ['Base prospectos', conv.total_base, 'gray'],
+              ['Contactados (WA enviado)', conv.contactados, 'blue'],
+              ['Respondieron', conv.respondidos, 'amber'],
+              ['Interesados / Cotizaron', conv.interesados, 'amber'],
+              ['Convertidos (CLIENTE)', conv.convertidos, 'green'],
+              ['Ops. vinculadas (RUC)', conv.ops_vinculadas, 'green'],
+            ].map(([label, n, color]) => `
+              <div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--wa-border-2);font-size:12px">
+                <span style="color:var(--wa-text-3)">${label}</span>
+                <strong style="color:var(--wa-${color})">${_fmt(n)}</strong>
+              </div>`).join('')}
+          </div>
+          ${convData.tasas && convData.tasas.respuesta != null ? `
+          <div style="margin-top:8px;font-size:11px;color:var(--wa-text-4)">
+            Tasa respuesta: <strong>${_fmt(convData.tasas.respuesta, 1)}%</strong>
+            ${convData.tasas.conversion != null ? ` · Tasa conversión: <strong>${_fmt(convData.tasas.conversion, 1)}%</strong>` : ''}
+          </div>` : ''}
+        </div>
+      </div>` : '';
+
     wrap.innerHTML = `
+      ${convPanel}
       <div class="wa-panel" style="margin-bottom:16px">
         <div class="wa-panel-header">
           <span class="wa-panel-title">Resultados Acumulados</span>
