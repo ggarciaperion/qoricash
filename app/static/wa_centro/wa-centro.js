@@ -96,14 +96,6 @@ const API = {
     return this._get(`${WA_API_BASE}/prospectos/lista?${qs}`);
   },
   prospecto_ficha(id) { return this._get(`${WA_API_BASE}/prospectos/${id}`); },
-  /* Suscripciones */
-  suscripciones()      { return this._get(`${WA_API_BASE}/suscripciones`); },
-  suscripciones_lista(params) {
-    const qs = new URLSearchParams(params).toString();
-    return this._get(`${WA_API_BASE}/suscripciones/lista?${qs}`);
-  },
-  suscriptor_ficha(id) { return this._get(`${WA_API_BASE}/suscripciones/${id}`); },
-  suscripcion_info()   { return this._get(`${WA_API_BASE}/suscripcion/info`); },
   /* Presupuesto, conversiones, config, salud */
   presupuesto()  { return this._get(`${WA_API_BASE}/presupuesto`); },
   conversiones() { return this._get(`${WA_API_BASE}/conversiones`); },
@@ -137,6 +129,9 @@ const Router = {
   },
 };
 
+/* Map old view IDs to new 4-tab IDs for any backward-compat links */
+const _VIEW_MAP = { jornadas:'actividad', calendario:'actividad', presupuesto:'ajustes', conversiones:'ajustes', configuracion:'ajustes', salud:'ajustes' };
+
 /* ════════════════════════════════════════════════════════
    STATUS CHIP — estado multi-factor (OBJ 7)
    ════════════════════════════════════════════════════════ */
@@ -153,7 +148,6 @@ const StatusChip = {
     const map = {
       marketing_deshabilitado: ['off', ''],
       'campaña_pausada':        ['paused', 'pulse'],
-      sin_suscriptores:         ['warn', ''],
       presupuesto_agotado:      ['warn', ''],
       fuera_de_horario:         ['gray', ''],
       programada:               ['sched', ''],
@@ -301,16 +295,18 @@ function _toast(msg, type) {
    ════════════════════════════════════════════════════════ */
 const Views = {
 
-  /* ── 1. RESUMEN (OBJ 7: multi-factor status) ── */
+  /* ── 1. RESUMEN ── */
   async resumen() {
     const el = $('#wav-resumen');
     el.innerHTML = _loadingSkeleton();
-    const [d, est] = await Promise.all([API.resumen(), API.estado()]);
+    const [d, est, jornadasD] = await Promise.all([API.resumen(), API.estado(), API.jornadas()]);
     if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
 
     const p = d.prospectos || {};
     const lock = d.ejecucion_hoy || {};
     const pres = d.presupuesto_mes || {};
+    const totales = (jornadasD && jornadasD.ok) ? (jornadasD.totales || {}) : {};
+    const ultimasJornadas = (jornadasD && jornadasD.ok) ? (jornadasD.jornadas_motor_nuevo || []).slice(0, 5) : [];
 
     // Sync pausa from config
     const cfg = await API.config_wa().catch(() => null);
@@ -344,10 +340,19 @@ const Views = {
               </div>
             </div>
           </div>
+          <div class="wa-panel" style="margin-bottom:16px">
+            <div class="wa-panel-header">
+              <span class="wa-panel-title">Resultados Acumulados</span>
+              <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Router.go('actividad')">
+                <i class="bi bi-arrow-right"></i> Ver todo
+              </button>
+            </div>
+            <div class="wa-panel-body">${_resultadosBar(totales)}</div>
+          </div>
           <div class="wa-kpi-grid">
             ${_kpi('Total Prospectos', _fmt(p.total), '', '')}
             ${_kpi('Con Número WA', _fmt(p.con_numero_wa), '', 'green')}
-            ${_kpi('Marketing Autorizado', _fmt(p.autorizados_marketing), 'consentimientos', 'green')}
+            ${_kpi('Elegibles (email)', _fmt(p.elegibles_email), 'con fecha_email', 'green')}
             ${_kpi('Opt-out / Excluidos', _fmt((p.opt_out_wa||0)+(p.no_contactar||0)), '', 'amber')}
           </div>
           <div class="wa-panel">
@@ -361,75 +366,98 @@ const Views = {
             <div class="wa-panel-body">${_motorFactoresHtml(est)}</div>
           </div>
           <div class="wa-panel">
-            <div class="wa-panel-header"><span class="wa-panel-title">Universo WA</span></div>
-            <div class="wa-panel-body">${_universoPieHtml(p)}</div>
+            <div class="wa-panel-header">
+              <span class="wa-panel-title">Últimas Jornadas</span>
+              <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Router.go('actividad')">
+                <i class="bi bi-calendar3"></i>
+              </button>
+            </div>
+            <div class="wa-panel-body" style="padding:0 18px">
+              ${ultimasJornadas.length
+                ? _jornadasMotorNuevoHtml(ultimasJornadas)
+                : '<p style="color:var(--wa-text-3);font-size:12px;padding:12px 0">Sin jornadas recientes.</p>'}
+            </div>
           </div>
         </div>
       </div>`;
   },
 
-  /* ── 2. JORNADAS (OBJ 6: clickable ficha) ── */
-  async jornadas() {
-    const el = $('#wav-jornadas');
-    el.innerHTML = _loadingSkeleton();
+  /* ── 3. ACTIVIDAD (jornadas + calendario con toggle) ── */
+  _actMode: 'lista',
+  _calMes: null,
+  _calAnio: null,
+
+  async actividad() {
+    const el = $('#wav-actividad');
+    el.innerHTML = `
+      <div class="wa-act-toolbar">
+        <button class="btn-wa btn-sm wa-act-toggle ${this._actMode === 'lista' ? 'active' : 'btn-wa-secondary'}" data-mode="lista">
+          <i class="bi bi-list-ul"></i> Lista
+        </button>
+        <button class="btn-wa btn-sm wa-act-toggle ${this._actMode === 'calendario' ? 'active' : 'btn-wa-secondary'}" data-mode="calendario">
+          <i class="bi bi-calendar3"></i> Calendario
+        </button>
+      </div>
+      <div id="wav-act-lista" class="wa-act-pane ${this._actMode === 'lista' ? 'active' : ''}">${_loadingSkeleton()}</div>
+      <div id="wav-act-cal" class="wa-act-pane ${this._actMode === 'calendario' ? 'active' : ''}"></div>`;
+
+    $$('.wa-act-toggle', el).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.mode;
+        this._actMode = mode;
+        $$('.wa-act-toggle', el).forEach(b => {
+          b.className = `btn-wa btn-sm wa-act-toggle ${b.dataset.mode === mode ? 'active' : 'btn-wa-secondary'}`;
+        });
+        $$('.wa-act-pane', el).forEach(p => p.classList.remove('active'));
+        $(`#wav-act-${mode}`, el).classList.add('active');
+        if (mode === 'lista') this._renderActividadLista(el);
+        else this._renderActividadCal(el);
+      });
+    });
+
+    if (this._actMode === 'lista') this._renderActividadLista(el);
+    else this._renderActividadCal(el);
+  },
+
+  async _renderActividadLista(elParent) {
+    const wrap = $('#wav-act-lista', elParent || document);
+    if (!wrap) return;
+    wrap.innerHTML = _loadingSkeleton();
     const d = await API.jornadas();
-    if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
+    if (!d || !d.ok) { wrap.innerHTML = _errHtml(); return; }
 
     const t  = d.totales || {};
     const ts = d.tasas   || {};
     const jornadas = d.jornadas_motor_nuevo || [];
-
-    // KPIs históricos del motor anterior
     const totalHist = t.total || 0;
     const intentos  = totalHist - (t.pendientes || 0);
     const fmtTasa = v => v != null ? _fmt(v, 1) + '%' : 'Sin datos';
 
-    el.innerHTML = `
-      <div class="wa-alert wa-alert-info" style="margin-bottom:12px">
-        <i class="bi bi-info-circle-fill"></i>
-        <span><strong>Historial:</strong> ${_fmt(totalHist)} registros del motor anterior.
-        <strong>Jornadas recientes:</strong> motor nuevo (últimos 30 días).</span>
-      </div>
+    wrap.innerHTML = `
       <div class="wa-panel" style="margin-bottom:16px">
         <div class="wa-panel-header">
-          <span class="wa-panel-title">Estados — Motor Anterior</span>
-          <span style="font-size:11px;color:var(--wa-text-4)">Total acumulado histórico</span>
+          <span class="wa-panel-title">Resultados Acumulados</span>
+          <span style="font-size:11px;color:var(--wa-text-4)">${_fmt(totalHist)} registros totales</span>
         </div>
         <div class="wa-panel-body">
-          <div class="wa-kpi-grid">
-            ${_kpi('Total registros', _fmt(totalHist), 'acumulado', '')}
-            ${_kpi('En tránsito', _fmt(t.enviados), 'pendiente de entrega', '')}
-            ${_kpi('Entregados', _fmt(t.entregados), '', 'green')}
-            ${_kpi('Leídos', _fmt(t.leidos), '', 'green')}
-          </div>
-          <div class="wa-kpi-grid" style="margin-top:0">
-            ${_kpi('Respondidos', _fmt(t.respondidos), '', 'green')}
-            ${_kpi('Fallidos', _fmt(t.fallidos), '', 'red')}
-            ${_kpi('Pendientes', _fmt(t.pendientes), 'en cola', '')}
-            ${_kpi('Intentos', _fmt(intentos), 'excl. pendientes', '')}
-          </div>
-          <div class="wa-kpi-grid" style="margin-top:0">
-            ${_kpi('Tasa de entrega', fmtTasa(ts.tasa_entrega),
-                   '(entregados+leídos+resp.) / salientes', ts.tasa_entrega >= 80 ? 'green' : 'amber')}
-            ${_kpi('Tasa de lectura', fmtTasa(ts.tasa_lectura),
-                   'leídos / con entrega confirmada', ts.tasa_lectura >= 50 ? 'green' : 'amber')}
-            ${_kpi('Tasa de respuesta', fmtTasa(ts.tasa_respuesta),
-                   'respondidos / con entrega confirmada', 'green')}
-            ${_kpi('Tasa de fallos', fmtTasa(ts.tasa_fallo),
-                   'fallidos / mensajes salientes', ts.tasa_fallo > 20 ? 'red' : 'amber')}
+          ${_resultadosBar(t)}
+          <div class="wa-kpi-grid" style="margin-top:12px">
+            ${_kpi('Tasa de entrega', fmtTasa(ts.tasa_entrega), '(entregados+leídos+resp.)/salientes', ts.tasa_entrega >= 80 ? 'green' : 'amber')}
+            ${_kpi('Tasa de lectura', fmtTasa(ts.tasa_lectura), 'leídos/entregados', ts.tasa_lectura >= 50 ? 'green' : 'amber')}
+            ${_kpi('Tasa de respuesta', fmtTasa(ts.tasa_respuesta), 'respondidos/entregados', 'green')}
+            ${_kpi('Tasa de fallos', fmtTasa(ts.tasa_fallo), 'fallidos/salientes', ts.tasa_fallo > 20 ? 'red' : 'amber')}
           </div>
         </div>
       </div>
       <div class="wa-panel" style="margin-bottom:16px">
         <div class="wa-panel-header">
-          <span class="wa-panel-title">Jornadas Recientes — Motor Nuevo</span>
+          <span class="wa-panel-title">Jornadas Recientes</span>
           <span style="font-size:11px;color:var(--wa-text-4)">Clic para ver detalle</span>
         </div>
         <div class="wa-panel-body">
           ${jornadas.length
             ? _jornadasMotorNuevoHtml(jornadas)
-            : '<p style="color:var(--wa-text-3);font-size:12px">Sin jornadas registradas en los últimos 30 días (motor nuevo).</p>'
-          }
+            : '<p style="color:var(--wa-text-3);font-size:12px">Sin jornadas registradas en los últimos 30 días.</p>'}
         </div>
       </div>
       <div class="wa-panel">
@@ -438,17 +466,14 @@ const Views = {
       </div>`;
   },
 
-  /* ── 3. CALENDARIO (OBJ 6: monthly grid) ── */
-  _calMes: null,
-  _calAnio: null,
-
-  async calendario() {
-    const el = $('#wav-calendario');
-    el.innerHTML = _loadingSkeleton();
+  async _renderActividadCal(elParent) {
+    const wrap = $('#wav-act-cal', elParent || document);
+    if (!wrap) return;
+    wrap.innerHTML = _loadingSkeleton();
     const hoy = new Date();
     if (!this._calAnio) this._calAnio = hoy.getFullYear();
     if (!this._calMes) this._calMes = hoy.getMonth() + 1;
-    await this._renderCalendario(el, this._calAnio, this._calMes);
+    await this._renderCalendario(wrap, this._calAnio, this._calMes);
   },
 
   async _renderCalendario(el, anio, mes) {
@@ -686,287 +711,29 @@ const Views = {
         </div>` : ''}`);
   },
 
-  /* ── 5. SUSCRIPCIONES (OBJ 4: tabla + QR) ── */
-  _suscPage: 1,
-  _suscFilters: {},
-
-  async suscripciones() {
-    const el = $('#wav-suscripciones');
+  /* ── 4. AJUSTES (control + presupuesto + salud + config) ── */
+  async ajustes() {
+    const el = $('#wav-ajustes');
     el.innerHTML = _loadingSkeleton();
-    this._suscPage = 1;
-    this._suscFilters = {};
 
-    const [kpiData, info] = await Promise.all([
-      API.suscripciones(),
-      API.suscripcion_info(),
+    const [presData, cfgData, histData, saludData] = await Promise.all([
+      API.presupuesto(),
+      API.config_wa(),
+      API.config_historial(),
+      API.salud(),
     ]);
-    if (!kpiData || !kpiData.ok) { el.innerHTML = _errHtml(); return; }
 
-    const kpis  = kpiData.kpis  || {};
-    const cfg   = kpiData.config_ciclo || {};
-    const mecan = info && info.mecanismos ? info.mecanismos : {};
-    const suscUrl = info && info.suscripcion_url ? info.suscripcion_url : '';
-
-    // OBJ 1: PROSPECTO ACTIVO vs CLIENTE ACTIVO
-    const freqDist = kpiData.distribucion_frecuencia || {};
-    const freqLabels = {diario:'Diario',tres_veces_semana:'3×/sem',semanal:'Semanal',quincenal:'Quincenal',mensual:'Mensual'};
-    const freqHtml = Object.entries(freqDist).filter(([,n])=>n>0).map(([k,n])=>
-      `<span class="wa-chip" style="background:var(--wa-green-bg,#f0fdf4);color:var(--wa-green,#16a34a);font-size:10px;margin:2px">${freqLabels[k]||k}: ${n}</span>`
-    ).join('');
-
-    el.innerHTML = `
-      <div class="wa-kpi-grid" style="grid-template-columns:repeat(auto-fill,minmax(140px,1fr))">
-        ${_kpi('Total suscriptores', _fmt(kpis.total_suscriptores), '', '')}
-        ${_kpi('🟢 PROSPECTO activo', _fmt(kpis.prospectos_activos), 'ciclo inicial (30d)', 'blue')}
-        ${_kpi('⭐ CLIENTE activo', _fmt(kpis.clientes_activos), 'ciclo cliente (60d)', 'green')}
-        ${_kpi('En descanso', _fmt(kpis.en_descanso), '', 'amber')}
-        ${_kpi('Pend. reactivación', _fmt(kpis.pendiente_reactivacion), _fmt(kpis.reactivacion_pendiente_notif)+' sin notificar', 'amber')}
-        ${_kpi('Bajas voluntarias', _fmt(kpis.bajas_voluntarias), '', 'red')}
-        ${_kpi('Pend. verificación', _fmt(kpis.pendiente_verificacion), '', '')}
-        ${_kpi('Conversiones', _fmt(kpis.con_operacion_vinculada), 'con op. vinculada', kpis.con_operacion_vinculada > 0 ? 'green' : '')}
-        ${_kpi('Tasa conversión', (kpis.tasa_activacion_pct || 0).toFixed(1) + '%', '', kpis.tasa_activacion_pct >= 30 ? 'green' : 'amber')}
-        ${_kpi('Vencen en 7d', _fmt(kpis.proximos_vencimientos_7d), '', kpis.proximos_vencimientos_7d > 0 ? 'amber' : '')}
-        ${_kpi('Costo proyectado/mes', 'S/ '+(kpis.costo_proyectado_mes_soles||0).toFixed(2), 'basado en activos', '')}
-      </div>
-      <div style="margin:8px 0 16px;display:flex;flex-wrap:wrap;align-items:center;gap:4px">
-        <span style="font-size:11px;color:var(--wa-text-3);margin-right:4px">Distribución por frecuencia:</span>
-        ${freqHtml || '<span style="font-size:11px;color:var(--wa-text-4)">Sin activos</span>'}
-      </div>
-      <div class="wa-resumen-layout">
-        <div class="wa-resumen-main">
-          <div class="wa-panel" style="margin-bottom:16px">
-            <div class="wa-panel-header">
-              <span class="wa-panel-title">Enlace de Suscripción</span>
-            </div>
-            <div class="wa-panel-body">
-              <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
-                <input class="wa-input" id="wa-susc-url" readonly value="${suscUrl}"
-                       style="flex:1;font-size:11px">
-                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._copyLink()">
-                  <i class="bi bi-clipboard"></i> Copiar
-                </button>
-              </div>
-              <div style="display:flex;gap:8px">
-                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._showQR('${suscUrl}')">
-                  <i class="bi bi-qr-code"></i> Ver QR
-                </button>
-                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._downloadQR()">
-                  <i class="bi bi-download"></i> Descargar QR
-                </button>
-                <a class="btn-wa btn-wa-secondary btn-sm" href="${suscUrl || '#'}"
-                   target="_blank" rel="noopener">
-                  <i class="bi bi-box-arrow-up-right"></i> Vista previa
-                </a>
-              </div>
-            </div>
-          </div>
-          <div class="wa-panel">
-            <div class="wa-panel-header">
-              <span class="wa-panel-title">Tabla de Suscriptores</span>
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                <select class="wa-input" id="wa-susc-f-estado" style="font-size:11px;padding:4px 8px;width:auto">
-                  <option value="">Todos los estados</option>
-                  <option value="activo">Activo</option>
-                  <option value="en_evaluacion">En evaluación</option>
-                  <option value="pendiente_verificacion">Pend. verificación</option>
-                  <option value="en_descanso">En descanso</option>
-                  <option value="pendiente_reactivacion">Pend. reactivación</option>
-                  <option value="inactivo">Inactivo</option>
-                  <option value="baja_voluntaria">Baja voluntaria</option>
-                </select>
-                <select class="wa-input" id="wa-susc-f-freq" style="font-size:11px;padding:4px 8px;width:auto">
-                  <option value="">Todas las frecuencias</option>
-                  <option value="diario">Diario</option>
-                  <option value="tres_veces_semana">3×/semana</option>
-                  <option value="semanal">Semanal</option>
-                  <option value="quincenal">Quincenal</option>
-                  <option value="mensual">Mensual</option>
-                </select>
-                <input class="wa-input" id="wa-susc-f-q" type="text"
-                       placeholder="Buscar nombre/RUC..." style="font-size:11px;padding:4px 8px;width:160px">
-                <button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._applyFiltrosSusc()">
-                  <i class="bi bi-search"></i>
-                </button>
-              </div>
-            </div>
-            <div class="wa-panel-body" id="wa-susc-tabla-wrap">
-              ${_loadingSkeleton()}
-            </div>
-            <div class="wa-pagination" id="wa-susc-pag"></div>
-          </div>
-        </div>
-        <div class="wa-resumen-side">
-          <div class="wa-panel">
-            <div class="wa-panel-header"><span class="wa-panel-title">Ciclo de Vida</span></div>
-            <div class="wa-panel-body">
-              ${_statRow('Ciclo inicial — PROSPECTO (días)', cfg.periodo_inicial_dias)}
-              ${_statRow('Ciclo cliente — CLIENTE (días)', cfg.periodo_evaluacion_dias)}
-              ${_statRow('Descanso post-ciclo (días)', cfg.periodo_descanso_suscriptor_dias)}
-              ${_statRow('Ventana renovación (días)', cfg.renovacion_operacion_dias)}
-              ${_statRow('Máx. reactivaciones', cfg.max_reactivaciones)}
-              ${_statRow('Frecuencias disponibles', (cfg.frecuencias_disponibles || '').split(',').length)}
-            </div>
-          </div>
-          <div class="wa-panel" style="margin-top:12px">
-            <div class="wa-panel-header"><span class="wa-panel-title">Mecanismos</span></div>
-            <div class="wa-panel-body">
-              ${_mecanismosHtml(mecan)}
-            </div>
-          </div>
-        </div>
-      </div>`;
-
-    const fEstado = $('#wa-susc-f-estado');
-    const fFreq   = $('#wa-susc-f-freq');
-    if (fEstado) fEstado.addEventListener('change', () => WA.Views._applyFiltrosSusc());
-    if (fFreq)   fFreq.addEventListener('change', () => WA.Views._applyFiltrosSusc());
-
-    await this._renderSuscripciones();
-  },
-
-  _applyFiltrosSusc() {
-    this._suscPage = 1;
-    this._suscFilters = {};
-    const fE = $('#wa-susc-f-estado'); if (fE && fE.value) this._suscFilters.estado = fE.value;
-    const fF = $('#wa-susc-f-freq');  if (fF && fF.value) this._suscFilters.frecuencia = fF.value;
-    const fQ = $('#wa-susc-f-q');     if (fQ && fQ.value) this._suscFilters.q = fQ.value;
-    this._renderSuscripciones();
-  },
-
-  async _renderSuscripciones() {
-    const wrap = $('#wa-susc-tabla-wrap');
-    const pagWrap = $('#wa-susc-pag');
-    if (!wrap) return;
-    wrap.innerHTML = _loadingSkeleton();
-    const params = { page: this._suscPage, per_page: 25, ...this._suscFilters };
-    const d = await API.suscripciones_lista(params);
-    if (!d || !d.ok) { wrap.innerHTML = _errHtml(); return; }
-
-    wrap.innerHTML = `<div style="overflow:auto">${_suscriptorTabla(d.items || [])}</div>`;
-    if (pagWrap) {
-      pagWrap.innerHTML = `
-        <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sp" ${d.page<=1?'disabled':''}>
-          <i class="bi bi-chevron-left"></i>
-        </button>
-        <span style="font-size:12px;color:var(--wa-text-3)">Pág. ${d.page || 1}/${d.pages || 1}</span>
-        <button class="btn-wa btn-wa-secondary btn-sm" id="wa-sn"
-                ${d.page>=d.pages?'disabled':''}>
-          <i class="bi bi-chevron-right"></i>
-        </button>`;
-      const sp = $('#wa-sp', pagWrap);
-      const sn = $('#wa-sn', pagWrap);
-      if (sp) sp.addEventListener('click', () => {
-        if (this._suscPage > 1) { this._suscPage--; this._renderSuscripciones(); }
-      });
-      if (sn) sn.addEventListener('click', () => {
-        if (d.page < d.pages) { this._suscPage++; this._renderSuscripciones(); }
-      });
-    }
-  },
-
-  async _verFichaSuscriptor(id) {
-    const d = await API.suscriptor_ficha(id);
-    if (!d || !d.ok) { _toast('Error al cargar ficha', 'err'); return; }
-    const s = d.suscriptor || {};
-    const hist = d.historial || [];
-    const estadoColor = { activo:'green', baja_voluntaria:'red', en_descanso:'amber',
-                          inactivo:'red', en_evaluacion:'blue',
-                          pendiente_verificacion:'', pendiente_reactivacion:'amber' };
-    Modal.open('Ficha de Suscriptor', `
-      <div style="font-size:13px;line-height:1.8">
-        <div class="wa-kpi-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px">
-          ${_kpi('Estado', s.estado ? s.estado.replace(/_/g,' ') : '—', '', estadoColor[s.estado] || '')}
-          ${_kpi('Ciclo', s.ciclo_actual || 0, '', '')}
-          ${_kpi('Frecuencia', s.frecuencia_label || '—', '', '')}
-          ${_kpi('Enviados', s.total_enviados || 0, '', '')}
-        </div>
-        <table style="width:100%;font-size:12px;border-collapse:collapse">
-          ${[
-            ['Nombre', s.nombre],
-            ['Número', s.numero],
-            ['Email', s.email],
-            ['RUC', s.ruc], ['DNI', s.dni],
-            ['OTP verificado', s.otp_verificado ? 'Sí' : 'No'],
-            ['Operación vinculada', s.operation_id || 'Sin vincular'],
-            ['Ciclo inicia', s.ciclo_inicio_en ? _fmtDate(s.ciclo_inicio_en) : '—'],
-            ['Ciclo vence', s.ciclo_vence_en ? _fmtDate(s.ciclo_vence_en) : '—'],
-            ['Descanso hasta', s.descanso_hasta ? _fmtDate(s.descanso_hasta) : '—'],
-            ['Reactivaciones', s.reactivaciones],
-            ['Último envío', s.ultimo_envio ? _fmtDate(s.ultimo_envio) : '—'],
-            ['Canal origen', s.canal_origen],
-            ['Suscrito el', s.creado_en ? _fmtDate(s.creado_en) : '—'],
-          ].filter(r => r[1] != null && r[1] !== '').map(([k,v]) =>
-            `<tr><td style="color:var(--wa-text-3);padding:3px 8px 3px 0;width:140px">${k}</td>
-                 <td style="padding:3px 0">${v}</td></tr>`
-          ).join('')}
-        </table>
-        ${hist.length ? `
-          <div style="margin-top:16px">
-            <div style="font-weight:600;font-size:12px;margin-bottom:8px;color:var(--wa-text-2)">Historial</div>
-            ${hist.map(h => `
-              <div style="display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--wa-border-2);font-size:11px">
-                <span style="color:var(--wa-text-4);min-width:95px">${h.creado_en ? _fmtDate(h.creado_en) : ''}</span>
-                <span>${h.estado_anterior || '—'} → <strong>${h.estado_nuevo}</strong></span>
-                <span style="color:var(--wa-text-3)">${h.motivo || ''}</span>
-              </div>`).join('')}
-          </div>` : ''}
-      </div>`);
-  },
-
-  _copyLink() {
-    const inp = $('#wa-susc-url');
-    if (inp) { inp.select(); document.execCommand('copy'); _toast('Enlace copiado', 'ok'); }
-  },
-
-  _showQR(url) {
-    if (!url) return;
-    const canvasId = 'wa-qr-canvas';
-    Modal.open('Código QR de Suscripción', `
-      <div style="text-align:center;padding:16px">
-        <canvas id="${canvasId}"></canvas>
-        <p style="font-size:11px;color:var(--wa-text-3);margin-top:8px;word-break:break-all">${url}</p>
-      </div>`, null);
-    // Generate QR after modal renders
-    setTimeout(() => {
-      const canvas = document.getElementById(canvasId);
-      if (canvas && window.QRCode) {
-        window.QRCode.toCanvas(canvas, url, { width: 220, margin: 2 }, err => {
-          if (err) canvas.parentElement.innerHTML = `<p style="color:red">Error generando QR: ${err.message}</p>`;
-        });
-      } else if (!window.QRCode) {
-        const c = document.getElementById(canvasId);
-        if (c) c.parentElement.innerHTML = `<p style="font-size:12px;color:var(--wa-text-3)">Librería QR no disponible.<br>URL: <code>${url}</code></p>`;
-      }
-    }, 50);
-  },
-
-  _downloadQR() {
-    const canvas = document.getElementById('wa-qr-canvas');
-    if (!canvas) { _toast('Abre el QR primero', 'warn'); return; }
-    const link = document.createElement('a');
-    link.download = 'qr-suscripcion-qoricash.png';
-    link.href = canvas.toDataURL('image/png');
-    link.click();
-    _toast('QR descargado', 'ok');
-  },
-
-  /* ── 6. PRESUPUESTO (OBJ 5: métricas + simulador) ── */
-  async presupuesto() {
-    const el = $('#wav-presupuesto');
-    el.innerHTML = _loadingSkeleton();
-    const d = await API.presupuesto();
-    if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
-
-    const pMes = d.periodos && d.periodos[0] ? d.periodos[0] : {};
-    const costo = d.costo_por_mensaje_soles || 0;
-    const capMax = d.capacidad_diaria_max || 300;
+    const isMaster = _isMaster();
+    const marketingOn = (window._WA_MARKETING_ON !== false);
+    const paused = Pause._paused;
+    const cfg = (cfgData && cfgData.ok && cfgData.config) ? cfgData.config : {};
+    const histItems = (histData && histData.ok && histData.historial) ? histData.historial : [];
+    const pMes = (presData && presData.ok && presData.periodos && presData.periodos[0]) ? presData.periodos[0] : {};
+    const costo = (presData && presData.ok) ? (presData.costo_por_mensaje_soles || 0) : 0;
     const presupMensual = pMes.presupuesto_soles || 0;
     const consumido = pMes.consumido_soles || 0;
-    const saldo = pMes.saldo_soles !== undefined ? pMes.saldo_soles : presupMensual - consumido;
-    const diasConEnvio = pMes.dias_con_envio || 0;
     const msgEnviados = pMes.mensajes_enviados || 0;
-
-    // Calcular días comerciales restantes del mes actual
+    const diasConEnvio = pMes.dias_con_envio || 0;
     const hoy = new Date();
     const diasMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
     let diasRestantes = 0;
@@ -975,173 +742,190 @@ const Views = {
       if (wd !== 0 && wd !== 6) diasRestantes++;
     }
     const promDiario = diasConEnvio > 0 ? msgEnviados / diasConEnvio : 0;
-    const proyeccion = diasRestantes > 0 ? consumido + promDiario * diasRestantes * costo : consumido;
+    const saldo = presupMensual - consumido;
     const msgAdicDisp = costo > 0 ? Math.floor(saldo / costo) : 0;
+    const proyeccion = diasRestantes > 0 ? consumido + promDiario * diasRestantes * costo : consumido;
+
+    // Build salud block
+    const tc = (saludData && saludData.ok) ? (saludData.tipo_cambio || {}) : {};
+    const motorLabel = saludData && saludData.ok && saludData.marketing_activo ? 'Activo' : 'Marketing desactivado (kill switch)';
+    const motorState = saludData && saludData.ok && saludData.marketing_activo ? 'ok' : 'warn';
 
     el.innerHTML = `
-      <div class="wa-kpi-grid">
-        ${_kpi('Presupuesto Mensual', _fmtS(presupMensual), '', '')}
-        ${_kpi('Consumido', _fmtS(consumido), `${msgEnviados} msgs`, 'amber')}
-        ${_kpi('Saldo Disponible', _fmtS(saldo), `${msgAdicDisp} msgs adicionales`, saldo > 0 ? 'green' : 'red')}
-        ${_kpi('Costo por Mensaje', _fmtS(costo), 'tarifa referencial', '')}
-      </div>
-      <div class="wa-kpi-grid" style="margin-top:0">
-        ${_kpi('Días Comerciales Restantes', _fmt(diasRestantes), 'este mes', '')}
-        ${_kpi('Promedio Diario', _fmt(promDiario, 1), 'msgs/día histórico', '')}
-        ${_kpi('Proyección Cierre Mes', _fmtS(proyeccion), 'estimado', proyeccion > presupMensual ? 'red' : 'green')}
-        ${_kpi('Prom. Sostenible/Día', costo > 0 && diasRestantes > 0 ? _fmt(saldo / costo / diasRestantes, 1) : '—', 'msgs/día', '')}
-      </div>
-      <div class="wa-panel" style="margin-top:16px">
-        <div class="wa-panel-header"><span class="wa-panel-title">Historial 3 Meses</span></div>
-        <div class="wa-panel-body">${(d.periodos || []).map(_periodoHtml).join('')}</div>
-      </div>
-      <div class="wa-panel" style="margin-top:16px">
-        <div class="wa-panel-header">
-          <span class="wa-panel-title">Simulador Interactivo</span>
-          <span style="font-size:11px;color:var(--wa-text-4)">Simulación — no modifica datos reales</span>
+      ${!marketingOn ? `<div class="wa-alert wa-alert-warn" style="margin-bottom:16px">
+        <i class="bi bi-shield-exclamation"></i>
+        <span><strong>WA_MARKETING_ENABLED = false</strong> — el motor no envía mensajes comerciales.
+        Esta variable se gestiona en las variables de entorno de Render.</span>
+      </div>` : ''}
+
+      <div class="wa-ajuste-section">
+        <div class="wa-ajuste-header" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span class="wa-ajuste-title"><i class="bi bi-toggle-on" style="margin-right:6px;color:var(--wa-q)"></i>Control de Envíos</span>
+          <i class="bi bi-chevron-down" style="color:var(--wa-text-3)"></i>
         </div>
-        <div class="wa-panel-body" id="wa-sim-body">
-          <div class="wa-sim-scenarios">
-            ${[25,50,75,100,150,200,300].map(n =>
-              `<button class="btn-wa btn-wa-secondary btn-sm wa-sim-btn" data-msgs="${n}">${n} msgs/día</button>`
-            ).join('')}
+        <div class="wa-ajuste-body">
+          <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+            <div>
+              <div style="font-size:11px;color:var(--wa-text-3);margin-bottom:4px">Estado actual</div>
+              <div style="font-size:14px;font-weight:700;color:${!marketingOn ? 'var(--wa-red)' : paused ? 'var(--wa-amber)' : 'var(--wa-green)'}">
+                ${!marketingOn ? 'Kill switch activo' : paused ? 'Campaña pausada' : 'En operación'}
+              </div>
+            </div>
+            ${marketingOn && isMaster ? `<div>
+              <div style="font-size:11px;color:var(--wa-text-3);margin-bottom:4px">Pausa comercial</div>
+              <button id="wa-btn-pause-ajustes" class="btn-wa ${paused ? 'btn-wa-primary' : 'btn-wa-secondary'}">
+                <i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}"></i>
+                ${paused ? 'Reanudar campaña' : 'Pausar campaña'}
+              </button>
+            </div>` : ''}
           </div>
-          <div class="wa-sim-inputs">
-            <div class="wa-sim-field">
-              <label>Mensajes / día</label>
-              <input class="wa-input" type="number" id="wa-sim-msgs" value="50" min="1" max="1000">
-            </div>
-            <div class="wa-sim-field">
-              <label>Días comerciales</label>
-              <input class="wa-input" type="number" id="wa-sim-dias" value="${diasRestantes || 20}" min="1" max="31">
-            </div>
-            <div class="wa-sim-field">
-              <label>Tarifa USD/msg</label>
-              <input class="wa-input" type="number" id="wa-sim-tarifa"
-                     value="${(d.tarifa_referencia_usd || 0.0703).toFixed(4)}" step="0.0001">
-            </div>
-            <div class="wa-sim-field">
-              <label>Tipo de cambio</label>
-              <input class="wa-input" type="number" id="wa-sim-tc"
-                     value="${(d.tipo_cambio_presupuesto || 3.75).toFixed(2)}" step="0.01">
-            </div>
-            <div class="wa-sim-field">
-              <label>Presupuesto (S/)</label>
-              <input class="wa-input" type="number" id="wa-sim-pres" value="${presupMensual.toFixed(2)}" step="0.01">
-            </div>
+          <div style="margin-top:12px;font-size:11px;color:var(--wa-text-4);line-height:1.6">
+            Pausa comercial afecta solo al motor WA. No modifica WA_MARKETING_ENABLED.<br>
+            Para reactivar globalmente, editar la variable de entorno en Render.
           </div>
-          <div id="wa-sim-resultado" class="wa-sim-resultado"></div>
         </div>
+      </div>
+
+      <div class="wa-ajuste-section">
+        <div class="wa-ajuste-header" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span class="wa-ajuste-title"><i class="bi bi-wallet2" style="margin-right:6px;color:var(--wa-q)"></i>Presupuesto del Mes</span>
+          <i class="bi bi-chevron-down" style="color:var(--wa-text-3)"></i>
+        </div>
+        <div class="wa-ajuste-body">
+          ${(presData && presData.ok) ? `
+          <div class="wa-kpi-grid">
+            ${_kpi('Presupuesto Mensual', _fmtS(presupMensual), '', '')}
+            ${_kpi('Consumido', _fmtS(consumido), `${msgEnviados} msgs`, 'amber')}
+            ${_kpi('Saldo Disponible', _fmtS(saldo), `${msgAdicDisp} msgs adicionales`, saldo > 0 ? 'green' : 'red')}
+            ${_kpi('Costo por Mensaje', _fmtS(costo), 'tarifa referencial', '')}
+          </div>
+          <div class="wa-kpi-grid" style="margin-top:0">
+            ${_kpi('Días Comerciales Restantes', _fmt(diasRestantes), 'este mes', '')}
+            ${_kpi('Promedio Diario', _fmt(promDiario, 1), 'msgs/día histórico', '')}
+            ${_kpi('Proyección Cierre Mes', _fmtS(proyeccion), 'estimado', proyeccion > presupMensual ? 'red' : 'green')}
+            ${_kpi('Prom. Sostenible/Día', costo > 0 && diasRestantes > 0 ? _fmt(saldo / costo / diasRestantes, 1) : '—', 'msgs/día', '')}
+          </div>
+          <div style="margin-top:8px">${_budgetBar(pMes)}</div>
+          <div style="margin-top:16px">
+            <div style="font-size:12px;font-weight:700;color:var(--wa-text);margin-bottom:10px">Simulador</div>
+            <div class="wa-sim-scenarios">
+              ${[25,50,75,100,150,200,300].map(n =>
+                `<button class="btn-wa btn-wa-secondary btn-sm wa-sim-btn" data-msgs="${n}">${n} msgs/día</button>`
+              ).join('')}
+            </div>
+            <div class="wa-sim-inputs">
+              <div class="wa-sim-field"><label>Mensajes / día</label>
+                <input class="wa-input" type="number" id="wa-sim-msgs" value="50" min="1" max="1000"></div>
+              <div class="wa-sim-field"><label>Días comerciales</label>
+                <input class="wa-input" type="number" id="wa-sim-dias" value="${diasRestantes || 20}" min="1" max="31"></div>
+              <div class="wa-sim-field"><label>Tarifa USD/msg</label>
+                <input class="wa-input" type="number" id="wa-sim-tarifa"
+                       value="${(presData.tarifa_referencia_usd || 0.0703).toFixed(4)}" step="0.0001"></div>
+              <div class="wa-sim-field"><label>Tipo de cambio</label>
+                <input class="wa-input" type="number" id="wa-sim-tc"
+                       value="${(presData.tipo_cambio_presupuesto || 3.75).toFixed(2)}" step="0.01"></div>
+              <div class="wa-sim-field"><label>Presupuesto (S/)</label>
+                <input class="wa-input" type="number" id="wa-sim-pres" value="${presupMensual.toFixed(2)}" step="0.01"></div>
+            </div>
+            <div id="wa-sim-resultado" class="wa-sim-resultado"></div>
+          </div>` : _errHtml('No se pudo cargar datos de presupuesto.')}
+        </div>
+      </div>
+
+      <div class="wa-ajuste-section">
+        <div class="wa-ajuste-header" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span class="wa-ajuste-title"><i class="bi bi-sliders" style="margin-right:6px;color:var(--wa-q)"></i>Parámetros Comerciales</span>
+          <i class="bi bi-chevron-down" style="color:var(--wa-text-3)"></i>
+        </div>
+        <div class="wa-ajuste-body">
+          ${!isMaster ? `<div class="wa-alert wa-alert-info" style="margin-bottom:12px">
+            <i class="bi bi-info-circle-fill"></i>
+            <span>Solo lectura. Solo el rol Master puede modificar parámetros.</span>
+          </div>` : `<div class="wa-alert wa-alert-info" style="margin-bottom:12px">
+            <i class="bi bi-info-circle-fill"></i>
+            <span><strong>Cambiar parámetros no activa el motor.</strong> El kill switch se gestiona en Render.</span>
+          </div>`}
+          ${isMaster ? `<div style="text-align:right;margin-bottom:8px">
+            <button class="btn-wa btn-wa-primary btn-sm" id="wa-cfg-save" disabled>
+              <i class="bi bi-floppy"></i> Guardar cambios
+            </button>
+          </div>` : ''}
+          <div id="wa-cfg-fields">${_cfgFieldsHtml(cfg, histItems, isMaster)}</div>
+        </div>
+      </div>
+
+      <div class="wa-ajuste-section">
+        <div class="wa-ajuste-header" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span class="wa-ajuste-title"><i class="bi bi-activity" style="margin-right:6px;color:var(--wa-q)"></i>Estado Técnico</span>
+          <i class="bi bi-chevron-down" style="color:var(--wa-text-3)"></i>
+        </div>
+        <div class="wa-ajuste-body">
+          ${(saludData && saludData.ok) ? `
+          <div class="wa-health-grid" style="margin-bottom:12px">
+            ${_healthItem('bi-toggle-on', 'Motor WA', motorLabel, motorState)}
+            ${_healthItem('bi-currency-exchange', 'Tipo de Cambio', tc.info || '—', tc.disponible ? 'ok' : 'warn')}
+            ${_healthItem('bi-key-fill', 'SYNC_API_KEY',
+               saludData.sync_key_configurada ? 'Configurada' : 'No configurada',
+               saludData.sync_key_configurada ? 'ok' : 'warn')}
+            ${_healthItem('bi-bookmark-x', 'Reservas huérfanas', _fmt(saludData.reservas_huerfanas),
+               saludData.reservas_huerfanas > 0 ? 'warn' : 'ok')}
+          </div>
+          ${tc.compra || tc.venta ? `
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:12px">
+            ${_infoRow('TC Compra', tc.compra != null ? _fmt(tc.compra, 4) : '—')}
+            ${_infoRow('TC Venta', tc.venta != null ? _fmt(tc.venta, 4) : '—')}
+            ${_infoRow('Fuente', tc.fuente || '—')}
+            ${_infoRow('Antigüedad', tc.antiguedad_min != null ? tc.antiguedad_min + ' min' : '—')}
+          </div>` : ''}
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:4px;font-size:12px">
+            ${_infoRow('Flask SHA', saludData.flask_sha || 'local')}
+            ${_infoRow('WA_MARKETING_ENABLED', saludData.marketing_activo ? 'true' : 'false')}
+            ${_infoRow('Timestamp', saludData.timestamp ? new Date(saludData.timestamp).toLocaleString('es-PE') : '—')}
+          </div>` : _errHtml('No se pudo cargar estado técnico.')}
+        </div>
+      </div>
+
+      <div class="wa-ajuste-section">
+        <div class="wa-ajuste-header" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span class="wa-ajuste-title"><i class="bi bi-clock-history" style="margin-right:6px;color:var(--wa-q)"></i>Historial de Cambios</span>
+          <i class="bi bi-chevron-down" style="color:var(--wa-text-3)"></i>
+        </div>
+        <div class="wa-ajuste-body">${_historialHtml(histItems)}</div>
       </div>`;
 
-    // Scenario buttons
-    $$('.wa-sim-btn', el).forEach(btn => {
-      btn.addEventListener('click', () => {
-        const inp = $('#wa-sim-msgs', el);
-        if (inp) { inp.value = btn.dataset.msgs; _runSimulator(el); }
+    // Simulador events
+    if (presData && presData.ok) {
+      $$('.wa-sim-btn', el).forEach(btn => {
+        btn.addEventListener('click', () => {
+          const inp = $('#wa-sim-msgs', el);
+          if (inp) { inp.value = btn.dataset.msgs; _runSimulator(el); }
+        });
       });
-    });
-    // Input change
-    ['wa-sim-msgs','wa-sim-dias','wa-sim-tarifa','wa-sim-tc','wa-sim-pres'].forEach(id => {
-      const inp = $(`#${id}`, el);
-      if (inp) inp.addEventListener('input', () => _runSimulator(el));
-    });
-    _runSimulator(el);
-  },
+      ['wa-sim-msgs','wa-sim-dias','wa-sim-tarifa','wa-sim-tc','wa-sim-pres'].forEach(id => {
+        const inp = $(`#${id}`, el);
+        if (inp) inp.addEventListener('input', () => _runSimulator(el));
+      });
+      _runSimulator(el);
+    }
 
-  /* ── 7. CONVERSIONES ── */
-  async conversiones() {
-    const el = $('#wav-conversiones');
-    el.innerHTML = _loadingSkeleton();
-    const d = await API.conversiones();
-    if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
-
-    const disp = d.disponible || {};
-    const noDisp = d.no_disponible || [];
-    el.innerHTML = `
-      <div class="wa-alert wa-alert-info">
-        <i class="bi bi-info-circle-fill"></i>
-        <span>${d.nota || 'Las conversiones requieren atribución explícita.'}</span>
-      </div>
-      <div class="wa-kpi-grid">
-        ${_kpi('Con Resultado', _fmt(disp.prospectos_con_resultado), 'prospectos', '')}
-        ${_kpi('Clientes WA', _fmt(disp.resultado_cliente), 'atribuidos', 'green')}
-        ${_kpi('Métricas Pendientes', String(noDisp.length), 'sin implementar', 'amber')}
-        ${_kpi('Tracking', 'Manual', 'atribución', '')}
-      </div>
-      <div class="wa-panel">
-        <div class="wa-panel-header"><span class="wa-panel-title">Métricas No Disponibles</span></div>
-        <div class="wa-panel-body">
-          <ul style="margin:0;padding:0 0 0 18px;color:var(--wa-text-3);font-size:12px;line-height:1.9">
-            ${noDisp.map(m => `<li>${m}</li>`).join('')}
-          </ul>
-        </div>
-      </div>`;
-  },
-
-  /* ── 8. CONFIGURACIÓN (OBJ 1: editable para Master) ── */
-  async configuracion() {
-    const el = $('#wav-configuracion');
-    el.innerHTML = _loadingSkeleton();
-    const [d, hist] = await Promise.all([API.config_wa(), API.config_historial()]);
-    if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
-
-    const cfg = d.config || {};
-    const histItems = (hist && hist.ok && hist.historial) ? hist.historial : [];
-    const isMaster = _isMaster();
-
-    el.innerHTML = `
-      ${!isMaster ? `<div class="wa-alert wa-alert-info">
-        <i class="bi bi-info-circle-fill"></i>
-        <span>Configuración de solo lectura. Solo el rol Master puede modificar parámetros.</span>
-      </div>` : `<div class="wa-alert wa-alert-info">
-        <i class="bi bi-info-circle-fill"></i>
-        <span><strong>Cambiar parámetros no activa el motor de marketing.</strong>
-        El kill switch (WA_MARKETING_ENABLED) se gestiona en las variables de entorno de Render.</span>
-      </div>`}
-      <div class="wa-resumen-layout">
-        <div class="wa-resumen-main">
-          <div class="wa-panel">
-            <div class="wa-panel-header">
-              <span class="wa-panel-title">Parámetros Comerciales</span>
-              ${isMaster ? `<button class="btn-wa btn-wa-primary btn-sm" id="wa-cfg-save" disabled>
-                <i class="bi bi-floppy"></i> Guardar cambios
-              </button>` : ''}
-            </div>
-            <div class="wa-panel-body-sm" id="wa-cfg-fields">
-              ${_cfgFieldsHtml(cfg, histItems, isMaster)}
-            </div>
-          </div>
-        </div>
-        <div class="wa-resumen-side">
-          <div class="wa-panel">
-            <div class="wa-panel-header"><span class="wa-panel-title">Capacidades</span></div>
-            <div class="wa-panel-body">
-              ${_capacidadHtml(cfg)}
-            </div>
-          </div>
-          <div class="wa-panel" style="margin-top:12px">
-            <div class="wa-panel-header"><span class="wa-panel-title">Historial de Cambios</span></div>
-            <div class="wa-panel-body">
-              ${_historialHtml(histItems)}
-            </div>
-          </div>
-        </div>
-      </div>`;
-
+    // Config save button events
     if (isMaster) {
-      // Track dirty fields
       $$('[data-cfg-key]', el).forEach(inp => {
         inp.addEventListener('input', () => {
           const saveBtn = $('#wa-cfg-save', el);
           if (saveBtn) saveBtn.disabled = false;
         });
       });
-      // Save
       const saveBtn = $('#wa-cfg-save', el);
-      if (saveBtn) {
-        saveBtn.addEventListener('click', () => this._saveConfig(el, cfg));
-      }
+      if (saveBtn) saveBtn.addEventListener('click', () => this._saveConfig(el, cfg));
+    }
+
+    // Pause button in ajustes
+    const pauseBtn = $('#wa-btn-pause-ajustes', el);
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', () => {
+        Pause.toggle().then(() => this.ajustes());
+      });
     }
   },
 
@@ -1195,57 +979,6 @@ const Views = {
     );
   },
 
-  /* ── 9. SALUD ── */
-  async salud() {
-    const el = $('#wav-salud');
-    el.innerHTML = _loadingSkeleton();
-    const d = await API.salud();
-    if (!d || !d.ok) { el.innerHTML = _errHtml(); return; }
-
-    const tc = d.tipo_cambio || {};
-    // Etiqueta motor WA — no mostrar "DESACTIVADO" como error técnico
-    const motorLabel = d.marketing_activo ? 'Activo' : 'Marketing desactivado (kill switch)';
-    const motorState = d.marketing_activo ? 'ok' : 'warn';
-
-    // Etiqueta TC enriquecida
-    let tcLabel = tc.info || '—';
-    let tcState = tc.disponible ? 'ok' : (tc.estado === 'desactualizado' ? 'warn' : 'gray');
-
-    el.innerHTML = `
-      <div class="wa-health-grid">
-        ${_healthItem('bi-toggle-on', 'Motor WA', motorLabel, motorState)}
-        ${_healthItem('bi-currency-exchange', 'Tipo de Cambio', tcLabel, tcState)}
-        ${_healthItem('bi-key-fill', 'SYNC_API_KEY',
-           d.sync_key_configurada ? 'Configurada' : 'No configurada',
-           d.sync_key_configurada ? 'ok' : 'warn')}
-        ${_healthItem('bi-bookmark-x', 'Reservas huérfanas', _fmt(d.reservas_huerfanas),
-           d.reservas_huerfanas > 0 ? 'warn' : 'ok')}
-      </div>
-      ${tc.compra || tc.venta ? `
-      <div class="wa-panel" style="margin-top:16px">
-        <div class="wa-panel-header"><span class="wa-panel-title">Tipo de Cambio Datatec</span></div>
-        <div class="wa-panel-body">
-          <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
-            ${_infoRow('Compra', tc.compra != null ? _fmt(tc.compra, 4) : '—')}
-            ${_infoRow('Venta', tc.venta != null ? _fmt(tc.venta, 4) : '—')}
-            ${_infoRow('Fuente', tc.fuente || '—')}
-            ${_infoRow('Actualizado', tc.actualizado_en ? new Date(tc.actualizado_en).toLocaleString('es-PE') : '—')}
-            ${_infoRow('Antigüedad', tc.antiguedad_min != null ? tc.antiguedad_min + ' min' : '—')}
-            ${_infoRow('Estado TC', tc.estado ? tc.estado.replace(/_/g,' ') : '—')}
-          </div>
-        </div>
-      </div>` : ''}
-      <div class="wa-panel" style="margin-top:16px">
-        <div class="wa-panel-header"><span class="wa-panel-title">Información del Despliegue</span></div>
-        <div class="wa-panel-body">
-          <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
-            ${_infoRow('Flask SHA', d.flask_sha || 'local')}
-            ${_infoRow('Timestamp', d.timestamp ? new Date(d.timestamp).toLocaleString('es-PE') : '—')}
-            ${_infoRow('WA_MARKETING_ENABLED', d.marketing_activo ? 'true' : 'false')}
-          </div>
-        </div>
-      </div>`;
-  },
 };
 
 /* ════════════════════════════════════════════════════════
@@ -1337,7 +1070,6 @@ function _estadoBanner(est) {
   const colors = {
     marketing_deshabilitado: '#DC2626',
     'campaña_pausada': '#D97706',
-    sin_suscriptores: '#D97706',
     presupuesto_agotado: '#DC2626',
     fuera_de_horario: '#6B7280',
     programada: '#2563EB',
@@ -1375,8 +1107,6 @@ function _motorFactoresHtml(est) {
       f.marketing_habilitado ? 'Activo' : 'Desactivado'],
     ['Pausa comercial', !f.pausa_activa,
       f.pausa_activa ? 'Pausada' : 'Sin pausa'],
-    ['Suscriptores',    f.suscriptores_autorizados > 0,
-      f.suscriptores_autorizados != null ? `${_fmt(f.suscriptores_autorizados)} autorizados` : '—'],
     ['Presupuesto',     (f.saldo_disponible_soles || 0) > 0,
       f.saldo_disponible_soles != null ? _fmtS(f.saldo_disponible_soles) : '—'],
     ['Día laborable',   f.es_dia_laborable,
@@ -1464,21 +1194,6 @@ function _jornadasMotorNuevoHtml(jornadas) {
     </div>`).join('');
 }
 
-function _jornadasListHtml(dias) {
-  return dias.map(d => `
-    <div class="wa-jornada-row" onclick="WA.Views._showJornadaModal('${d.fecha}')"
-         style="cursor:pointer;padding:10px 0;border-bottom:1px solid var(--wa-border-2);display:flex;justify-content:space-between;align-items:center">
-      <div>
-        <div style="font-size:12px;font-weight:600;color:var(--wa-text)">${_fmtDate(d.fecha + 'T00:00:00')}</div>
-        <div style="font-size:11px;color:var(--wa-text-3)">Grupo ${d.grupo || '—'}</div>
-      </div>
-      <div style="text-align:right">
-        ${_chip(_lockEstadoLabel(d.estado_ejecucion), d.estado_ejecucion === 'completado' ? 'green' : 'amber')}
-        ${d.enviados != null ? `<div style="font-size:11px;color:var(--wa-text-3);margin-top:4px">${_fmt(d.enviados)} enviados</div>` : ''}
-      </div>
-    </div>`).join('');
-}
-
 function _lockEstadoLabel(estado) {
   return { completado: 'Completado', en_progreso: 'En progreso', en_curso: 'En progreso' }[estado] || (estado || '—');
 }
@@ -1530,80 +1245,27 @@ function _prospectoTabla(items) {
   </table>`;
 }
 
-function _suscriptorTabla(items) {
-  if (!items.length) return '<p style="padding:16px;color:var(--wa-text-3);font-size:12px">Sin registros.</p>';
-  const _estadoColor = {
-    activo: 'green', en_evaluacion: 'blue', pendiente_verificacion: '',
-    en_descanso: 'amber', pendiente_reactivacion: 'amber',
-    inactivo: 'red', baja_voluntaria: 'red',
-  };
-  // OBJ 1: diferenciar PROSPECTO (sin op) vs CLIENTE (con op) para activos
-  function _tipoBadge(s) {
-    if (s.estado !== 'activo') return '';
-    return s.operation_id
-      ? '<span style="font-size:9px;background:#dcfce7;color:#15803d;padding:1px 4px;border-radius:3px;margin-left:4px">CLIENTE</span>'
-      : '<span style="font-size:9px;background:#dbeafe;color:#1d4ed8;padding:1px 4px;border-radius:3px;margin-left:4px">PROSPECTO</span>';
-  }
-  return `<table class="wa-table">
-    <thead><tr>
-      <th>Nombre</th><th>Número</th><th>Estado</th>
-      <th>Frecuencia</th><th>Verificado</th><th>Ciclo</th>
-      <th>Vence</th><th>Enviados</th><th></th>
-    </tr></thead>
-    <tbody>
-      ${items.map(s => `
-        <tr>
-          <td><strong>${s.nombre || '—'}</strong>${_tipoBadge(s)}
-            <div style="font-size:10px;color:var(--wa-text-3)">${s.ruc || ''}</div></td>
-          <td style="font-size:11px;font-family:monospace">${s.numero || '—'}</td>
-          <td>${_chip((s.estado || '').replace(/_/g,' '), _estadoColor[s.estado] || '')}</td>
-          <td style="font-size:11px">${s.frecuencia_label || '—'}</td>
-          <td style="text-align:center">${s.otp_verificado ? '✅' : '⬜'}</td>
-          <td style="text-align:center;font-size:11px">${s.ciclo_actual || 0}</td>
-          <td style="font-size:11px">${s.ciclo_vence_en ? _fmtDate(s.ciclo_vence_en) : '—'}</td>
-          <td style="text-align:center;font-size:11px">${s.total_enviados || 0}</td>
-          <td><button class="btn-wa btn-wa-secondary btn-sm" onclick="WA.Views._verFichaSuscriptor(${s.id})">
-            <i class="bi bi-eye"></i>
-          </button></td>
-        </tr>`).join('')}
-    </tbody>
-  </table>`;
-}
-
-// Legacy consent table (kept for backward compatibility)
-function _suscripcionTabla(items) {
-  if (!items.length) return '<p style="padding:16px;color:var(--wa-text-3);font-size:12px">Sin registros.</p>';
-  return `<table class="wa-table">
-    <thead><tr>
-      <th>Empresa</th><th>Contacto</th><th>Número</th>
-      <th>Estado</th><th>Fuente</th><th>Fecha</th><th>Canal</th>
-    </tr></thead>
-    <tbody>
-      ${items.map(c => `
-        <tr>
-          <td><strong>${c.empresa || '—'}</strong></td>
-          <td style="font-size:11px">${c.contacto || '—'}</td>
-          <td style="font-size:11px;font-family:monospace">${c.numero || '—'}</td>
-          <td>${_chip(_consentLabel(c.estado), _consentColor(c.estado))}</td>
-          <td style="font-size:11px">${c.fuente || '—'}</td>
-          <td style="font-size:11px">${c.fecha_aceptacion ? _fmtDate(c.fecha_aceptacion) : '—'}</td>
-          <td style="font-size:11px">${c.canal || '—'}</td>
-        </tr>`).join('')}
-    </tbody>
-  </table>`;
-}
-
-function _mecanismosHtml(mecan) {
-  return Object.entries(mecan).map(([key, m]) => {
-    const isActive = m.estado === 'activo' || m.estado === 'disponible';
-    return `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--wa-border-2)">
-      <div>
-        <div style="font-size:12px;color:var(--wa-text)">${key.replace(/_/g,' ')}</div>
-        <div style="font-size:10px;color:var(--wa-text-4)">${m.descripcion || ''}</div>
-      </div>
-      ${_chip(m.estado.replace(/_/g,' '), isActive ? 'green' : 'amber')}
-    </div>`;
-  }).join('');
+function _resultadosBar(t) {
+  const total = (t.enviados || 0) + (t.entregados || 0) + (t.leidos || 0) + (t.fallidos || 0) + (t.respondidos || 0);
+  if (!total) return '<p style="color:var(--wa-text-3);font-size:12px">Sin datos de resultados.</p>';
+  const rows = [
+    ['Leídos', (t.leidos || 0) + (t.respondidos || 0), '#16A34A'],
+    ['Entregados', t.entregados || 0, '#196BFE'],
+    ['Enviados', t.enviados || 0, '#D97706'],
+    ['Fallidos', t.fallidos || 0, '#DC2626'],
+  ];
+  const maxVal = Math.max(...rows.map(r => r[1]), 1);
+  return `<div class="wa-res-bar-wrap">
+    ${rows.map(([label, val, color]) => `
+      <div class="wa-res-bar-row">
+        <span class="wa-res-bar-label">${label}</span>
+        <div class="wa-res-bar">
+          <div class="wa-res-bar-fill" style="width:${Math.round(val / maxVal * 100)}%;background:${color}"></div>
+        </div>
+        <span class="wa-res-bar-val">${_fmt(val)}</span>
+      </div>`).join('')}
+    <div style="font-size:10px;color:var(--wa-text-4);margin-top:4px">Total acumulado: ${_fmt(total)}</div>
+  </div>`;
 }
 
 /* Config form helpers */
@@ -1621,13 +1283,6 @@ function _cfgFieldsHtml(cfg, histItems, editable) {
     presupuesto_mensual_soles:   ['Presupuesto mensual (S/)', 'number', 'Total asignado al período en soles'],
     tarifa_referencia_usd:       ['Tarifa Meta API (USD/msg)', 'number', 'Tarifa de referencia Meta para Perú'],
     tipo_cambio_presupuesto:     ['Tipo de cambio presupuestal', 'number', 'T/C USD→PEN usado para calcular costo'],
-    // ── Suscriptores Fase 3B ───────────────────────────────
-    periodo_inicial_dias:            ['Ciclo inicial — PROSPECTO (días)', 'number', 'Duración del ciclo para suscriptor sin operación (OBJ1)'],
-    periodo_evaluacion_dias:         ['Ciclo cliente — CLIENTE (días)', 'number', 'Duración del ciclo para suscriptor con operación vinculada'],
-    periodo_descanso_suscriptor_dias:['Descanso post-ciclo (días)', 'number', 'Días de descanso obligatorio tras concluir ciclo sin renovación'],
-    renovacion_operacion_dias:       ['Ventana de renovación (días)', 'number', 'Días antes del vencimiento para buscar nueva operación (R4)'],
-    max_reactivaciones:              ['Máx. reactivaciones', 'number', 'Ciclos de reactivación permitidos por suscriptor'],
-    frecuencias_disponibles:         ['Frecuencias disponibles', 'text', 'CSV: diario,tres_veces_semana,semanal,quincenal,mensual'],
   };
   const rows = Object.entries(defs).map(([key, [label, type, hint]]) => {
     const item = cfg[key];
@@ -1767,5 +1422,14 @@ document.addEventListener('DOMContentLoaded', async function () {
 
 /* Exponer globalmente */
 window.WA = { Router, API, Views, Pause, StatusChip, SidePanel, Modal };
+
+/* Legacy compat: forward old view keys to new 4-tab structure */
+document.addEventListener('DOMContentLoaded', () => {
+  const origGo = Router.go.bind(Router);
+  Router.go = function(view) {
+    const mapped = _VIEW_MAP[view] || view;
+    origGo(mapped);
+  };
+});
 
 }(window));
