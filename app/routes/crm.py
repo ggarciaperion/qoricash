@@ -889,9 +889,11 @@ def api_actividades(numero):
             WaCampanaProspecto.numero.in_(all_nums)
         ).order_by(WaCampanaProspecto.id.desc()).limit(5).all()
         campanas = [{
-            'campana': c.campana or '',
-            'estado':  c.estado or 'enviado',
-            'fecha':   c.creado_en.strftime('%d/%m %H:%M') if c.creado_en else '',
+            'campana':    c.campana or '',
+            'estado':     c.estado or 'enviado',
+            'fecha':      c.creado_en.strftime('%d/%m %H:%M') if c.creado_en else '',
+            'fecha_envio': c.fecha_envio.isoformat() if c.fecha_envio else None,
+            'respondio':  c.respondio_en is not None,
         } for c in campanas_q]
 
         # Actividades

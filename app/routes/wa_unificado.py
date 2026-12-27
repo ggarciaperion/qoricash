@@ -251,7 +251,7 @@ def api_campanas():
         rows = (db.session.query(
             WaCampanaProspecto.campana,
             func.count(WaCampanaProspecto.id).label('total'),
-            func.sum(db.case((WaCampanaProspecto.respondio == True, 1), else_=0)).label('respondidos'),
+            func.sum(db.case((WaCampanaProspecto.respondio_en.isnot(None), 1), else_=0)).label('respondidos'),
             func.min(WaCampanaProspecto.fecha_envio).label('inicio'),
             func.max(WaCampanaProspecto.fecha_envio).label('fin'),
         ).group_by(WaCampanaProspecto.campana)

@@ -172,10 +172,10 @@
       return '<div class="wac-conv-item ' + (isActiva ? 'active ' : '') + estadoClass + '" ' +
              'onclick="WacSeleccionar(\'' + esc(c.numero) + '\')" data-numero="' + esc(c.numero) + '">' +
         '<div class="wac-conv-item-top"><strong class="wac-conv-nombre">' + nombre + '</strong>' + unread + '</div>' +
-        '<div class="wac-conv-item-preview">' + esc((c.ultimo_mensaje || '').slice(0, 55)) + '</div>' +
+        '<div class="wac-conv-item-preview">' + esc((c.ultimo_mensaje || c.ultimo || '').slice(0, 55)) + '</div>' +
         '<div class="wac-conv-item-meta">' +
           '<span class="wac-estado-pill ' + (c.estado_atencion || 'bot') + '">' + estadoLabel(c.estado_atencion) + '</span>' +
-          '<small>' + fmtFecha(c.fecha_ultimo) + '</small>' +
+          '<small>' + (c.hora || fmtFecha(c.fecha_ultimo)) + '</small>' +
         '</div>' +
         '</div>';
     }).join('');
