@@ -361,7 +361,7 @@ def _render_form(paso='form', mensaje=None, ok=False, numero='',
 
 # ── Formulario web ────────────────────────────────────────────────────────────
 
-@wa_suscripcion_bp.route('', methods=['GET'])
+@wa_suscripcion_bp.route('', methods=['GET'], strict_slashes=False)
 def formulario_get():
     guard = _guard()
     if guard:
@@ -369,7 +369,7 @@ def formulario_get():
     return _render_form()
 
 
-@wa_suscripcion_bp.route('', methods=['POST'])
+@wa_suscripcion_bp.route('', methods=['POST'], strict_slashes=False)
 @csrf.exempt
 def formulario_post():
     """Registra suscriptor desde el formulario y genera OTP."""
