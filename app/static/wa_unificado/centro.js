@@ -13,9 +13,8 @@
     // Lectura — usa CRM para conversaciones (tiene cliente_info completo)
     resumen:        () => _get(BASE_WAC + '/api/resumen'),
     conversaciones: () => _get(BASE_CRM + '/api/conversaciones?formato=panel'),
-    mensajes:       (n) => _get(BASE_CRM + '/api/mensajes/' + enc(n)),
-    actividades:    (n) => _get(BASE_CRM + '/api/actividades/' + enc(n)),
-    botStatus:      (n) => _get(BASE_CRM + '/api/bot-status/' + enc(n)),
+    mensajes:       (n) => _get(BASE_CRM + '/api/mensajes/' + enc(n) + '?formato=panel'),
+    actividades:    (n) => _get(BASE_CRM + '/api/actividades/' + enc(n) + '?formato=panel'),
     novedades:      () => _get(BASE_CRM + '/api/wa-novedades'),
     prospectos:     (p) => _get(BASE_WAC + '/api/prospectos?' + new URLSearchParams(p)),
     campanas:       () => _get(BASE_WAC + '/api/campanas'),
@@ -245,7 +244,7 @@
     S.ready = false;
     syncEditor();
     setText('wacMensajesArea', 'Cargando conversación…');
-    setText('wacFichaContenido', '');
+    setText('wacFichaContenido', 'Cargando ficha…');
     setText('wacChatEstadoBadge', '');
     setText('wacBotLabel', '…');
 
@@ -265,28 +264,37 @@
     setText('wacChatNumero', fmtNum(numero));
     setText('wacChatNombre', '...');
 
-    // Cargar datos en paralelo
-    const [dataMsgs, dataAct, dataBotSt] = await Promise.all([
-      API.mensajes(numero),
-      API.actividades(numero),
-      API.botStatus(numero),
-    ]);
-
-    if (seq !== viewSeq) return;
-    if (!Array.isArray(dataMsgs.mensajes) || !dataBotSt.ok || dataAct.ok === false) {
-      setText('wacMensajesArea', 'No se pudo cargar el chat. Vuelve a seleccionar el contacto.');
-      return;
-    }
+    // Mostrar cada bloque al llegar. Ninguna respuesta anterior puede habilitar el chat.
+    const history = API.mensajes(numero).then(data => {
+      if (seq !== viewSeq) return false;
+      if (!Array.isArray(data.mensajes)) {
+        setText('wacMensajesArea', 'No se pudo cargar el historial. Vuelve a seleccionar el contacto.');
+        return false;
+      }
+      renderMensajes(data);
+      const area = document.getElementById('wacMensajesArea');
+      area.scrollTop = area.scrollHeight;
+      return true;
+    });
+    const profile = API.actividades(numero).then(data => {
+      if (seq !== viewSeq) return false;
+      if (!data.ok || !data.bot?.ok) {
+        setText('wacFichaContenido', 'No se pudo cargar la ficha. Vuelve a seleccionar el contacto.');
+        return false;
+      }
+      renderFichaComercial(data, data.bot, numero);
+      actualizarHeaderChat(data, data.bot);
+      document.getElementById('wacFichaNombre').disabled = true;
+      document.querySelector('#wacFichaContenido button').disabled = true;
+      return true;
+    });
+    const [historyOK, profileOK] = await Promise.all([history, profile]);
+    if (seq !== viewSeq || !historyOK || !profileOK) return;
     S.ready = true;
+    document.getElementById('wacFichaNombre').disabled = false;
+    document.querySelector('#wacFichaContenido button').disabled = false;
     document.getElementById('wacBtnBotToggle').disabled = false;
     setDisplay('wacChatInputBar', '');
-    renderMensajes(dataMsgs);
-    renderFichaComercial({...dataAct, sesion: dataMsgs.sesion_info}, dataBotSt, numero);
-    actualizarHeaderChat(dataMsgs, dataBotSt);
-
-    // Scroll al final
-    const area = document.getElementById('wacMensajesArea');
-    if (area) area.scrollTop = area.scrollHeight;
   }
 
   function renderMensajes(data) {

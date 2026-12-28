@@ -26,7 +26,7 @@ def run(browser,width):
  page.add_init_script("""window.A='+51900000101';window.B='+51900000102';
  window.posts=[];window.paused=false;
  window.fetch=async (url,opt={})=>{
-   const n=decodeURIComponent(url.split('/').pop()), a=n===A;
+   const n=decodeURIComponent(url.split('?')[0].split('/').pop()), a=n===A;
    const c=a?'Valeria Ríos':'Carlos Peña';
    const json=x=>({json:async()=>x});
    if(opt.method==='POST'){
@@ -39,8 +39,9 @@ def run(browser,width):
    if(url.includes('mensajes/')){
      if(a && window.delay) await new Promise(resolve=>{window.release=resolve});
      return json({mensajes:[{direccion:'entrante',mensaje:a?'¿Me ayuda un asesor?':'Gracias',created_at:'2026-12-27T15:00:00Z'}],sesion_info:{nombre_guardado:c}})}
-   if(url.includes('actividades/'))return json({ok:true,cliente_info:{tipo:a?'cliente':'prospecto',razon_social:a?'Andes Textil':'Lima Café',doc_tipo:'RUC',doc:'20000000010',email:'contacto@example.com'},campanas:[]});
-   if(url.includes('bot-status'))return json({ok:true,bot_pausado:paused,estado_atencion:paused?'en_atencion':a?'esperando':'bot'});
+   if(url.includes('actividades/') && window.slowCard && a) await new Promise(resolve=>{window.resumeCard=resolve});
+   if(url.includes('actividades/'))return json({ok:true,sesion:{nombre_guardado:c},bot:{ok:true,bot_pausado:paused,estado_atencion:paused?'en_atencion':a?'esperando':'bot'},cliente_info:{tipo:a?'cliente':'prospecto',razon_social:a?'Andes Textil':'Lima Café',doc_tipo:'RUC',doc:'20000000010',email:'contacto@example.com'},campanas:[]});
+
    if(url.includes('prospectos?'))return json({ok:true,total:1,prospectos:[{numero:'900000102',nombre:'Carlos Peña'}]});
    return json({ok:true,marketing_enabled:false});
  };""")
@@ -67,7 +68,16 @@ def run(browser,width):
  page.evaluate('window.fail=true')
  L('#wacBtnEnviar').click()
  assert inp.input_value()=='público'
+ page.evaluate('window.slowCard=true;window.pendingCard=WacSeleccionar(A);void 0')
+ L('#wacMensajesArea').get_by_text('¿Me ayuda un asesor?').wait_for()
+ assert not L('#wacMensajeInput').is_visible() and L('#wacBtnBotToggle').is_disabled()
+ page.evaluate('WacSeleccionar(B)')
+ page.evaluate('resumeCard();window.pendingCard')
+ assert 'Lima Café' in L('#wacFichaContenido').inner_text()
+ page.evaluate('window.slowCard=false')
  page.evaluate('window.delay=true;window.late=WacSeleccionar(A);void 0')
+ assert 'Andes Textil' in L('#wacFichaContenido').inner_text()
+ assert not L('#wacMensajeInput').is_visible()
  page.evaluate('WacSeleccionar(B)')
  page.evaluate('release();window.late')
  assert 'Gracias' in L('#wacMensajesArea').inner_text() and 'Lima Café' in L('#wacFichaContenido').inner_text()
