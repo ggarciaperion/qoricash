@@ -665,7 +665,13 @@ def _get_tc():
     try:
         from app.models.datatec_rate import DatatecRate
         row = DatatecRate.get()
-        return float(row.compra), float(row.venta)
+        compra = float(row.compra)
+        venta  = float(row.venta)
+        import math as _math_tc
+        if (not _math_tc.isfinite(compra) or not _math_tc.isfinite(venta)
+                or compra <= 0 or venta <= 0 or venta < compra):
+            return 0, 0
+        return compra, venta
     except Exception:
         return 0, 0
 
@@ -738,10 +744,11 @@ def _parse_monto(texto):
     if mw and mw.group(1) in _palabras_mil:
         return float(_palabras_mil[mw.group(1)] * 1000)
 
-    # "lucas": jerga peruana (1 luca = 1000) — buscar en cualquier parte
-    ml = re.search(r'\b(\d+(?:[.,]\d+)?)\s+lucas?\b', t)
-    if ml:
-        return float(ml.group(1).replace(',', '.')) * 1000
+    # "lucas": jerga ambigua en casa de cambio — no multiplicar automáticamente.
+    # "5 lucas" puede significar S/ 5 o S/ 5000 según el contexto del hablante.
+    # Se retorna None para que el caller solicite confirmación del monto.
+    if re.search(r'\b\d+\s+lucas?\b', t):
+        return None
 
     # "5k" o "5.5k" — abreviación de miles — buscar en cualquier parte
     mk = re.search(r'\b(\d+(?:[.,]\d+)?)\s*k\b', t)
@@ -1030,13 +1037,33 @@ def _interpretar_solicitud(texto, session=None):
         _parece_doc = _solo_digitos and _n in (8, 9, 11) and not _tiene_contexto
         if not _parece_doc:
             resultado['importe'] = monto
-            _pen_kw = ('soles', ' sol ', 's/ ', 's/.')
-            _usd_kw = ('dolares', 'dolar', 'usd', '$ ',
-                       u'dólares', u'dólar')
-            if any(k in t for k in _pen_kw) and not any(k in t for k in _usd_kw):
-                resultado['moneda_importe'] = 'PEN'
+            # Moneda por proximidad: buscar la palabra de moneda más cercana al número.
+            # Evita el bug de "Tengo 15000 soles quiero dólares" → USD.
+            _num_m2 = re.search(r'\b\d[\d.,]*(?:\s*(?:mil|k))?\b', t)
+            _pen_pats = [r'\bsoles?\b', r's/\.?\s*', r'\bpen\b']
+            _usd_pats = [r'\bd[oó]lares?\b', r'\bdolar\b', r'\busd\b', r'\$\s*']
+            if _num_m2:
+                _np = _num_m2.start()
+                def _min_dist(patterns, txt):
+                    best = 9999
+                    for p in patterns:
+                        for mm in re.finditer(p, txt):
+                            best = min(best, abs(mm.start() - _np))
+                    return best
+                _pen_d = _min_dist(_pen_pats, t)
+                _usd_d = _min_dist(_usd_pats, t)
+                if _pen_d < _usd_d:
+                    resultado['moneda_importe'] = 'PEN'
+                else:
+                    resultado['moneda_importe'] = 'USD'
             else:
-                resultado['moneda_importe'] = 'USD'
+                # Sin posición de número: usar presencia global
+                _pen_kw = ('soles', ' sol ', 's/ ', 's/.')
+                _usd_kw = ('dolares', 'dolar', 'usd', '$ ', u'dólares', u'dólar')
+                if any(k in t for k in _pen_kw) and not any(k in t for k in _usd_kw):
+                    resultado['moneda_importe'] = 'PEN'
+                else:
+                    resultado['moneda_importe'] = 'USD'
 
     # Si hay contexto de préstamo: borrar importe para no capturarlo.
     if re.search(_prestamo_pat, t):
@@ -1282,18 +1309,60 @@ def _aplicar_interpretacion_pre_op(numero, session, interp):
     importe = interp.get('importe')
     moneda  = interp.get('moneda_importe') or 'USD'
 
-    # PEN limitation: engine works with USD amounts only
+    # PEN importe: convertir a USD equivalente usando el TC vigente.
+    # El motor de operaciones trabaja internamente con USD; la vista al cliente
+    # muestra los soles calculados desde ese importe USD.
     if moneda == 'PEN' and importe:
-        verbo = 'comprar' if tipo == 'compra' else ('vender' if tipo == 'venta' else 'cambiar')
-        send_text(numero,
-            f'Nuestro motor cotiza en *d\u00f3lares (USD)*; no podemos calcular exactamente '
-            f'cu\u00e1ntos d\u00f3lares recibir\u00edas desde soles sin conocer el TC en ese instante.\n\n'
-            f'\u00bfCu\u00e1ntos d\u00f3lares quieres {verbo}? Ejemplo: *500* o *1000*'
+        if not tipo:
+            # Dirección desconocida: sin TC efectivo, pedir dirección primero
+            send_buttons(numero,
+                f'Entendido, tienes *S/ {importe:,.2f}*. 💱\n\n'
+                '¿Qué operación deseas hacer?',
+                [
+                    {'id': 'btn_comprar', 'title': 'Soles a dólares'},
+                    {'id': 'btn_vender',  'title': 'Dólares a soles'},
+                ]
+            )
+            session.estado = 'eligiendo_operacion'
+            return True
+        # Obtener TC vigente para convertir PEN→USD equivalente
+        _tc_compra_raw, _tc_venta_raw = _get_tc()
+        if not _tc_compra_raw or not _tc_venta_raw:
+            send_buttons(numero,
+                '⚠️ El tipo de cambio no está disponible. Intenta en un momento.',
+                [{'id': 'btn_asesor', 'title': '💬 Hablar con asesor'}]
+            )
+            return True
+        _es_emp_pre = (session.tipo == 'empresa') or _es_ruc(session.cotiz_doc or '')
+        _spread_pre = SPREAD_EMPRESA if _es_emp_pre else SPREAD_TC
+        if tipo == 'compra':
+            # Cliente entrega PEN para recibir USD → usa TC venta efectivo
+            _tc_efectivo_pre = round(_tc_venta_raw + _spread_pre, 4)
+        else:
+            # Cliente tiene USD, quiere recibir PEN específico → usa TC compra efectivo
+            _tc_efectivo_pre = round(_tc_compra_raw - _spread_pre, 4)
+        if _tc_efectivo_pre <= 0:
+            send_buttons(numero,
+                '⚠️ No es posible calcular el equivalente en este momento.',
+                [{'id': 'btn_asesor', 'title': '💬 Hablar con asesor'}]
+            )
+            return True
+        from decimal import Decimal, ROUND_HALF_UP
+        _usd_equiv = float(
+            (Decimal(str(importe)) / Decimal(str(_tc_efectivo_pre)))
+            .quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         )
-        if tipo:
-            session.cotiz_op = tipo
-        session.estado = 'esperando_importe' if session.cotiz_op else 'eligiendo_operacion'
-        return True  # handled (asked for USD amount)
+        session.cotiz_op = tipo
+        if _usd_equiv < MONTO_MINIMO_USD:
+            _pen_min = round(MONTO_MINIMO_USD * _tc_efectivo_pre, 2)
+            send_text(numero,
+                f'El mínimo de operación equivale a aproximadamente *S/ {_pen_min:,.2f}*.\n\n'
+                f'¿Con cuántos soles deseas cambiar?'
+            )
+            session.estado = 'esperando_importe'
+            return True
+        session.cotiz_importe = _usd_equiv
+        # Continuar al flujo normal (con importe USD calculado)
 
     # Apply direction if unambiguous
     if tipo:
@@ -1621,25 +1690,30 @@ def _flujo_mostrar_cotizacion(numero, session):
     # Hora de expiración de la cotización
     expira_hora = (now_peru() + timedelta(minutes=COTIZ_VALIDEZ_MIN)).strftime('%I:%M %p').lstrip('0')
 
+    from decimal import Decimal as _D, ROUND_HALF_UP as _RHU
     if op == 'compra':
         # Cliente compra dólares → Qoricash le vende → usa TC venta + spread
         tc_final = round(venta + _spread_cot, 4)
-        soles    = round(importe * tc_final, 2)
+        soles    = float(
+            (_D(str(importe)) * _D(str(tc_final))).quantize(_D('0.01'), rounding=_RHU)
+        )
         resumen  = (
-            f'{_header_cotiz}\n\n'
-            f'Envias:  S/ {soles:,.2f} |\n'
-            f'Recibes:  $ {importe:,.2f} |\n'
-            f'Tipo de cambio: {tc_final:.4f}'
+            f'{_label_cotiz}\n\n'
+            f'💵 Entregas: *S/ {soles:,.2f}*\n'
+            f'💰 Recibes: *US$ {importe:,.2f}*\n\n'
+            f'📈 Tipo de cambio: *S/ {tc_final:.4f}*'
         )
     else:
         # Cliente vende dólares → Qoricash le compra → usa TC compra - spread
         tc_final = round(compra - _spread_cot, 4)
-        soles    = round(importe * tc_final, 2)
+        soles    = float(
+            (_D(str(importe)) * _D(str(tc_final))).quantize(_D('0.01'), rounding=_RHU)
+        )
         resumen  = (
-            f'{_header_cotiz}\n\n'
-            f'Envias:  $ {importe:,.2f} |\n'
-            f'Recibes:  S/ {soles:,.2f} |\n'
-            f'Tipo de cambio: {tc_final:.4f}'
+            f'{_label_cotiz}\n\n'
+            f'💵 Entregas: *US$ {importe:,.2f}*\n'
+            f'💰 Recibes: *S/ {soles:,.2f}*\n\n'
+            f'📈 Tipo de cambio: *S/ {tc_final:.4f}*'
         )
 
     # Guardia: tc_final debe ser finito y positivo antes de asignar o mostrar.
@@ -1661,7 +1735,7 @@ def _flujo_mostrar_cotizacion(numero, session):
         session.estado = 'inicio'
         return
 
-    resumen += f'\n\n> ⏱ Válido hasta las {expira_hora}'
+    resumen += f'\n\n_Cotización válida hasta las {expira_hora}_'
 
     # Aviso si estamos fuera del horario de atención
     if not _is_horario_atencion():
@@ -1686,19 +1760,19 @@ def _flujo_mostrar_cotizacion(numero, session):
     ok = send_list(numero, resumen, [{
         'title': 'Opciones',
         'rows': [
-            {'id': f'btn_aceptar_cotiz_{_token}', 'title': 'Aceptar Cotizacion'},
-            {'id': 'btn_cambiar_monto',            'title': 'Cambiar importe'},
+            {'id': f'btn_aceptar_cotiz_{_token}', 'title': '✅ Realizar operación'},
+            {'id': 'btn_asesor',                   'title': '💬 Hablar con asesor'},
+            {'id': 'btn_cambiar_monto',            'title': '🔄 Nueva cotización'},
             {'id': 'btn_cambiar_operacion',        'title': 'Cambiar tipo de operación'},
             {'id': 'btn_cancelar_cotiz',           'title': 'Cancelar cotización'},
-            {'id': 'btn_asesor',                   'title': 'Hablar con asesor'},
         ]
     }])
     if not ok:
         # Fallback: send buttons if interactive list fails (WhatsApp API issue)
         send_buttons(numero, resumen, [
-            {'id': f'btn_aceptar_cotiz_{_token}', 'title': 'Aceptar Cotizacion'},
-            {'id': 'btn_cambiar_monto',            'title': 'Cambiar importe'},
+            {'id': f'btn_aceptar_cotiz_{_token}', 'title': '✅ Realizar operación'},
             {'id': 'btn_asesor',                   'title': '💬 Hablar con asesor'},
+            {'id': 'btn_cambiar_monto',            'title': '🔄 Nueva cotización'},
         ])
 
 

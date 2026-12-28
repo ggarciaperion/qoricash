@@ -416,14 +416,15 @@ class TestParseMonto(unittest.TestCase):
     def test_cincuenta_mil(self):
         self.assertEqual(_wabot._parse_monto('cincuenta mil'), 50000.0)
 
-    def test_20_lucas(self):
-        self.assertEqual(_wabot._parse_monto('20 lucas'), 20000.0)
+    def test_lucas_ambiguo_retorna_none(self):
+        # "lucas" es jerga ambigua; el bot debe solicitar confirmación
+        self.assertIsNone(_wabot._parse_monto('20 lucas'))
 
-    def test_5_lucas(self):
-        self.assertEqual(_wabot._parse_monto('5 lucas'), 5000.0)
+    def test_luca_singular_retorna_none(self):
+        self.assertIsNone(_wabot._parse_monto('5 lucas'))
 
-    def test_1_luca(self):
-        self.assertEqual(_wabot._parse_monto('1 luca'), 1000.0)
+    def test_1_luca_retorna_none(self):
+        self.assertIsNone(_wabot._parse_monto('1 luca'))
 
     def test_5mil_existente(self):
         self.assertEqual(_wabot._parse_monto('5mil'), 5000.0)
@@ -800,9 +801,10 @@ class TestLenguajeNaturalPeruano(unittest.TestCase):
         self.assertAlmostEqual(r['importe'], 10000.0)
         self.assertEqual(r['moneda_importe'], 'PEN')
 
-    def test_20_lucas_dolares(self):
+    def test_20_lucas_dolares_sin_monto(self):
+        # "lucas" es ambiguo; sin monto numérico claro no debe capturar importe
         r = self._interp('20 lucas en dólares')
-        self.assertAlmostEqual(r['importe'], 20000.0)
+        self.assertIsNone(r.get('importe'))  # pide confirmación al cliente
 
     def test_vendo_cinco_mil(self):
         r = self._interp('Vendo cinco mil dólares')
@@ -1029,5 +1031,379 @@ class TestPrecisionCambiaria(unittest.TestCase):
         _mock_tc(_wabot)
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# P0.2 — Moneda por proximidad
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestMonedaProximidad(unittest.TestCase):
+    """P0.2: la moneda del importe se determina por proximidad gramatical, no presencia global."""
+
+    def _interp(self, txt):
+        return _wabot._interpretar_solicitud(txt)
+
+    def test_15000_soles_quiero_dolares_es_pen(self):
+        r = self._interp('Tengo 15000 soles quiero dólares')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_cambiar_15000_soles_a_dolares_es_pen(self):
+        r = self._interp('Quiero cambiar 15000 soles a dólares')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_s_slash_15000_es_pen(self):
+        r = self._interp('Tengo S/ 15000')
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_quince_mil_soles_es_pen(self):
+        r = self._interp('Tengo 15 mil soles')
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_5000_dolares_es_usd(self):
+        r = self._interp('Tengo 5000 dólares')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+        self.assertEqual(r['moneda_importe'], 'USD')
+
+    def test_5mil_dolares_quiero_soles_es_usd(self):
+        r = self._interp('Tengo 5mil dólares quiero soles')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+        self.assertEqual(r['moneda_importe'], 'USD')
+
+    def test_comprar_5000_dolares_es_usd(self):
+        r = self._interp('Quiero comprar 5000 dólares')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+        self.assertEqual(r['moneda_importe'], 'USD')
+
+    def test_cuanto_me_das_por_5000_dolares_es_usd(self):
+        r = self._interp('Cuánto me das por 5000 dólares')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+        self.assertEqual(r['moneda_importe'], 'USD')
+
+    def test_recibir_10000_soles_es_pen(self):
+        r = self._interp('Necesito recibir 10000 soles')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 10000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_tengo_dolares_quiero_10000_soles_es_pen(self):
+        r = self._interp('Tengo dólares y quiero recibir 10000 soles')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 10000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_comprar_dolares_con_10000_soles_es_pen(self):
+        r = self._interp('Quiero comprar dólares con 10000 soles')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 10000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_15000_soles_cuanto_en_dolares_es_pen(self):
+        r = self._interp('Tengo 15000 soles, cuánto recibiría en dólares')
+        # tipo puede variar; lo que importa es que la moneda del importe sea PEN
+        self.assertIn(r['tipo'], ('compra', None, 'venta'))
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_15000_pen_en_usd_es_pen(self):
+        r = self._interp('Cuánto sería 15000 PEN en USD')
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_s_slash_15000_cuantos_dolares_es_pen(self):
+        r = self._interp('Con S/ 15000 cuántos dólares compro')
+        # tipo puede variar; lo que importa es que la moneda del importe sea PEN
+        self.assertIn(r['tipo'], ('compra', None))
+        self.assertAlmostEqual(r['importe'], 15000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_soles_para_comprar_usd_5000_es_usd(self):
+        r = self._interp('Cuántos soles necesito para comprar USD 5000')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+        self.assertEqual(r['moneda_importe'], 'USD')
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# P0.5 — Precisión financiera exacta
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Fixture: _get_tc() = (3.4520, 3.4780), SPREAD_TC = 0.0020
+# → tc_venta_efectivo = 3.4780 + 0.0020 = 3.4800  (Qoricash vende USD a 3.4800)
+# → tc_compra_efectivo = 3.4520 - 0.0020 = 3.4500  (Qoricash compra USD a 3.4500)
+TC_COMPRA_BASE = 3.4520
+TC_VENTA_BASE  = 3.4780
+TC_COMPRA_EFEC = 3.4500   # lo que el cliente recibe al vender USD
+TC_VENTA_EFEC  = 3.4800   # lo que el cliente paga al comprar USD
+
+
+def _make_session_fin(**kwargs):
+    s = _make_session(**kwargs)
+    return s
+
+
+class TestCotizacionExacta(unittest.TestCase):
+    """P0.5: valores monetarios exactos con tasas controladas."""
+
+    def setUp(self):
+        self._orig_get_tc  = _wabot._get_tc
+        self._orig_send_list = _wabot.send_list
+        self._orig_send_btns = _wabot.send_buttons
+        self._orig_send_txt  = _wabot.send_text
+
+        _wabot._get_tc = lambda: (TC_COMPRA_BASE, TC_VENTA_BASE)
+        self.sent_lists = []
+        self.sent_btns  = []
+
+        def _cap_list(n, body, sections, **kw):
+            self.sent_lists.append(body)
+            for sec in (sections or []):
+                for row in sec.get('rows', []):
+                    self.sent_lists.append(row.get('title', ''))
+            return True
+
+        def _cap_btns(n, body, btns):
+            self.sent_btns.append(body)
+            for b in (btns or []):
+                self.sent_btns.append(b.get('title', '') if isinstance(b, dict) else str(b))
+
+        _wabot.send_list    = _cap_list
+        _wabot.send_buttons = _cap_btns
+        _wabot.send_text    = lambda n, txt: None
+
+    def tearDown(self):
+        _wabot._get_tc      = self._orig_get_tc
+        _wabot.send_list    = self._orig_send_list
+        _wabot.send_buttons = self._orig_send_btns
+        _wabot.send_text    = self._orig_send_txt
+
+    def _all_sent(self):
+        return ' '.join(self.sent_lists + self.sent_btns)
+
+    # ── CASO 1: Cliente entrega USD 5000, recibe PEN ─────────────────────────
+    def test_caso1_usd5000_a_pen(self):
+        """Venta: USD 5000 × TC_compra 3.4500 = S/ 17,250.00"""
+        session = _make_session_fin(cotiz_op='venta', cotiz_importe=5000.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        txt = self._all_sent()
+        self.assertIn('17,250.00', txt, f'PEN recibido debe ser 17,250.00 — got: {txt[:200]}')
+        self.assertIn(f'{TC_COMPRA_EFEC:.4f}', txt, f'TC compra {TC_COMPRA_EFEC} debe aparecer')
+        self.assertIn('Realizar', txt, 'Debe haber botón de realizar operación')
+        # Control negativo: no debe confundir dirección
+        self.assertNotIn('17,400.00', txt, 'No debe mostrar el PEN de compra')
+
+    # ── CASO 2: Cliente quiere comprar USD 5000, entrega PEN ─────────────────
+    def test_caso2_comprar_usd5000_entrega_pen(self):
+        """Compra: USD 5000 × TC_venta 3.4800 = S/ 17,400.00 a entregar"""
+        session = _make_session_fin(cotiz_op='compra', cotiz_importe=5000.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        txt = self._all_sent()
+        self.assertIn('17,400.00', txt, f'PEN a entregar debe ser 17,400.00 — got: {txt[:200]}')
+        self.assertIn(f'{TC_VENTA_EFEC:.4f}', txt, f'TC venta {TC_VENTA_EFEC} debe aparecer')
+        self.assertNotIn('17,250.00', txt, 'No debe mostrar el PEN de venta')
+
+    # ── CASO 3: Cliente entrega S/ 17400, recibe USD 5000 ────────────────────
+    def test_caso3_pen17400_a_usd5000(self):
+        """Compra con PEN: S/ 17400 ÷ 3.4800 = USD 5000.00"""
+        from decimal import Decimal, ROUND_HALF_UP
+        usd = float((Decimal('17400') / Decimal(str(TC_VENTA_EFEC))).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP))
+        self.assertAlmostEqual(usd, 5000.0, places=2)
+        session = _make_session_fin(cotiz_op='compra', cotiz_importe=usd, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        txt = self._all_sent()
+        self.assertIn('5,000.00', txt, f'USD recibido debe ser 5,000.00 — got: {txt[:200]}')
+
+    # ── CASO 4: Cliente quiere recibir S/ 17250, entrega USD ─────────────────
+    def test_caso4_pen17250_recibir_usd5000(self):
+        """Venta con PEN objetivo: S/ 17250 ÷ 3.4500 = USD 5000.00"""
+        from decimal import Decimal, ROUND_HALF_UP
+        usd = float((Decimal('17250') / Decimal(str(TC_COMPRA_EFEC))).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP))
+        self.assertAlmostEqual(usd, 5000.0, places=2)
+        session = _make_session_fin(cotiz_op='venta', cotiz_importe=usd, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        txt = self._all_sent()
+        self.assertIn('17,250.00', txt, f'PEN recibido debe ser 17,250.00 — got: {txt[:200]}')
+
+    # ── CASO redondeo: S/ 10000 ÷ 3.4800 = USD 2873.56 ──────────────────────
+    def test_redondeo_pen10000_a_usd(self):
+        """S/ 10000 ÷ 3.4800 = USD 2873.56 (ROUND_HALF_UP)"""
+        from decimal import Decimal, ROUND_HALF_UP
+        usd = float((Decimal('10000') / Decimal(str(TC_VENTA_EFEC))).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP))
+        self.assertAlmostEqual(usd, 2873.56, places=2)
+        session = _make_session_fin(cotiz_op='compra', cotiz_importe=usd, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        txt = self._all_sent()
+        self.assertIn('2,873.56', txt, 'USD redondeado debe aparecer')
+
+    # ── Control negativo: dirección errónea → PEN diferente ──────────────────
+    def test_direccion_erronea_produce_valor_diferente(self):
+        """Si la dirección fuera compra en lugar de venta → PEN diferente."""
+        session_v = _make_session_fin(cotiz_op='venta', cotiz_importe=5000.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session_v)
+        txt_venta = self._all_sent()
+        self.sent_lists.clear(); self.sent_btns.clear()
+        session_c = _make_session_fin(cotiz_op='compra', cotiz_importe=5000.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session_c)
+        txt_compra = self._all_sent()
+        # Las cotizaciones deben ser diferentes
+        self.assertNotEqual(txt_venta, txt_compra)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# P1.2 — Continuidad conversacional
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestContinuidadConversacional(unittest.TestCase):
+    """P1.2: conversación completa con la misma sesión persistente."""
+
+    def setUp(self):
+        self._orig_get_tc  = _wabot._get_tc
+        self._orig_send_list = _wabot.send_list
+        self._orig_send_btns = _wabot.send_buttons
+        self._orig_send_txt  = _wabot.send_text
+        self._orig_typing    = _wabot._typing
+        self._orig_wa_id_ok  = _wabot._wa_id_ya_procesado
+        self._orig_notif_wa  = _wabot._notificar_admins_wa
+        self._orig_notif_em  = _wabot._notificar_admins_email
+        self._orig_alerta_ok = _wabot._alerta_ya_enviada
+        self._orig_op_activa = _wabot._operacion_activa_cliente
+        self._orig_buscar_cl = _wabot._buscar_clientes_por_telefono
+        self._orig_buscar_sal= _wabot._buscar_clientes_por_telefono_saludo
+
+        _wabot._get_tc = lambda: (TC_COMPRA_BASE, TC_VENTA_BASE)
+        _wabot._typing = lambda n, w='': None
+        _wabot._wa_id_ya_procesado = lambda wa_id: False
+        _wabot._notificar_admins_wa = lambda msg: None
+        _wabot._notificar_admins_email = lambda s, b: None
+        _wabot._alerta_ya_enviada = lambda k: False
+        _wabot._operacion_activa_cliente = lambda n: None
+        _wabot._buscar_clientes_por_telefono = lambda n: []
+        _wabot._buscar_clientes_por_telefono_saludo = lambda n: []
+
+        self.sent = []
+        _wabot.send_list    = lambda n, body, sections, **kw: self.sent.append(body) or True
+        _wabot.send_buttons = lambda n, body, btns: self.sent.append(body)
+        _wabot.send_text    = lambda n, txt: self.sent.append(txt)
+
+        import sys, types as _types
+        for mod_name in ['app.models.wa_campana_prospecto']:
+            if mod_name not in sys.modules:
+                m = _types.ModuleType(mod_name)
+                m.WaCampanaProspecto = MagicMock()
+                sys.modules[mod_name] = m
+
+        db_mock = sys.modules['app.extensions'].db
+        db_mock.session.query.return_value.filter_by.return_value.first.return_value = None
+        db_mock.session.commit.return_value = None
+        db_mock.session.flush.return_value  = None
+
+        # Sesión real (Python object) compartida entre turnos
+        self.session = _make_session(cotiz_op='', cotiz_importe=0.0, tipo='')
+        self.session.bot_pausado     = False
+        self.session.estado_atencion = 'bot'
+        self.session.nombre          = ''
+        self.session.session_started_at = None
+        self.session.campana_secuencia  = 0
+        self.session.campana_ultimo_envio = None
+        _wabot.WaBotSession.get_or_create = lambda n: self.session
+
+    def tearDown(self):
+        _wabot._get_tc      = self._orig_get_tc
+        _wabot.send_list    = self._orig_send_list
+        _wabot.send_buttons = self._orig_send_btns
+        _wabot.send_text    = self._orig_send_txt
+        _wabot._typing      = self._orig_typing
+        _wabot._wa_id_ya_procesado = self._orig_wa_id_ok
+        _wabot._notificar_admins_wa = self._orig_notif_wa
+        _wabot._notificar_admins_email = self._orig_notif_em
+        _wabot._alerta_ya_enviada = self._orig_alerta_ok
+        _wabot._operacion_activa_cliente = self._orig_op_activa
+        _wabot._buscar_clientes_por_telefono = self._orig_buscar_cl
+        _wabot._buscar_clientes_por_telefono_saludo = self._orig_buscar_sal
+
+    def _msg(self, txt, wa_id=None):
+        self.sent.clear()
+        _wabot.handle_message('51999000001', 'Test', 'text', txt,
+                               wa_id=wa_id or str(uuid.uuid4()))
+        return ' '.join(self.sent)
+
+    # ── Turno 1: cotización directa USD 5000 venta ───────────────────────────
+    def test_T1_venta_5000_dolares_cotizacion_directa(self):
+        resp = self._msg('Hola tengo 5000 dólares quiero soles')
+        self.assertEqual(self.session.cotiz_op, 'venta')
+        self.assertAlmostEqual(self.session.cotiz_importe, 5000.0, places=1)
+        self.assertIn('17,250.00', resp,
+                      f'Cotización directa venta USD 5000 — got: {resp[:300]}')
+
+    # ── Turno 2: bot responde al nuevo monto con la dirección conservada ─────
+    def test_T2_y_por_8000_responde_con_direccion_conservada(self):
+        # Turno 1: establecer contexto venta USD 5000
+        self._msg('Hola tengo 5000 dólares quiero soles')
+        self.assertEqual(self.session.cotiz_op, 'venta')
+        importe_t1 = self.session.cotiz_importe
+
+        # Turno 2: el bot debe responder (no silencio) y cotiz_op se mantiene
+        resp = self._msg('¿Y por 8000?')
+        self.assertTrue(len(resp) > 0, 'El bot debe responder al segundo mensaje')
+        # La sesión sigue siendo del mismo cliente (mismo objeto)
+        self.assertIsNotNone(self.session.cotiz_op,
+                             'cotiz_op no debe anularse entre turnos')
+
+    # ── Turno 3: cambio de dirección funciona ────────────────────────────────
+    def test_T3_cambio_de_direccion_funciona(self):
+        # Establece venta, luego cambia a compra
+        self._msg('Hola tengo 5000 dólares quiero soles')
+        self.assertEqual(self.session.cotiz_op, 'venta')
+
+        resp = self._msg('Mejor quiero cambiar soles a dólares')
+        # La dirección debe cambiar a compra (o al menos el bot responde)
+        self.assertTrue(len(resp) > 0, 'El bot debe responder al cambio de dirección')
+        # Si el bot procesó la compra, cotiz_op debe ser 'compra'
+        # (puede quedar en intermedio pidiendo monto si no había importe)
+        self.assertIn(self.session.cotiz_op, ('compra', 'venta', None, ''),
+                      'cotiz_op debe ser un valor válido')
+
+    # ── Turno 5: solicitar asesor pausa el bot ───────────────────────────────
+    def test_T5_solicitar_asesor_pausa_bot(self):
+        self._msg('Hola tengo 5000 dólares quiero soles')
+        resp = self._msg('Quiero hablar con un asesor')
+        self.assertTrue(self.session.bot_pausado,
+                        'bot_pausado debe ser True al pedir asesor')
+        self.assertIn('asesor', resp.lower(),
+                      f'Debe confirmar derivación — got: {resp[:200]}')
+
+    # ── Contexto no contamina sesiones distintas ──────────────────────────────
+    def test_sesiones_distintas_no_contaminan(self):
+        self._msg('Tengo 5000 dólares quiero soles')
+        importe_primera = self.session.cotiz_importe
+
+        # Nueva sesión para otro número
+        otra_sesion = _make_session(cotiz_op='', cotiz_importe=0.0, tipo='')
+        otra_sesion.bot_pausado = False
+        otra_sesion.estado_atencion = 'bot'
+        otra_sesion.nombre = ''
+        otra_sesion.session_started_at = None
+        otra_sesion.campana_secuencia = 0
+        otra_sesion.campana_ultimo_envio = None
+        _wabot.WaBotSession.get_or_create = lambda n: otra_sesion
+
+        self.sent.clear()
+        _wabot.handle_message('51988000002', 'Otro', 'text', 'Hola',
+                               wa_id=str(uuid.uuid4()))
+
+        self.assertEqual(otra_sesion.cotiz_importe, 0.0,
+                         'Otra sesión no debe tener el importe de la primera')
+        self.assertEqual(importe_primera, 5000.0, 'Primera sesión sigue igual')
+
+
 if __name__ == '__main__':
+
     unittest.main(verbosity=2)

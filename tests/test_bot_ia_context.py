@@ -973,12 +973,14 @@ class TestEtapa2Routing(unittest.TestCase):
             'faltante': [], 'fuente': 'determinista',
         }
         s, textos = self._ejecutar_handle('Quiero cambiar 3000 soles', interp_override=interp)
-        textos_planos = ' '.join(t for _, t in textos).lower()
-        self.assertIn('usd', textos_planos,
-                      "La respuesta debe mencionar USD cuando se recibe un importe en PEN")
-        # No debe haber establecido cotiz_importe=3000 (eso sería mezclar monedas)
+        # P0.1 — el bot convierte PEN→USD y ALMACENA el equivalente en USD (no 3000 PEN crudo)
         self.assertNotEqual(s.cotiz_importe, 3000.0,
-                            "No debe establecer cotiz_importe=3000 para un importe en PEN")
+                            "No debe establecer cotiz_importe=3000 (mezcla de monedas)")
+        # El bot debe establecer cotiz_op='compra' y un importe USD > 0
+        self.assertEqual(s.cotiz_op, 'compra',
+                         "cotiz_op debe quedar en 'compra' tras interpretar importe PEN")
+        self.assertGreater(s.cotiz_importe or 0, 0,
+                           "cotiz_importe debe ser el equivalente USD calculado (> 0)")
 
     # ── Test 5: Corrección en viendo_cotizacion → nueva cotización ───────────
     def test_viendo_cotizacion_correccion_actualiza_importe(self):
