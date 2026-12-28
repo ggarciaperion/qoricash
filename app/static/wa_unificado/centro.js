@@ -472,18 +472,18 @@
     if (!S.numero || !S.ready) return;
     const input = document.getElementById('wacMensajeInput');
     const texto = input.value.trim();
-    const key = draftKey(), numero = S.numero, nota = S.modoNota;
+    const key = draftKey(), destinatario = S.numero, nota = S.modoNota;
     if (!texto || sending.has(key)) return;
     sending.add(key);
     input.value = '';
     S.drafts.delete(key);
     syncEditor();
     try {
-      const res = await (nota ? API.nota(numero, texto) : API.enviar(numero, texto));
+      const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto));
       if (!(res.ok || res.success || res.enviado)) {
         S.drafts.set(key, texto);
-        alert('Confirma el historial de ' + fmtNum(numero) + ' antes de reintentar. Se conservó el borrador.');
-      } else if (numero === S.numero) {
+        alert('Confirma el historial de ' + fmtNum(destinatario) + ' antes de reintentar. Se conservó el borrador.');
+      } else if (destinatario === S.numero) {
         if (!nota && res.estado_atencion === 'en_atencion') {
           S.botActivo = false;
           S.accion = 'devolver';
