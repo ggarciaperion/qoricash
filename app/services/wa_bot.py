@@ -708,24 +708,55 @@ def _parse_monto(texto):
     """
     Extrae un número de texto libre con soporte para formatos peruanos/internacionales.
     Ejemplos:
-      '5000'     → 5000.0
-      '5,000'    → 5000.0   (coma como separador de miles)
-      '5.000'    → 5000.0   (punto como separador de miles — formato peruano)
-      '5,000.50' → 5000.5
-      '5.000,50' → 5000.5   (formato europeo/peruano con decimal)
-      '5 mil'    → 5000.0
-      '$5000'    → 5000.0
-      '1.5'      → 1.5      (punto decimal)
-      '1,5'      → 1.5      (coma decimal)
+      '5000'      → 5000.0
+      '5,000'     → 5000.0   (coma como separador de miles)
+      '5.000'     → 5000.0   (punto como separador de miles — formato peruano)
+      '5,000.50'  → 5000.5
+      '5.000,50'  → 5000.5   (formato europeo/peruano con decimal)
+      '5 mil'     → 5000.0
+      '5mil'      → 5000.0
+      '5k'        → 5000.0   (abreviación inglesa/jerga)
+      'cinco mil' → 5000.0
+      '20 lucas'  → 20000.0  (1 luca = 1000 en jerga peruana)
+      '$5000'     → 5000.0
+      '1.5'       → 1.5      (punto decimal)
+      '1,5'       → 1.5      (coma decimal)
     """
     t = texto.lower().strip()
-    # "5 mil" o "5mil"
-    m = re.match(r'^(\d+(?:[.,]\d+)?)\s*mil$', t)
+
+    # Palabras escritas: "cinco mil", "diez mil", "veinte mil", etc.
+    # Se busca como patrón completo (5 palabras sueltas) o embebido en texto
+    _palabras_mil = {
+        'un': 1, 'uno': 1, 'una': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
+        'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10, 'once': 11,
+        'doce': 12, 'trece': 13, 'catorce': 14, 'quince': 15, 'veinte': 20,
+        'veinticinco': 25, 'treinta': 30, 'cuarenta': 40, 'cincuenta': 50,
+        'sesenta': 60, 'setenta': 70, 'ochenta': 80, 'noventa': 90, 'cien': 100,
+    }
+    # Buscar "PALABRA mil" en cualquier parte del texto
+    mw = re.search(r'\b([a-záéíóúñ]+)\s+mil\b', t)
+    if mw and mw.group(1) in _palabras_mil:
+        return float(_palabras_mil[mw.group(1)] * 1000)
+
+    # "lucas": jerga peruana (1 luca = 1000) — buscar en cualquier parte
+    ml = re.search(r'\b(\d+(?:[.,]\d+)?)\s+lucas?\b', t)
+    if ml:
+        return float(ml.group(1).replace(',', '.')) * 1000
+
+    # "5k" o "5.5k" — abreviación de miles — buscar en cualquier parte
+    mk = re.search(r'\b(\d+(?:[.,]\d+)?)\s*k\b', t)
+    if mk:
+        return float(mk.group(1).replace(',', '.')) * 1000
+
+    # "5 mil" o "5mil" — buscar en cualquier parte
+    m = re.search(r'\b(\d+(?:[.,]\d+)?)\s*mil\b', t)
     if m:
         return float(m.group(1).replace(',', '.')) * 1000
 
     # Quitar símbolos de moneda y espacios, conservar dígitos, puntos y comas
     limpio = re.sub(r'[^\d.,]', '', t)
+    # Eliminar separadores al inicio y al final que no son parte del número
+    limpio = limpio.strip('.,')
     if not limpio or not re.search(r'\d', limpio):
         return None
 
@@ -883,6 +914,7 @@ def _interpretar_solicitud(texto, session=None):
         'envio soles', 'mando soles', 'cambiar soles', 'comprar usd',
         u'comprar dólares', u'compro dólares', u'quiero dólares',
         u'necesito dólares', u'envío soles',
+        u'soles a dólares', u'soles por dólares', u'de soles a dólares',
     )
     _venta_sig = (
         'vender dolares', 'vendo dolares', 'quiero soles', 'necesito soles',
@@ -915,6 +947,12 @@ def _interpretar_solicitud(texto, session=None):
             and not re.search(r'\bcambiar?\b', t)):
         es_compra = True
     if not es_venta and re.search(r'\b(vender?|vendo)\b.{0,30}\b(d[oó]lares?|usd)\b', t):
+        es_venta = True
+    # "tengo N dólares" / "tengo N dolares" → venta (aunque haya número entre medio)
+    # Guard: si hay "soles" cercano a "tengo" (antes de "dólares"), es señal de compra
+    if (not es_venta
+            and re.search(r'\btengo\b.{0,30}\b(d[oó]lares?|usd)\b', t)
+            and not re.search(r'\btengo\b.{0,20}\bsoles?\b', t)):
         es_venta = True
     # "quiero/necesito + soles" only signals venta if no explicit compra verb is present
     # AND no explicit directional phrase "soles a dolares" exists (stronger signal).
@@ -950,17 +988,55 @@ def _interpretar_solicitud(texto, session=None):
         # importe se parsea abajo pero se ignorará porque tipo=None y
         # _aplicar_interpretacion_pre_op no aplica importe sin tipo.
 
+    # ── Patrones deterministas extendidos: "cuánto me das por X" ──────
+    # "cuánto me das por X dólares" → venta (cliente entrega USD)
+    _cme_venta = re.search(
+        r'\bcu[aá]nto\s+(?:me\s+das?|me\s+dar[ií]as?|pagan?|me\s+pagan?)\s+(?:por\s+)?'
+        r'(\d[\d.,]*(?:\s*(?:mil|k|lucas?))?)\s*(?:d[oó]lares?|usd)\b',
+        t
+    )
+    if _cme_venta and not resultado['tipo']:
+        _m_cme = _parse_monto(_cme_venta.group(1))
+        if _m_cme and _m_cme > 0:
+            resultado['tipo']           = 'venta'
+            resultado['importe']        = _m_cme
+            resultado['moneda_importe'] = 'USD'
+
+    # "cuánto necesito para X dólares" → compra (cliente quiere recibir USD)
+    _cn_compra = re.search(
+        r'\bcu[aá]nto\s+(?:necesito|hay\s+que\s+dar|hay\s+que\s+pagar)'
+        r'(?:\s+para\s+(?:comprar?)?)?\s+'
+        r'(\d[\d.,]*(?:\s*(?:mil|k|lucas?))?)\s*(?:d[oó]lares?|usd)\b',
+        t
+    )
+    if _cn_compra and not resultado['tipo']:
+        _m_cn = _parse_monto(_cn_compra.group(1))
+        if _m_cn and _m_cn > 0:
+            resultado['tipo']           = 'compra'
+            resultado['importe']        = _m_cn
+            resultado['moneda_importe'] = 'USD'
+
     # ── Importe y moneda ───────────────────────────────────────────
     monto = _parse_monto(texto)
-    if monto and monto > 0:
-        resultado['importe'] = monto
-        _pen_kw = ('soles', ' sol ', 's/ ', 's/.')
-        _usd_kw = ('dolares', 'dolar', 'usd', '$ ',
-                   u'dólares', u'dólar')
-        if any(k in t for k in _pen_kw) and not any(k in t for k in _usd_kw):
-            resultado['moneda_importe'] = 'PEN'
-        else:
-            resultado['moneda_importe'] = 'USD'
+    if monto and monto > 0 and resultado['importe'] is None:
+        # Guard: no capturar DNI (8d), CE (9d con prefijo 9), RUC (11d), teléfono (9d con 9x)
+        # como importes cuando aparecen solos sin contexto cambiario
+        _solo_digitos = re.fullmatch(r'\d+', texto.strip())
+        _n = len(texto.strip())
+        _tiene_contexto = bool(
+            resultado['tipo'] or
+            any(k in t for k in ('soles', 'dolar', 'dólares', 'usd', '$', 's/', 'comprar', 'vender', 'cambiar'))
+        )
+        _parece_doc = _solo_digitos and _n in (8, 9, 11) and not _tiene_contexto
+        if not _parece_doc:
+            resultado['importe'] = monto
+            _pen_kw = ('soles', ' sol ', 's/ ', 's/.')
+            _usd_kw = ('dolares', 'dolar', 'usd', '$ ',
+                       u'dólares', u'dólar')
+            if any(k in t for k in _pen_kw) and not any(k in t for k in _usd_kw):
+                resultado['moneda_importe'] = 'PEN'
+            else:
+                resultado['moneda_importe'] = 'USD'
 
     # Si hay contexto de préstamo: borrar importe para no capturarlo.
     if re.search(_prestamo_pat, t):
@@ -1636,6 +1712,104 @@ def _menu_rapido(numero):
             {'id': 'btn_asesor',        'title': '💬 Hablar con asesor'},
         ]
     )
+
+
+# ── Regex TC compartida entre _enrutar_primer_mensaje y N3 ────────────
+_TC_CONSULTA_RE = re.compile(
+    r'\b(tipo\s+de\s+cambio|precio\s+del\s+d[oó]lar|'
+    r'cuanto\s+est[aá]\s+el\s+d[oó]lar|a\s+cuanto\s+est[aá]'
+    r'|cu[aá]nto\s+vale\s+el\s+d[oó]lar|tasa\s+de\s+cambio'
+    r'|precio\s+de\s+hoy|cambio\s+de\s+hoy'
+    r'|cu[aá]nto\s+est[aá]n\s+(?:comprando|vendiendo|pagando)'
+    r'|precio\s+de\s+(?:compra|venta)'
+    r'|cu[aá]nto\s+(?:compran|venden|pagan)\b'
+    r'|comprando\s+y\s+vendiendo|vendiendo\s+y\s+comprando'
+    r'|tipo\s+de\s+cambio\s+de\s+hoy)\b'
+)
+
+# Palabras que señalan saludo puro (sin intención comercial adjunta)
+_SALUDO_PURO_KW = ('hola', 'buenas', 'buenos', 'hi ', 'hey ', 'saludos', 'buen dia', 'buen día', 'good morning')
+_INTENT_COMERCIAL_KW = (
+    'cotizar', 'cambiar', 'comprar', 'vender', 'quiero', 'necesito',
+    'cuánto', 'cuanto', 'dolar', 'dólar', 'soles', 'usd', 'precio', 'tasa', 'tc',
+    'asesor', 'ayuda', 'cambio', 'tipo de cambio',
+)
+
+
+def _enrutar_primer_mensaje(numero, session, texto):
+    """
+    Enruta el primer mensaje de una sesión nueva (estado='inicio') de forma inteligente.
+
+    - Si contiene intención de cotización clara (tipo+importe) → saludo breve + cotización directa.
+    - Si es consulta de TC pura → mostrar TC directamente con saludo breve.
+    - Si contiene 'hola'/'buenas' + intención comercial → procesar intención, no solo menú.
+    - En todos los demás casos → bienvenida oficial (comportamiento original).
+
+    Siempre avanza session.estado a 'menu_mostrado' o el estado que corresponda.
+    """
+    t = texto.lower().strip()
+
+    # 1. Verificar si es consulta de TC pura (sin monto específico de operación)
+    _es_tc_pura = bool(_TC_CONSULTA_RE.search(t))
+
+    # 2. Intentar interpretar intención comercial determinísticamente
+    try:
+        interp = _interpretar_solicitud(texto, session)
+    except Exception:
+        interp = {'fuente': 'fallo', 'tipo': None, 'importe': None}
+
+    _tiene_tipo   = bool(interp.get('tipo'))
+    _tiene_importe = bool(interp.get('importe') and interp.get('importe', 0) >= MONTO_MINIMO_USD)
+
+    # Si tiene tipo + importe suficiente: cotización directa con saludo breve
+    if _tiene_tipo and _tiene_importe:
+        _primer = (session.nombre or '').strip().split()[0].title() if session.nombre else ''
+        _saludo_breve = f'¡Hola{", " + _primer if _primer else ""}! 👋'
+        send_text(numero, _saludo_breve)
+        _op_activa_p = _operacion_activa_cliente(numero)
+        if _op_activa_p:
+            _flujo_op_ya_activa(numero, _op_activa_p)
+            session.estado = 'op_pendiente_pago'
+        else:
+            _aplicar_interpretacion_pre_op(numero, session, interp)
+            # estado set by _aplicar_interpretacion_pre_op
+            if session.estado == 'inicio':
+                session.estado = 'menu_mostrado'
+        return
+
+    # Si es consulta de TC pura: mostrar TC con saludo breve
+    if _es_tc_pura:
+        _primer_tc = (session.nombre or '').strip().split()[0].title() if session.nombre else ''
+        _saludo_tc = f'¡Hola{", " + _primer_tc if _primer_tc else ""}! 👋'
+        send_text(numero, _saludo_tc)
+        _flujo_tc_publico(numero)
+        session.estado = 'menu_mostrado'
+        return
+
+    # Si es saludo + intención comercial (sin monto completo): procesar intención
+    _tiene_saludo = any(k in t for k in _SALUDO_PURO_KW)
+    _tiene_intent = any(k in t for k in _INTENT_COMERCIAL_KW)
+    if _tiene_saludo and _tiene_intent and (_tiene_tipo or interp.get('importe')):
+        # Tiene dirección o monto parcial: procesar directamente sin welcome con banner
+        _op_activa_si = _operacion_activa_cliente(numero)
+        if _op_activa_si:
+            _bienvenida(numero, session)
+            session.estado = 'menu_mostrado'
+        else:
+            _primer_si = (session.nombre or '').strip().split()[0].title() if session.nombre else ''
+            _saludo_si = f'¡Hola{", " + _primer_si if _primer_si else ""}! 👋'
+            send_text(numero, _saludo_si)
+            _routed = _aplicar_interpretacion_pre_op(numero, session, interp)
+            if not _routed:
+                _bienvenida(numero, session)
+                session.estado = 'menu_mostrado'
+            elif session.estado == 'inicio':
+                session.estado = 'menu_mostrado'
+        return
+
+    # Comportamiento original: bienvenida completa
+    _bienvenida(numero, session)
+    session.estado = 'menu_mostrado'
 
 
 def _flujo_como_funciona(numero):
@@ -3012,7 +3186,7 @@ def _flujo_pedir_numero_doc(numero, tipo):
         send_text(numero, '🏢 Ingresa el *RUC* de tu empresa (11 dígitos):')
 
 
-def _flujo_asesor(numero, estado_anterior=None, wa_id=''):
+def _flujo_asesor(numero, estado_anterior=None, wa_id='', session=None):
     _btn_volver = (
         '🔙 Volver a mi cotización'
         if estado_anterior == 'viendo_cotizacion'
@@ -3031,6 +3205,29 @@ def _flujo_asesor(numero, estado_anterior=None, wa_id=''):
         f'WA: {numero}\n\n'
         f'Atiéndelo en: https://app.qoricash.pe/whatsapp-comercial/?numero={quote(numero, safe="")}'
     )
+    # Incluir contexto comercial si hay cotización en sesión
+    if session is not None:
+        try:
+            _ctx_parts = []
+            _nombre_ses = (getattr(session, 'nombre', '') or '').strip()
+            _doc_ses    = (getattr(session, 'cotiz_doc', '') or '').strip()
+            _op_ses     = (getattr(session, 'cotiz_op', '') or '').strip()
+            _imp_ses    = getattr(session, 'cotiz_importe', 0) or 0
+            _tc_ses     = getattr(session, 'cotiz_tc', 0) or 0
+            if _nombre_ses:
+                _ctx_parts.append(f'Nombre: {_nombre_ses}')
+            if _doc_ses:
+                _ctx_parts.append(f'Doc: {_doc_ses}')
+            if _op_ses and _imp_ses:
+                _dir_lbl = 'Vende USD → recibe soles' if _op_ses == 'venta' else 'Compra USD → entrega soles'
+                _ctx_parts.append(f'Operación: {_dir_lbl}')
+                _ctx_parts.append(f'Monto: USD {_imp_ses:,.2f}')
+            if _tc_ses:
+                _ctx_parts.append(f'TC ofrecido: S/ {_tc_ses:.4f}')
+            if _ctx_parts:
+                _msg_asesor += '\n\n📊 *Contexto comercial*\n' + '\n'.join(_ctx_parts)
+        except Exception as _exc_ctx:
+            log.debug(f'[WaBot] No se pudo adjuntar contexto comercial: {_exc_ctx}')
     _clave_asesor = f'asesor:{numero}:{wa_id}'
     if not _alerta_ya_enviada(_clave_asesor):
         _notificar_admins_email(
@@ -5299,7 +5496,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                 session.estado = 'eligiendo_tipo'
 
             elif btn_id == 'btn_asesor':
-                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
+                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id, session=session)
                 try:
                     session.bot_pausado = True
                     session.estado_atencion = 'esperando'
@@ -5595,11 +5792,18 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                     r'\b(tipo\s+de\s+cambio|precio\s+del\s+d[oó]lar|tc\b|'
                     r'cuanto\s+est[aá]\s+el\s+d[oó]lar|a\s+cuanto\s+est[aá]'
                     r'|cu[aá]nto\s+vale\s+el\s+d[oó]lar|tasa\s+de\s+cambio'
-                    r'|precio\s+de\s+hoy|cambio\s+de\s+hoy)\b',
+                    r'|precio\s+de\s+hoy|cambio\s+de\s+hoy'
+                    r'|cu[aá]nto\s+est[aá]n\s+(?:comprando|vendiendo|pagando)'
+                    r'|precio\s+de\s+(?:compra|venta)'
+                    r'|cu[aá]nto\s+(?:compran|venden|pagan)\b'
+                    r'|comprando\s+y\s+vendiendo|vendiendo\s+y\s+comprando'
+                    r'|tipo\s+de\s+cambio\s+de\s+hoy)\b',
                     txt_lower,
                 )
             ):
                 _flujo_tc_publico(numero)
+                if estado == 'inicio':
+                    session.estado = 'menu_mostrado'
 
             # N4 — solicitud explícita de asesor (universal, todos los estados
             # excepto op_pendiente_pago que tiene su propia derivación más adelante)
@@ -5610,7 +5814,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         r'soporte|agente|ejecutivo)\b',
                         txt_lower
                     )):
-                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
+                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id, session=session)
                 try:
                     session.bot_pausado     = True
                     session.estado_atencion = 'esperando'
@@ -6833,24 +7037,56 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                     )
 
             elif estado == 'inicio':
-                # Estado inicio = sesión nueva o reseteada. Sin importar lo que diga
-                # el cliente, siempre mostrar la bienvenida oficial y avanzar al menú.
-                _bienvenida(numero, session)
-                session.estado = 'menu_mostrado'
+                # Enrutar inteligentemente el primer mensaje de la sesión.
+                # Cotización directa si el cliente expresó intención + monto claros;
+                # TC si preguntó por el precio; bienvenida completa en casos ambiguos.
+                _enrutar_primer_mensaje(numero, session, texto)
 
             elif estado == 'menu_mostrado':
                 # El cliente ya recibió la bienvenida. No re-enviarla; responder con inteligencia.
                 txt_lower = texto.lower()
                 _entendido = True  # flag para resetear contador si se entiende el mensaje
 
-                if any(k in txt_lower for k in ('hola', 'buenas', 'buenos', 'hi ', 'hey', 'saludos', 'buen dia', 'buen día')):
-                    # Saludo repetido en sesión activa: mostrar menú según perfil conocido
-                    # (no re-enviar la bienvenida con banner para no duplicar mensajes)
+                # Prioridad 0 — TC consulta pura (antes que saludo, para evitar que
+                # "Hola, ¿cuánto están comprando y vendiendo?" quede atrapado en el branch de saludo)
+                _es_tc_mm = bool(_TC_CONSULTA_RE.search(txt_lower))
+                _tiene_saludo_mm = any(k in txt_lower for k in ('hola', 'buenas', 'buenos', 'hi ', 'hey', 'saludos', 'buen dia', 'buen día'))
+                _tiene_intent_mm = any(k in txt_lower for k in _INTENT_COMERCIAL_KW)
+
+                if _es_tc_mm and not re.search(
+                    r'\b\d[\d.,]*\s*(?:mil|k|lucas?|d[oó]lares?|usd|soles?)\b', txt_lower
+                ):
+                    # Consulta de TC sin monto específico → mostrar TC
+                    _flujo_tc_publico(numero)
+                elif _tiene_saludo_mm and _tiene_intent_mm:
+                    # Saludo + intención comercial: procesar la intención, no solo mostrar menú
+                    _op_activa_mm = _operacion_activa_cliente(numero)
+                    if _op_activa_mm:
+                        _flujo_op_ya_activa(numero, _op_activa_mm)
+                    else:
+                        try:
+                            _interp_mm = _interpretar_solicitud(texto, session)
+                        except Exception as _emm:
+                            log.warning(f'[WaBot] Error interpretando en menu_mostrado: {_emm}')
+                            _interp_mm = {'fuente': 'fallo'}
+                        _routed_mm = _aplicar_interpretacion_pre_op(numero, session, _interp_mm)
+                        if not _routed_mm:
+                            # Sin intención extractable: mostrar menú rápido
+                            _recomprometer_perfil(numero, session)
+                            _tipo_sal2 = (session.tipo or '').strip()
+                            _botones_sal2 = [
+                                {'id': 'btn_comprar', 'title': 'Soles a dólares'},
+                                {'id': 'btn_vender',  'title': 'Dólares a soles'},
+                            ]
+                            if _tipo_sal2 not in ('natural', 'persona'):
+                                _botones_sal2.append({'id': 'btn_cambiar_perfil', 'title': '🏢 TC para empresa'})
+                            send_buttons(numero, '¡Hola! 👋 ¿En qué te puedo ayudar hoy?', _botones_sal2)
+                elif _tiene_saludo_mm and not _tiene_intent_mm:
+                    # Saludo repetido sin intención comercial: mostrar menú según perfil conocido
                     _recomprometer_perfil(numero, session)
                     if session.tipo == 'empresa' and session.cotiz_doc:
                         _flujo_menu_operacion_empresa(numero, session.nombre)
                     else:
-                        # Solo mostrar "TC para empresa" si el perfil no es persona natural
                         _tipo_sal = (session.tipo or '').strip()
                         _botones_sal = [
                             {'id': 'btn_comprar', 'title': 'Soles a dólares'},
@@ -6901,7 +7137,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         if not _routed_m:
                             _menu_rapido(numero)
                 elif any(k in txt_lower for k in ('asesor', 'ayuda', 'ayúdame', 'ayudame', 'hablar', 'persona', 'humano', 'soporte', 'contacto')):
-                    _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
+                    _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id, session=session)
                     try:
                         session.bot_pausado = True
                         session.estado_atencion = 'esperando'
@@ -6962,7 +7198,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                                     session.cotiz_intentos = 0
                                 except Exception:
                                     pass
-                                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
+                                _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id, session=session)
                                 try:
                                     session.bot_pausado     = True
                                     session.estado_atencion = 'esperando'
@@ -7259,7 +7495,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         r'soporte|agente|ejecutivo)\b',
                         txt_lower
                     ):
-                        _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id)
+                        _flujo_asesor(numero, estado_anterior=estado, wa_id=wa_id, session=session)
                         try:
                             session.bot_pausado     = True
                             session.estado_atencion = 'esperando'

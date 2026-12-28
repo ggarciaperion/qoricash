@@ -252,8 +252,8 @@ class TestConfiguracionAlertasEnCodigo:
         # La deduplicación debe estar en el flujo de solicitud de asesor
         idx_flujo = src.find('solicitó hablar con asesor')
         assert idx_flujo >= 0, "Debe existir el flujo de asesor"
-        # En los 500 chars después del log, debe estar _alerta_ya_enviada
-        contexto = src[idx_flujo:idx_flujo + 600]
+        # En los 2000 chars después del log, debe estar _alerta_ya_enviada
+        contexto = src[idx_flujo:idx_flujo + 2000]
         assert '_alerta_ya_enviada' in contexto, (
             "La deduplicación debe aplicarse en el flujo de asesor"
         )

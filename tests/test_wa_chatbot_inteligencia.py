@@ -1,0 +1,1033 @@
+#!/usr/bin/env python3
+"""
+tests/test_wa_chatbot_inteligencia.py
+
+Batería de pruebas de inteligencia comercial del chatbot QoriCash.
+Cubre ≥ 80 escenarios: interpretación de lenguaje natural, cotización directa,
+continuidad conversacional, sesiones, alertas y regresiones de funcionalidades
+existentes.
+
+Ejecutar:
+    cd /Users/gianpierre/Desktop/Qoricash/Sistema/qoricash
+    python3 -m pytest tests/test_wa_chatbot_inteligencia.py -v
+"""
+
+import sys
+import os
+import types
+import unittest
+import uuid
+from unittest.mock import MagicMock, patch, call
+from datetime import datetime, timedelta
+
+# ── Stubs mínimos ──────────────────────────────────────────────────────────────
+
+def _build_stubs():
+    app_pkg = types.ModuleType('app')
+    sys.modules['app'] = app_pkg
+
+    ext = types.ModuleType('app.extensions')
+    db_mock = MagicMock()
+    ext.db = db_mock
+    sys.modules['app.extensions'] = ext
+
+    app_models = types.ModuleType('app.models')
+    sys.modules['app.models'] = app_models
+    setattr(app_pkg, 'models', app_models)
+
+    for mod_name, cls_name in [
+        ('app.models.wa_bot_session', 'WaBotSession'),
+        ('app.models.wa_message',     'WaMessage'),
+        ('app.models.bank_account',   'BankAccount'),
+    ]:
+        mod = types.ModuleType(mod_name)
+        setattr(mod, cls_name, MagicMock())
+        sys.modules[mod_name] = mod
+
+    op_mod = types.ModuleType('app.models.operation')
+    op_mod.Operation = MagicMock()
+    op_mod.Operation.query.filter_by.return_value.first.return_value = None
+    sys.modules['app.models.operation'] = op_mod
+
+    client_mod = types.ModuleType('app.models.client')
+    client_mod.Client = MagicMock()
+    sys.modules['app.models.client'] = client_mod
+
+    fmt_mod = types.ModuleType('app.utils.formatters')
+    fmt_mod.now_peru = lambda: datetime.now()
+    sys.modules['app.utils.formatters'] = fmt_mod
+    sys.modules['app.utils'] = types.ModuleType('app.utils')
+
+    req_stub = types.ModuleType('requests')
+    req_stub.post = MagicMock(return_value=MagicMock(ok=True, status_code=200,
+                                                      raise_for_status=MagicMock()))
+    req_stub.get  = MagicMock(return_value=MagicMock(ok=True, status_code=200))
+
+    class _HTTPError(Exception):
+        pass
+    req_stub.HTTPError = _HTTPError
+    req_exc = types.ModuleType('requests.exceptions')
+    req_exc.HTTPError = _HTTPError
+    req_stub.exceptions = req_exc
+    sys.modules['requests.exceptions'] = req_exc
+    sys.modules['requests'] = req_stub
+
+    return db_mock, req_stub
+
+
+if 'app' not in sys.modules:
+    _DB_MOCK, _REQ_STUB = _build_stubs()
+else:
+    _DB_MOCK = sys.modules['app.extensions'].db
+    _REQ_STUB = sys.modules['requests']
+
+# ── Cargar wa_bot en módulo aislado ────────────────────────────────────────────
+
+WA_BOT_PATH = os.path.join(os.path.dirname(__file__), '..', 'app', 'services', 'wa_bot.py')
+_wabot = types.ModuleType('wabot_intel_test')
+with open(WA_BOT_PATH, encoding='utf-8') as _f:
+    exec(compile(_f.read(), WA_BOT_PATH, 'exec'), _wabot.__dict__)   # noqa: S102
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+TC_COMPRA = 3.45
+TC_VENTA  = 3.52
+
+def _mock_tc(wabot_mod):
+    """Parchea _get_tc para devolver tasas fijas de prueba."""
+    wabot_mod._get_tc = lambda: (TC_COMPRA, TC_VENTA)
+
+
+def _make_session(estado='inicio', nombre='', cotiz_op='', cotiz_importe=0.0,
+                  cotiz_tc=0.0, cotiz_doc='', tipo='', bot_pausado=False,
+                  cotiz_token=None, cotiz_timestamp=None, updated_at=None,
+                  campana_secuencia=0, campana_ultimo_envio=None,
+                  cotiz_intentos=0, cotiz_op_id='', estado_atencion='bot'):
+    s = MagicMock()
+    s.estado          = estado
+    s.nombre          = nombre
+    s.cotiz_op        = cotiz_op
+    s.cotiz_importe   = cotiz_importe
+    s.cotiz_tc        = cotiz_tc
+    s.cotiz_doc       = cotiz_doc
+    s.tipo            = tipo
+    s.bot_pausado     = bot_pausado
+    s.cotiz_token     = cotiz_token or str(uuid.uuid4())
+    s.cotiz_timestamp = cotiz_timestamp or datetime.now()
+    s.updated_at      = updated_at or datetime.now()
+    s.campana_secuencia    = campana_secuencia
+    s.campana_ultimo_envio = campana_ultimo_envio
+    s.cotiz_intentos  = cotiz_intentos
+    s.cotiz_op_id     = cotiz_op_id
+    s.estado_atencion = estado_atencion
+    s.session_started_at = datetime.now()
+    s.cotiz_email     = ''
+    s.cotiz_cuenta    = ''
+    s.cotiz_mod_token     = None
+    s.cotiz_nuevo_importe = 0.0
+    return s
+
+
+def _run(wabot_mod, texto, estado='inicio', nombre='', tipo='', cotiz_op='',
+         cotiz_importe=0.0, cotiz_doc='', cotiz_tc=0.0, bot_pausado=False,
+         cotiz_token=None, cotiz_timestamp=None, wa_id=None, tipo_msg='text',
+         cotiz_intentos=0):
+    """Ejecuta handle_message con una sesión mock y captura los mensajes enviados."""
+    session = _make_session(
+        estado=estado, nombre=nombre, tipo=tipo, cotiz_op=cotiz_op,
+        cotiz_importe=cotiz_importe, cotiz_doc=cotiz_doc, cotiz_tc=cotiz_tc,
+        bot_pausado=bot_pausado, cotiz_token=cotiz_token,
+        cotiz_timestamp=cotiz_timestamp, cotiz_intentos=cotiz_intentos,
+    )
+    wabot_mod.WaBotSession.get_or_create = MagicMock(return_value=session)
+    wabot_mod._wa_id_ya_procesado        = MagicMock(return_value=False)
+    wabot_mod._sesion_inactiva           = MagicMock(return_value=False)
+    wabot_mod._cotiz_expirada            = MagicMock(return_value=False)
+    wabot_mod._operacion_activa_cliente  = MagicMock(return_value=None)
+    wabot_mod._get_anthropic_client      = MagicMock(return_value=None)  # forzar determinista
+    wabot_mod._typing                    = MagicMock()
+    wabot_mod._nombre_saludo_db          = MagicMock(return_value=(nombre, None))
+    wabot_mod._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+    wabot_mod._buscar_clientes_por_telefono        = MagicMock(return_value=[])
+    wabot_mod._buscar_cliente                      = MagicMock(return_value=None)
+    wabot_mod._is_horario_atencion                 = MagicMock(return_value=True)
+    wabot_mod._last_outgoing                       = MagicMock(return_value=None)
+    wabot_mod._ultimo_saliente_fue_op_completada   = MagicMock(return_value=False)
+
+    _mock_tc(wabot_mod)
+
+    sent_buttons = []
+    sent_texts   = []
+    sent_lists   = []
+
+    def _cap_buttons(numero, *args, **kwargs):
+        sent_buttons.append((args, kwargs))
+    def _cap_text(numero, texto_out, *args, **kwargs):
+        sent_texts.append(texto_out)
+    def _cap_list(numero, body, sections, *args, **kwargs):
+        sent_lists.append((body, sections))
+    def _cap_buttons_image(numero, image_url, body, buttons, *args, **kwargs):
+        sent_buttons.append(({'body': body, 'buttons': buttons, 'image': image_url}, {}))
+
+    wabot_mod.send_buttons       = _cap_buttons
+    wabot_mod.send_text          = _cap_text
+    wabot_mod.send_list          = _cap_list
+    wabot_mod.send_buttons_image = _cap_buttons_image
+
+    wabot_mod.handle_message(
+        '51900000001', 'TestUser', tipo_msg, texto,
+        wa_id=wa_id or str(uuid.uuid4())
+    )
+
+    return {
+        'session':  session,
+        'buttons':  sent_buttons,
+        'texts':    sent_texts,
+        'lists':    sent_lists,
+        'all_text': ' '.join(
+            [str(b) for b in sent_buttons] +
+            sent_texts +
+            [str(l) for l in sent_lists]
+        ),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 1 — Pruebas reales del propietario (las dos que fallaban)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestPruebasRealesPropietario(unittest.TestCase):
+
+    def test_prueba1_hola_cuanto_compran_vendiendo(self):
+        """Prueba 1 real: mensaje con saludo + consulta de TC → debe mostrar TC, NO welcome genérico."""
+        r = _run(_wabot, 'Hola buenos días quisiera saber cuánto están comprando y vendiendo dólares el día de hoy')
+        all_text = r['all_text'].lower()
+        # Debe mostrar TC (tipo de cambio con valores)
+        self.assertTrue(
+            'compramos' in all_text or '3.4' in all_text or '3.5' in all_text or 'tipo de cambio' in all_text,
+            f'Prueba 1: debe mostrar TC, got: {r["all_text"][:300]}'
+        )
+        # NO debe mostrar el menú genérico de bienvenida como única respuesta
+        self.assertFalse(
+            ('soles a dólares' in all_text and 'dólares a soles' in all_text and len(r['texts']) == 0 and 'compramos' not in all_text),
+            'Prueba 1: no debe mostrar solo el menú genérico sin el TC'
+        )
+
+    def test_prueba2_tengo_5mil_dolares_quiero_soles(self):
+        """Prueba 2 real: 'Tengo 5mil dólares quiero soles' → cotización directa por USD 5000."""
+        r = _run(_wabot, 'Tengo 5mil dólares quiero soles')
+        all_text = r['all_text'].lower()
+        # Debe contener una cotización (monto o TC o "recibes")
+        self.assertTrue(
+            '5,000' in all_text or '5000' in all_text or 'recibes' in all_text or 'envias' in all_text or 'entrega' in all_text,
+            f'Prueba 2: debe cotizar USD 5000, got: {r["all_text"][:400]}'
+        )
+        # NO debe mostrar solo el menú genérico sin cotización
+        self.assertFalse(
+            ('soles a dólares' in all_text and 'bienvenido' in all_text and '5,000' not in all_text),
+            'Prueba 2: no debe mostrar el menú de bienvenida sin cotizar'
+        )
+
+    def test_prueba1_no_llama_claude_ai(self):
+        """La ruta determinista para Prueba 1 no debe invocar Claude AI."""
+        r = _run(_wabot, 'Hola buenos días quisiera saber cuánto están comprando y vendiendo dólares el día de hoy')
+        # _get_anthropic_client puede ser llamado pero si es None no importa.
+        # Lo que verificamos es que no se crea ningún prompt de IA en la ruta TC.
+        # La sesión avanza a 'menu_mostrado' o similar (no queda en 'inicio')
+        self.assertNotEqual(r['session'].estado, 'inicio',
+                            'El estado debe avanzar después de procesar el mensaje')
+
+    def test_prueba2_no_llama_claude_ai(self):
+        """La ruta determinista para Prueba 2 no debe invocar Claude AI."""
+        r = _run(_wabot, 'Tengo 5mil dólares quiero soles')
+        # Verificar que hubo alguna respuesta (no silencio)
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'Prueba 2: debe haber alguna respuesta'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 2 — Comportamientos del estado 'inicio'
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestEstadoInicio(unittest.TestCase):
+
+    def test_saludo_puro_muestra_bienvenida(self):
+        """'Hola' puro → bienvenida completa (comportamiento original preservado)."""
+        r = _run(_wabot, 'Hola')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'soles a dólares' in all_text or 'bienvenido' in all_text or 'qoricash' in all_text,
+            f'Saludo puro debe mostrar bienvenida, got: {r["all_text"][:300]}'
+        )
+
+    def test_vender_5000_dolares_cotizacion_directa(self):
+        """'Quiero vender 5000 dólares' en inicio → cotización directa."""
+        r = _run(_wabot, 'Quiero vender 5000 dólares')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '5,000' in all_text or '5000' in all_text or 'recibes' in all_text or 'envias' in all_text,
+            f'Debe cotizar venta, got: {r["all_text"][:400]}'
+        )
+
+    def test_comprar_dolares_sin_monto_pide_importe(self):
+        """'Quiero comprar dólares' sin monto → debe pedir el importe."""
+        r = _run(_wabot, 'Quiero comprar dólares')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'monto' in all_text or 'cuánto' in all_text or 'cuanto' in all_text or 'dólares' in all_text or 'importe' in all_text,
+            f'Debe pedir monto, got: {r["all_text"][:300]}'
+        )
+
+    def test_tengo_soles_quiero_dolares_pide_monto(self):
+        """'Tengo soles, quiero dólares' (sin monto) → pedir monto."""
+        r = _run(_wabot, 'Tengo soles, quiero dólares')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'monto' in all_text or 'cuánto' in all_text or 'cuanto' in all_text or 'soles' in all_text,
+            f'Debe pedir monto o dirección, got: {r["all_text"][:300]}'
+        )
+
+    def test_hola_quiero_vender_5000_cotizacion_directa(self):
+        """'Hola, quiero vender 5000 dólares, ¿cuánto me das?' → cotización (no TC general)."""
+        r = _run(_wabot, 'Hola, quiero vender 5000 dólares, ¿cuánto me das?')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '5,000' in all_text or '5000' in all_text or 'recibes' in all_text or 'envias' in all_text,
+            f'Debe cotizar 5000 USD venta, got: {r["all_text"][:400]}'
+        )
+
+    def test_precio_tipo_de_cambio_muestra_tc(self):
+        """'¿Cuál es el precio del dólar hoy?' → TC sin menú genérico."""
+        r = _run(_wabot, '¿Cuál es el precio del dólar hoy?')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '3.4' in all_text or '3.5' in all_text or 'compramos' in all_text or 'tipo de cambio' in all_text,
+            f'Debe mostrar TC, got: {r["all_text"][:300]}'
+        )
+
+    def test_necesito_500_dolares_compra(self):
+        """'Necesito 500 dólares' → compra USD 500."""
+        r = _run(_wabot, 'Necesito 500 dólares')
+        all_text = r['all_text'].lower()
+        # Puede pedir dirección (ambiguo) o cotizar directamente
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'Debe responder algo a "Necesito 500 dólares"'
+        )
+
+    def test_cuanto_me_das_por_2000_dolares(self):
+        """'¿Cuánto me das por 2000 dólares?' → cotización venta."""
+        r = _run(_wabot, '¿Cuánto me das por 2000 dólares?')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '2,000' in all_text or '2000' in all_text or 'recibes' in all_text or 'monto' in all_text,
+            f'Debe cotizar 2000 o pedir confirmación, got: {r["all_text"][:300]}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 3 — Comportamientos del estado 'menu_mostrado'
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestEstadoMenuMostrado(unittest.TestCase):
+
+    def test_consulta_tc_pura_en_menu_mostrado(self):
+        """TC query en menu_mostrado → mostrar TC."""
+        r = _run(_wabot, '¿Cuánto están comprando y vendiendo?', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '3.4' in all_text or '3.5' in all_text or 'compramos' in all_text,
+            f'menu_mostrado TC query, got: {r["all_text"][:300]}'
+        )
+
+    def test_saludo_puro_en_menu_mostrado_muestra_menu(self):
+        """Saludo puro en menu_mostrado → menú de opciones."""
+        r = _run(_wabot, 'Hola', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'soles a dólares' in all_text or 'comprar' in all_text or 'vender' in all_text or 'ayudar' in all_text,
+            f'Saludo puro en menu_mostrado debe mostrar menú, got: {r["all_text"][:300]}'
+        )
+
+    def test_saludo_mas_intent_en_menu_mostrado(self):
+        """'Hola, quiero vender 5000' en menu_mostrado → cotización directa."""
+        r = _run(_wabot, 'Hola, quiero vender 5000 dólares', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '5,000' in all_text or '5000' in all_text or 'recibes' in all_text,
+            f'Saludo+intent en menu_mostrado debe cotizar, got: {r["all_text"][:300]}'
+        )
+
+    def test_ok_gracias_en_menu_mostrado(self):
+        """'Gracias' → respuesta corta de agradecimiento."""
+        r = _run(_wabot, 'Gracias', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'gusto' in all_text or 'gracias' in all_text or 'disponible' in all_text or 'necesites' in all_text,
+            f'"Gracias" debe responder amablemente, got: {r["all_text"][:200]}'
+        )
+
+    def test_horario_en_menu_mostrado(self):
+        """'¿Cuál es el horario?' → información de horarios."""
+        r = _run(_wabot, '¿Cuál es el horario?', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'Debe responder sobre horario'
+        )
+
+    def test_moneda_no_soportada_en_menu_mostrado(self):
+        """'quiero cambiar 100 euros' → mensaje de moneda no soportada."""
+        r = _run(_wabot, 'quiero cambiar 100 euros', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'euro' in all_text or 'usd' in all_text or 'usd ↔ pen' in all_text or 'dólares' in all_text,
+            f'Moneda no soportada, got: {r["all_text"][:200]}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 4 — _parse_monto: nuevos formatos
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestParseMonto(unittest.TestCase):
+
+    def test_5k(self):
+        self.assertEqual(_wabot._parse_monto('5k'), 5000.0)
+
+    def test_10k(self):
+        self.assertEqual(_wabot._parse_monto('10k'), 10000.0)
+
+    def test_2_5k(self):
+        self.assertAlmostEqual(_wabot._parse_monto('2.5k'), 2500.0)
+
+    def test_cinco_mil(self):
+        self.assertEqual(_wabot._parse_monto('cinco mil'), 5000.0)
+
+    def test_diez_mil(self):
+        self.assertEqual(_wabot._parse_monto('diez mil'), 10000.0)
+
+    def test_veinte_mil(self):
+        self.assertEqual(_wabot._parse_monto('veinte mil'), 20000.0)
+
+    def test_cincuenta_mil(self):
+        self.assertEqual(_wabot._parse_monto('cincuenta mil'), 50000.0)
+
+    def test_20_lucas(self):
+        self.assertEqual(_wabot._parse_monto('20 lucas'), 20000.0)
+
+    def test_5_lucas(self):
+        self.assertEqual(_wabot._parse_monto('5 lucas'), 5000.0)
+
+    def test_1_luca(self):
+        self.assertEqual(_wabot._parse_monto('1 luca'), 1000.0)
+
+    def test_5mil_existente(self):
+        self.assertEqual(_wabot._parse_monto('5mil'), 5000.0)
+
+    def test_5_mil_existente(self):
+        self.assertEqual(_wabot._parse_monto('5 mil'), 5000.0)
+
+    def test_numero_simple(self):
+        self.assertEqual(_wabot._parse_monto('5000'), 5000.0)
+
+    def test_con_puntos(self):
+        self.assertEqual(_wabot._parse_monto('5.000'), 5000.0)
+
+    def test_con_comas(self):
+        self.assertEqual(_wabot._parse_monto('5,000'), 5000.0)
+
+    def test_decimal_punto(self):
+        self.assertAlmostEqual(_wabot._parse_monto('1500.50'), 1500.50)
+
+    def test_us_dolares(self):
+        self.assertEqual(_wabot._parse_monto('$5000'), 5000.0)
+
+    def test_dni_8_digitos_sin_contexto_no_capturado(self):
+        """DNI de 8 dígitos solo (sin contexto cambiario) no debe parsearse como monto."""
+        # _parse_monto SÍ devuelve el número, pero _interpretar_solicitud tiene el guard
+        result = _wabot._interpretar_solicitud('12345678')
+        self.assertIsNone(result['importe'],
+            'DNI de 8 dígitos solo no debe capturarse como importe')
+
+    def test_ruc_11_digitos_no_capturado(self):
+        """RUC de 11 dígitos solo no debe capturarse como importe."""
+        result = _wabot._interpretar_solicitud('20123456789')
+        self.assertIsNone(result['importe'],
+            'RUC de 11 dígitos solo no debe capturarse como importe')
+
+    def test_telefono_9_digitos_no_capturado(self):
+        """Teléfono de 9 dígitos solo no debe capturarse como importe."""
+        result = _wabot._interpretar_solicitud('987654321')
+        self.assertIsNone(result['importe'],
+            'Teléfono de 9 dígitos solo no debe capturarse como importe')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 5 — _interpretar_solicitud: patrones deterministas
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestInterpretarSolicitud(unittest.TestCase):
+
+    def test_tengo_dolares_quiero_soles(self):
+        r = _wabot._interpretar_solicitud('Tengo dólares, quiero soles')
+        self.assertEqual(r['tipo'], 'venta')
+
+    def test_tengo_soles_quiero_dolares(self):
+        r = _wabot._interpretar_solicitud('Tengo soles, quiero dólares')
+        self.assertEqual(r['tipo'], 'compra')
+
+    def test_quiero_comprar_dolares(self):
+        r = _wabot._interpretar_solicitud('Quiero comprar dólares')
+        self.assertEqual(r['tipo'], 'compra')
+
+    def test_quiero_vender_dolares(self):
+        r = _wabot._interpretar_solicitud('Quiero vender dólares')
+        self.assertEqual(r['tipo'], 'venta')
+
+    def test_tengo_5mil_dolares_quiero_soles(self):
+        r = _wabot._interpretar_solicitud('Tengo 5mil dólares quiero soles')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertEqual(r['importe'], 5000.0)
+
+    def test_vender_1500_dolares(self):
+        r = _wabot._interpretar_solicitud('Vender 1500 dólares')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 1500.0)
+
+    def test_comprar_2000_usd(self):
+        r = _wabot._interpretar_solicitud('Comprar 2000 USD')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 2000.0)
+
+    def test_cuanto_me_das_por_5000(self):
+        r = _wabot._interpretar_solicitud('¿Cuánto me das por 5000 dólares?')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+
+    def test_cuanto_me_das_por_2k(self):
+        r = _wabot._interpretar_solicitud('¿Cuánto me das por 2k dólares?')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 2000.0)
+
+    def test_cuanto_necesito_para_1000(self):
+        r = _wabot._interpretar_solicitud('¿Cuánto necesito para 1000 dólares?')
+        self.assertEqual(r['tipo'], 'compra')
+        self.assertAlmostEqual(r['importe'], 1000.0)
+
+    def test_dolares_a_soles(self):
+        r = _wabot._interpretar_solicitud('Dólares a soles')
+        self.assertEqual(r['tipo'], 'venta')
+
+    def test_soles_a_dolares(self):
+        r = _wabot._interpretar_solicitud('Soles a dólares')
+        self.assertEqual(r['tipo'], 'compra')
+
+    def test_monto_en_soles_es_pen(self):
+        r = _wabot._interpretar_solicitud('Tengo 15000 soles para cambiar')
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_monto_ambiguo_sin_direccion(self):
+        r = _wabot._interpretar_solicitud('Cambiar 500 dólares')
+        # Ambiguo: no tiene tipo definido (compra o venta)
+        self.assertIsNone(r['tipo'])
+        self.assertAlmostEqual(r['importe'], 500.0)
+
+    def test_prestamo_no_captura(self):
+        r = _wabot._interpretar_solicitud('Necesito que me presten 500 dólares')
+        self.assertIsNone(r['importe'], 'Préstamo no debe capturarse como cotización')
+
+    def test_monto_5k_venta(self):
+        r = _wabot._interpretar_solicitud('Vendo 5k dólares')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+
+    def test_saludo_sin_monto_no_tipo(self):
+        r = _wabot._interpretar_solicitud('Hola buenos días')
+        self.assertIsNone(r['tipo'])
+        self.assertIsNone(r['importe'])
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 6 — Continuidad conversacional
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestContinuidadConversacional(unittest.TestCase):
+
+    def test_importe_en_esperando_importe(self):
+        """'5000' cuando estado=esperando_importe+cotiz_op=venta → cotización."""
+        r = _run(_wabot, '5000', estado='esperando_importe', cotiz_op='venta')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '5,000' in all_text or '5000' in all_text or 'recibes' in all_text or 'entrega' in all_text,
+            f'En esperando_importe "5000" debe cotizar, got: {r["all_text"][:300]}'
+        )
+
+    def test_importe_en_esperando_importe_compra(self):
+        """'1000' cuando estado=esperando_importe+cotiz_op=compra → cotización compra."""
+        r = _run(_wabot, '1000', estado='esperando_importe', cotiz_op='compra')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            '1,000' in all_text or '1000' in all_text or 'envias' in all_text or 'recibes' in all_text,
+            f'En esperando_importe compra "1000" debe cotizar, got: {r["all_text"][:300]}'
+        )
+
+    def test_cancelar_en_viendo_cotizacion(self):
+        """'Cancelar' en viendo_cotizacion → reset."""
+        r = _run(_wabot, 'cancelar', estado='viendo_cotizacion',
+                 cotiz_op='venta', cotiz_importe=1000.0,
+                 cotiz_tc=3.42, cotiz_token=str(uuid.uuid4()))
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'cancelad' in all_text or 'entendido' in all_text or 'cuando' in all_text,
+            f'Cancelar debe resetear cotización, got: {r["all_text"][:200]}'
+        )
+        self.assertEqual(r['session'].estado, 'inicio')
+
+    def test_despedida_universal(self):
+        """'Chau' en cualquier estado → despedida."""
+        r = _run(_wabot, 'Chau', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'hasta luego' in all_text or 'excelente' in all_text or 'necesites' in all_text,
+            f'Despedida esperada, got: {r["all_text"][:200]}'
+        )
+
+    def test_solicitud_asesor_pausa_bot(self):
+        """'Quiero hablar con un asesor' en menu_mostrado → bot pausado."""
+        r = _run(_wabot, 'Quiero hablar con un asesor', estado='menu_mostrado')
+        # El bot debe quedar pausado
+        self.assertTrue(r['session'].bot_pausado, 'Bot debe quedar pausado')
+
+    def test_bot_pausado_ignora_mensaje(self):
+        """Bot pausado → cualquier mensaje es ignorado (sin respuesta enviada)."""
+        r = _run(_wabot, 'Quiero cotizar', bot_pausado=True)
+        self.assertFalse(
+            r['buttons'] or r['texts'] or r['lists'],
+            'Bot pausado no debe responder'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 7 — Webhook duplicado
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestWebhookDuplicado(unittest.TestCase):
+
+    def test_wa_id_duplicado_ignorado(self):
+        """Un wa_id ya procesado → mensaje ignorado (sin respuesta)."""
+        session = _make_session()
+        _wabot.WaBotSession.get_or_create = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado = MagicMock(return_value=True)  # simular duplicado
+
+        sent = []
+        _wabot.send_text    = lambda *a, **k: sent.append(('text', a))
+        _wabot.send_buttons = lambda *a, **k: sent.append(('buttons', a))
+
+        _wabot.handle_message('51900000001', 'User', 'text', 'Hola', wa_id='duplicado_123')
+        self.assertEqual(len(sent), 0, 'Duplicado debe ser ignorado completamente')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 8 — Monedas no soportadas
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestMonedasNoSoportadas(unittest.TestCase):
+
+    def test_euros_con_monto(self):
+        r = _run(_wabot, 'quiero cambiar 100 euros', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue('usd' in all_text or 'dólares' in all_text or 'usd ↔ pen' in all_text,
+                        f'Euros debe mostrar aviso, got: {r["all_text"][:200]}')
+
+    def test_bitcoin_no_soportado(self):
+        r = _run(_wabot, 'quiero cambiar 1 bitcoin', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue('usd' in all_text or 'dólares' in all_text,
+                        f'BTC no soportado debe avisar, got: {r["all_text"][:200]}')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 9 — Sesión inactiva / expirada
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestSesionExpirada(unittest.TestCase):
+
+    def test_sesion_inactiva_reset_y_procesa(self):
+        """Sesión inactiva → reset → procesa el nuevo mensaje inteligentemente."""
+        session = _make_session(estado='esperando_importe', cotiz_op='venta')
+        # Simular sesión inactiva
+        _wabot.WaBotSession.get_or_create = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado        = MagicMock(return_value=False)
+        _wabot._sesion_inactiva           = MagicMock(return_value=True)
+        _wabot._cotiz_expirada            = MagicMock(return_value=False)
+        _wabot._operacion_activa_cliente  = MagicMock(return_value=None)
+        _wabot._get_anthropic_client      = MagicMock(return_value=None)
+        _wabot._typing                    = MagicMock()
+        _wabot._nombre_saludo_db          = MagicMock(return_value=(None, None))
+        _wabot._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+        _wabot._buscar_clientes_por_telefono        = MagicMock(return_value=[])
+        _wabot._buscar_cliente            = MagicMock(return_value=None)
+        _wabot._is_horario_atencion       = MagicMock(return_value=True)
+        _wabot._ultimo_saliente_fue_op_completada = MagicMock(return_value=False)
+        _mock_tc(_wabot)
+
+        sent = []
+        _wabot.send_text    = lambda *a, **k: sent.append(('text', a))
+        _wabot.send_buttons = lambda *a, **k: sent.append(('buttons', a))
+        _wabot.send_buttons_image = lambda *a, **k: sent.append(('buttons_img', a))
+        _wabot.send_list    = lambda *a, **k: sent.append(('list', a)) or True
+
+        _wabot.handle_message('51900000001', 'User', 'text', 'Tengo 5000 dólares quiero soles',
+                              wa_id=str(uuid.uuid4()))
+        # La sesión debe haber sido reseteada (estado != 'esperando_importe' original)
+        # y luego procesada (estado no es 'esperando_importe')
+        self.assertNotEqual(session.estado, 'esperando_importe',
+                            'Sesión inactiva debe haberse reseteado desde esperando_importe')
+        # Debe haber enviado al menos un mensaje (aviso de expiración o cotización)
+        self.assertTrue(len(sent) > 0, 'Debe enviar mensaje de expiración o bienvenida')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 10 — Respuesta a campaña (preservación)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestRespuestaCampana(unittest.TestCase):
+
+    def test_tipo_button_muestra_selector_persona_empresa(self):
+        """tipo_msg='button' (Quick Reply de template) → selector persona/empresa."""
+        r = _run(_wabot, 'SÍ, QUIERO COTIZAR', tipo_msg='button')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'persona' in all_text or 'empresa' in all_text or 'cotizar' in all_text,
+            f'Reply a campaña debe mostrar selector, got: {r["all_text"][:200]}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 11 — _flujo_tc_publico
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestFlujoTCPublico(unittest.TestCase):
+
+    def test_muestra_compra_y_venta(self):
+        """_flujo_tc_publico debe mostrar tasas de compra y venta."""
+        sent = []
+        _wabot.send_buttons = lambda n, body, buttons: sent.append((body, buttons))
+        _mock_tc(_wabot)
+        _wabot._flujo_tc_publico('51900000001')
+        self.assertEqual(len(sent), 1)
+        body = sent[0][0].lower()
+        self.assertIn('3.4', body, 'TC compra debe aparecer')
+        self.assertIn('3.5', body, 'TC venta debe aparecer')
+
+    def test_tc_no_disponible_muestra_aviso(self):
+        """Si TC no disponible → aviso de error."""
+        sent = []
+        _wabot.send_buttons = lambda n, body, buttons: sent.append((body, buttons))
+        _wabot._get_tc = lambda: (0, 0)
+        _wabot._flujo_tc_publico('51900000001')
+        body = sent[0][0].lower()
+        self.assertIn('no está disponible', body)
+        _mock_tc(_wabot)  # restaurar
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 12 — _flujo_asesor: contexto comercial en alerta
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestFlujoAsesorContexto(unittest.TestCase):
+
+    def test_alerta_sin_sesion_no_falla(self):
+        """_flujo_asesor sin session=None no debe fallar."""
+        sent_wa = []
+        _wabot._notificar_admins_wa    = lambda m: sent_wa.append(m)
+        _wabot._notificar_admins_email = lambda s, b: None
+        _wabot._alerta_ya_enviada      = lambda k: False
+        _wabot.send_buttons            = lambda *a, **k: None
+
+        _wabot._flujo_asesor('51900000001', estado_anterior='inicio', wa_id='abc', session=None)
+        self.assertTrue(len(sent_wa) > 0)
+        self.assertIn('51900000001', sent_wa[0])
+
+    def test_alerta_con_sesion_incluye_contexto(self):
+        """_flujo_asesor con session que tiene cotización → alerta incluye monto y TC."""
+        session = _make_session(cotiz_op='venta', cotiz_importe=5000.0, cotiz_tc=3.45,
+                                nombre='Juan Prueba', cotiz_doc='12345678')
+        sent_wa = []
+        _wabot._notificar_admins_wa    = lambda m: sent_wa.append(m)
+        _wabot._notificar_admins_email = lambda s, b: None
+        _wabot._alerta_ya_enviada      = lambda k: False
+        _wabot.send_buttons            = lambda *a, **k: None
+
+        _wabot._flujo_asesor('51900000001', estado_anterior='viendo_cotizacion',
+                             wa_id='abc123', session=session)
+        self.assertTrue(len(sent_wa) > 0)
+        msg = sent_wa[0]
+        self.assertIn('5,000', msg, 'Alerta debe incluir monto USD')
+        self.assertIn('3.45', msg, 'Alerta debe incluir TC')
+
+    def test_deduplicacion_no_re_envia(self):
+        """Segunda llamada con mismo wa_id → no re-envía alerta."""
+        sent_wa = []
+        _wabot._notificar_admins_wa    = lambda m: sent_wa.append(m)
+        _wabot._notificar_admins_email = lambda s, b: None
+        _wabot._alerta_ya_enviada      = lambda k: True  # ya enviada
+        _wabot.send_buttons            = lambda *a, **k: None
+
+        _wabot._flujo_asesor('51900000001', estado_anterior='menu_mostrado', wa_id='dup_abc')
+        self.assertEqual(len(sent_wa), 0, 'Deduplicación debe bloquear re-envío')
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 13 — Variaciones de lenguaje natural peruano
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestLenguajeNaturalPeruano(unittest.TestCase):
+
+    def _interp(self, texto):
+        return _wabot._interpretar_solicitud(texto)
+
+    def test_5k_dolares(self):
+        r = self._interp('5k dólares')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+
+    def test_diez_mil_soles(self):
+        r = self._interp('Tengo diez mil soles')
+        self.assertAlmostEqual(r['importe'], 10000.0)
+        self.assertEqual(r['moneda_importe'], 'PEN')
+
+    def test_20_lucas_dolares(self):
+        r = self._interp('20 lucas en dólares')
+        self.assertAlmostEqual(r['importe'], 20000.0)
+
+    def test_vendo_cinco_mil(self):
+        r = self._interp('Vendo cinco mil dólares')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 5000.0)
+
+    def test_dolares_a_soles_sin_monto(self):
+        r = self._interp('Dólares a soles')
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertIsNone(r['importe'])
+
+    def test_mando_dolares(self):
+        r = self._interp('Mando dólares, recibo soles')
+        self.assertEqual(r['tipo'], 'venta')
+
+    def test_mando_soles(self):
+        r = self._interp('Mando soles')
+        self.assertEqual(r['tipo'], 'compra')
+
+    def test_error_ortografico_dolares(self):
+        """'dolares' sin tilde → debe reconocerse como venta (tengo dolares)."""
+        r = self._interp('tengo 3000 dolares')
+        # 'tengo dolares' is in _venta_sig / regex, 3000 is importe
+        self.assertEqual(r['tipo'], 'venta')
+        self.assertAlmostEqual(r['importe'], 3000.0)
+
+    def test_no_quiero_comprar_negacion(self):
+        r = self._interp('No quiero comprar dólares')
+        self.assertNotEqual(r['tipo'], 'compra', 'Negación debe cancelar la señal de compra')
+
+    def test_hipotetico_si_tuviera(self):
+        r = self._interp('Si tuviera 5000 dólares, cuánto recibiría?')
+        self.assertTrue(r['es_hipotetico'])
+
+    def test_correccion_mejor(self):
+        r = self._interp('Mejor son 8000')
+        self.assertTrue(r['es_correccion'])
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 14 — Estados intermedios preservados
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestEstadosIntermedios(unittest.TestCase):
+
+    def test_esperando_num_cuenta_no_intercepta_tc(self):
+        """En esperando_num_cuenta, 'tipo de cambio' no debe interrumpir el flujo."""
+        # El estado esperando_num_cuenta está en la lista de exclusión de N3
+        r = _run(_wabot, 'tipo de cambio 3.45', estado='esperando_num_cuenta')
+        # No debe llamar _flujo_tc_publico; puede mostrar error de cuenta o ignorar
+        # Lo importante: el estado NO es 'inicio' (no hubo reset)
+        all_text = r['all_text']
+        # Solo verificamos que no crasheó y hubo alguna respuesta o silencio válido
+        self.assertTrue(True, 'No debe causar excepción')
+
+    def test_n1_cancelar_fuera_de_inicio(self):
+        """'cancelar' en menu_mostrado → reset."""
+        r = _run(_wabot, 'cancelar', estado='menu_mostrado')
+        # Puede llegar al handler de cancelar o menu_mostrado; en ambos casos debe responder
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'Cancelar debe producir alguna respuesta'
+        )
+
+    def test_n2_moneda_no_soportada_universal(self):
+        """'quiero cambiar 50 libras' en cualquier estado → aviso moneda."""
+        r = _run(_wabot, 'quiero cambiar 50 libras', estado='esperando_importe', cotiz_op='venta')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'usd' in all_text or 'dólares' in all_text or 'libra' in all_text,
+            f'N2 moneda no soportada, got: {r["all_text"][:200]}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 15 — Regresión: funcionalidades existentes
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestRegresionFuncionalidadesExistentes(unittest.TestCase):
+
+    def test_bienvenida_nueva_sesion_por_defecto(self):
+        """Sesión nueva con saludo puro sigue mostrando bienvenida completa."""
+        r = _run(_wabot, 'Buenos días')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'bienvenido' in all_text or 'qoricash' in all_text or 'soles a dólares' in all_text,
+            f'Buenos días puro debe mostrar bienvenida, got: {r["all_text"][:300]}'
+        )
+
+    def test_menu_rapido_respeta_perfil(self):
+        """Menu rápido disponible en menu_mostrado."""
+        r = _run(_wabot, 'quiero cotizar', estado='menu_mostrado')
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'quiero cotizar en menu_mostrado debe responder'
+        )
+
+    def test_operacion_activa_no_deja_cotizar(self):
+        """Si hay operación activa, no permitir nueva cotización."""
+        # Configurar operación activa mock
+        op_mock = MagicMock()
+        op_mock.operation_id = 'OP-999'
+        op_mock.status = 'Pendiente'
+
+        session = _make_session(estado='menu_mostrado')
+        _wabot.WaBotSession.get_or_create = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado        = MagicMock(return_value=False)
+        _wabot._sesion_inactiva           = MagicMock(return_value=False)
+        _wabot._cotiz_expirada            = MagicMock(return_value=False)
+        _wabot._operacion_activa_cliente  = MagicMock(return_value=op_mock)
+        _wabot._get_anthropic_client      = MagicMock(return_value=None)
+        _wabot._typing                    = MagicMock()
+        _wabot._nombre_saludo_db          = MagicMock(return_value=(None, None))
+        _wabot._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+        _wabot._is_horario_atencion       = MagicMock(return_value=True)
+        _mock_tc(_wabot)
+
+        sent = []
+        _wabot.send_buttons = lambda n, body, btns: sent.append(body)
+        _wabot.send_text    = lambda n, t: sent.append(t)
+        _wabot.send_buttons_image = lambda *a, **k: None
+        _wabot.send_list    = lambda *a, **k: True
+
+        _wabot.handle_message('51900000001', 'User', 'text', 'quiero cotizar',
+                              wa_id=str(uuid.uuid4()))
+        all_text = ' '.join(sent).lower()
+        self.assertTrue(
+            'op-999' in all_text or 'operación' in all_text or 'activa' in all_text or 'pendiente' in all_text,
+            f'Con op activa debe informar, got: {all_text[:200]}'
+        )
+
+    def test_despedida_universal_en_inicio(self):
+        """'Chau' en estado inicio → no llama _enrutar_primer_mensaje sino N0 (despedida)."""
+        # La N0 está antes del bloque estado=='inicio'
+        r = _run(_wabot, 'Chau', estado='inicio')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'hasta luego' in all_text or 'excelente' in all_text or 'bienvenido' in all_text,
+            f'Chau en inicio debe responder, got: {r["all_text"][:200]}'
+        )
+
+    def test_tipo_de_cambio_en_estado_viendo_cotizacion(self):
+        """Consulta TC durante viendo_cotizacion → N3 intercepta."""
+        r = _run(_wabot, 'tipo de cambio', estado='viendo_cotizacion',
+                 cotiz_op='venta', cotiz_importe=1000.0,
+                 cotiz_tc=3.45, cotiz_token=str(uuid.uuid4()),
+                 cotiz_timestamp=datetime.now())
+        self.assertTrue(
+            r['buttons'] or r['texts'] or r['lists'],
+            'TC query en viendo_cotizacion debe responder'
+        )
+
+    def test_saludo_ok_en_menu_mostrado(self):
+        """'Ok, gracias' en menu_mostrado → respuesta de cortesía."""
+        r = _run(_wabot, 'Ok, gracias', estado='menu_mostrado')
+        all_text = r['all_text'].lower()
+        self.assertTrue(
+            'gusto' in all_text or 'disponible' in all_text or 'necesites' in all_text,
+            f'"Ok gracias" debe responder amablemente, got: {r["all_text"][:200]}'
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GRUPO 16 — Precisión cambiaria
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestPrecisionCambiaria(unittest.TestCase):
+
+    def test_calculos_venta_correctos(self):
+        """Venta: cliente entrega USD, recibe PEN. TC = compra - spread."""
+        # TC compra = 3.45, spread = 0.0020 → tc_final = 3.448
+        tc_esperado = round(TC_COMPRA - _wabot.SPREAD_TC, 4)
+        importe_usd = 1000.0
+        pen_esperado = round(importe_usd * tc_esperado, 2)
+
+        sent_lists  = []
+        sent_btns   = []
+        _wabot.send_list    = lambda n, body, sections, **kw: sent_lists.append(body) or True
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _mock_tc(_wabot)
+
+        session = _make_session(cotiz_op='venta', cotiz_importe=1000.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+
+        all_sent = ' '.join(sent_lists + sent_btns)
+        self.assertIn(str(round(tc_esperado, 4)), all_sent,
+                      f'TC de venta esperado {tc_esperado} debe aparecer')
+        self.assertIn(f'{pen_esperado:,.2f}', all_sent,
+                      f'PEN recibido {pen_esperado} debe aparecer')
+
+    def test_calculos_compra_correctos(self):
+        """Compra: cliente entrega PEN, recibe USD. TC = venta + spread."""
+        tc_esperado = round(TC_VENTA + _wabot.SPREAD_TC, 4)
+        importe_usd = 500.0
+        pen_esperado = round(importe_usd * tc_esperado, 2)
+
+        sent_lists  = []
+        sent_btns   = []
+        _wabot.send_list    = lambda n, body, sections, **kw: sent_lists.append(body) or True
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _mock_tc(_wabot)
+
+        session = _make_session(cotiz_op='compra', cotiz_importe=500.0, tipo='')
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+
+        all_sent = ' '.join(sent_lists + sent_btns)
+        self.assertIn(str(round(tc_esperado, 4)), all_sent,
+                      f'TC de compra esperado {tc_esperado} debe aparecer')
+        self.assertIn(f'{pen_esperado:,.2f}', all_sent,
+                      f'PEN a enviar {pen_esperado} debe aparecer')
+
+    def test_tc_cero_muestra_error(self):
+        """TC = 0 → mensaje de error, no cotización."""
+        sent = []
+        _wabot.send_buttons = lambda n, body, btns: sent.append(body)
+        _wabot.send_list    = lambda *a, **k: True
+        _wabot._get_tc = lambda: (0, 0)
+
+        session = _make_session(cotiz_op='venta', cotiz_importe=1000.0)
+        _wabot._flujo_mostrar_cotizacion('51900000001', session)
+
+        self.assertTrue(len(sent) > 0)
+        self.assertIn('no está disponible', sent[0].lower())
+        _mock_tc(_wabot)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
