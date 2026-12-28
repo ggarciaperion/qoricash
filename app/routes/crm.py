@@ -753,8 +753,9 @@ def api_actividades(numero):
             status, ses = _estado_chat(numero)
             return jsonify(ok=True, cliente_info=cliente_info, seguimiento=_seguimiento,
                            campanas=campanas, bot=status, sesion={
-                               'nombre_guardado': ses.nombre_guardado if ses else '',
+                               'nombre_guardado':  ses.nombre_guardado  if ses else '',
                                'empresa_guardada': ses.empresa_guardada if ses else '',
+                               'notas':            ses.notas            if ses else '',
                            })
 
         total_msgs = WaMessage.query.filter(num_cond).count()
