@@ -34,10 +34,18 @@
 
   function enc(n) { return encodeURIComponent(n); }
 
+  function _handleResponse(r) {
+    if (r.status === 401 || r.status === 403) {
+      _manejarSesionVencida(r.status);
+      return Promise.reject({ok: false, error: 'session', status: r.status});
+    }
+    return r.json().catch(() => ({ok: false, error: 'parse'}));
+  }
+
   function _get(url) {
     return fetch(url, {credentials: 'same-origin'})
-      .then(r => r.json())
-      .catch(() => ({ok: false, error: 'network'}));
+      .then(_handleResponse)
+      .catch(e => { if (e && e.error === 'session') throw e; return {ok: false, error: 'network'}; });
   }
 
   function _post(url, body) {
@@ -46,7 +54,34 @@
       credentials: 'same-origin',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body || {}),
-    }).then(r => r.json()).catch(() => ({ok: false, error: 'network'}));
+    }).then(_handleResponse)
+      .catch(e => { if (e && e.error === 'session') throw e; return {ok: false, error: 'network'}; });
+  }
+
+  let _sesionVencida = false;
+  function _manejarSesionVencida(status) {
+    if (_sesionVencida) return;
+    _sesionVencida = true;
+
+    // Detener polling
+    clearInterval(S.pollId);
+    S.pollId = null;
+
+    // Construir next URL preservando el número de contacto activo
+    const nextUrl = encodeURIComponent(
+      '/whatsapp-comercial/' + (S.numero ? '?numero=' + encodeURIComponent(S.numero) : '')
+    );
+    const loginUrl = '/login?next=' + nextUrl;
+
+    // Mostrar banner de sesión vencida sobre el contenido
+    const banner = document.createElement('div');
+    banner.id = 'wacSesionBanner';
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#1a1a2e;color:#fff;' +
+      'padding:14px 20px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 8px rgba(0,0,0,.4);';
+    banner.innerHTML =
+      '<span>🔒 Tu sesión ha vencido. Para continuar, inicia sesión nuevamente.</span>' +
+      '<a href="' + loginUrl + '" style="color:#196BFE;font-weight:600;white-space:nowrap;text-decoration:underline;">Iniciar sesión</a>';
+    document.body.prepend(banner);
   }
 
   // ── Estado global ─────────────────────────────────────────────────────────
