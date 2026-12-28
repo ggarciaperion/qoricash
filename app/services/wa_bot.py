@@ -1347,12 +1347,19 @@ def _aplicar_interpretacion_pre_op(numero, session, interp):
                 [{'id': 'btn_asesor', 'title': '💬 Hablar con asesor'}]
             )
             return True
-        from decimal import Decimal, ROUND_HALF_UP
+        from decimal import Decimal, ROUND_HALF_UP, ROUND_DOWN
+        # Para "cliente entrega PEN recibe USD" (compra): ROUND_DOWN — nunca dar más USD
+        # que los que corresponden al presupuesto indicado.
+        # Para "cliente quiere recibir PEN exacto" (venta): ROUND_HALF_UP — USD necesario.
+        _rounding_pen = ROUND_DOWN if tipo == 'compra' else ROUND_HALF_UP
         _usd_equiv = float(
             (Decimal(str(importe)) / Decimal(str(_tc_efectivo_pre)))
-            .quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            .quantize(Decimal('0.01'), rounding=_rounding_pen)
         )
         session.cotiz_op = tipo
+        # Pre-almacenar TC efectivo para evitar doble consulta inconsistente en
+        # _flujo_mostrar_cotizacion (mismo request, mismo TC).
+        session.cotiz_tc = _tc_efectivo_pre
         if _usd_equiv < MONTO_MINIMO_USD:
             _pen_min = round(MONTO_MINIMO_USD * _tc_efectivo_pre, 2)
             send_text(numero,
@@ -1380,6 +1387,8 @@ def _aplicar_interpretacion_pre_op(numero, session, interp):
             session.estado = 'esperando_importe' if session.cotiz_op else 'eligiendo_operacion'
             return True  # handled (minimum amount message sent)
         session.cotiz_importe = importe
+        # Importe en USD → forzar TC fresco en _flujo_mostrar_cotizacion
+        session.cotiz_tc = 0.0
 
     # Route based on what is now known
     if session.cotiz_op and (session.cotiz_importe or 0) >= MONTO_MINIMO_USD:
@@ -1691,9 +1700,12 @@ def _flujo_mostrar_cotizacion(numero, session):
     expira_hora = (now_peru() + timedelta(minutes=COTIZ_VALIDEZ_MIN)).strftime('%I:%M %p').lstrip('0')
 
     from decimal import Decimal as _D, ROUND_HALF_UP as _RHU
+    # Usar TC pre-calculado (establecido en _aplicar_interpretacion_pre_op para conversiones PEN)
+    # Garantiza consistencia: mismo TC para conversión y visualización en el mismo request.
+    _tc_prec = session.cotiz_tc or 0
     if op == 'compra':
         # Cliente compra dólares → Qoricash le vende → usa TC venta + spread
-        tc_final = round(venta + _spread_cot, 4)
+        tc_final = _tc_prec if _tc_prec > 0 else round(venta + _spread_cot, 4)
         soles    = float(
             (_D(str(importe)) * _D(str(tc_final))).quantize(_D('0.01'), rounding=_RHU)
         )
@@ -1705,7 +1717,7 @@ def _flujo_mostrar_cotizacion(numero, session):
         )
     else:
         # Cliente vende dólares → Qoricash le compra → usa TC compra - spread
-        tc_final = round(compra - _spread_cot, 4)
+        tc_final = _tc_prec if _tc_prec > 0 else round(compra - _spread_cot, 4)
         soles    = float(
             (_D(str(importe)) * _D(str(tc_final))).quantize(_D('0.01'), rounding=_RHU)
         )

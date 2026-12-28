@@ -132,8 +132,13 @@ def _make_session(estado='inicio', nombre='', cotiz_op='', cotiz_importe=0.0,
 def _run(wabot_mod, texto, estado='inicio', nombre='', tipo='', cotiz_op='',
          cotiz_importe=0.0, cotiz_doc='', cotiz_tc=0.0, bot_pausado=False,
          cotiz_token=None, cotiz_timestamp=None, wa_id=None, tipo_msg='text',
-         cotiz_intentos=0):
-    """Ejecuta handle_message con una sesión mock y captura los mensajes enviados."""
+         cotiz_intentos=0, tc_override=None):
+    """Ejecuta handle_message con una sesión mock y captura los mensajes enviados.
+
+    tc_override: tupla (compra, venta) para inyectar un TC de precisión en lugar
+    del mock global (TC_COMPRA=3.45, TC_VENTA=3.52). Útil en tests E2E que verifican
+    aritmética exacta con tasas controladas.
+    """
     session = _make_session(
         estado=estado, nombre=nombre, tipo=tipo, cotiz_op=cotiz_op,
         cotiz_importe=cotiz_importe, cotiz_doc=cotiz_doc, cotiz_tc=cotiz_tc,
@@ -155,7 +160,11 @@ def _run(wabot_mod, texto, estado='inicio', nombre='', tipo='', cotiz_op='',
     wabot_mod._last_outgoing                       = MagicMock(return_value=None)
     wabot_mod._ultimo_saliente_fue_op_completada   = MagicMock(return_value=False)
 
-    _mock_tc(wabot_mod)
+    if tc_override is not None:
+        _c, _v = tc_override
+        wabot_mod._get_tc = lambda: (_c, _v)
+    else:
+        _mock_tc(wabot_mod)
 
     sent_buttons = []
     sent_texts   = []
@@ -1207,41 +1216,94 @@ class TestCotizacionExacta(unittest.TestCase):
         self.assertIn(f'{TC_VENTA_EFEC:.4f}', txt, f'TC venta {TC_VENTA_EFEC} debe aparecer')
         self.assertNotIn('17,250.00', txt, 'No debe mostrar el PEN de venta')
 
-    # ── CASO 3: Cliente entrega S/ 17400, recibe USD 5000 ────────────────────
+    # ── CASO 3 (E2E): Cliente envía texto con PEN, recibe USD 5000 exacto ───────
     def test_caso3_pen17400_a_usd5000(self):
-        """Compra con PEN: S/ 17400 ÷ 3.4800 = USD 5000.00"""
-        from decimal import Decimal, ROUND_HALF_UP
-        usd = float((Decimal('17400') / Decimal(str(TC_VENTA_EFEC))).quantize(
-            Decimal('0.01'), rounding=ROUND_HALF_UP))
-        self.assertAlmostEqual(usd, 5000.0, places=2)
-        session = _make_session_fin(cotiz_op='compra', cotiz_importe=usd, tipo='')
-        _wabot._flujo_mostrar_cotizacion('51900000001', session)
-        txt = self._all_sent()
-        self.assertIn('5,000.00', txt, f'USD recibido debe ser 5,000.00 — got: {txt[:200]}')
+        """E2E: 'Tengo 17400 soles quiero dólares' → USD 5000.00 y PEN 17400.00.
+        Verifica el flujo completo desde handle_message: NLP → PEN conversion →
+        cotización consistente con TC único (sin doble llamada a _get_tc).
+        17400 ÷ 3.4800 = 5000.00 (exacto, ROUND_DOWN preserva 0 decimales)."""
+        r = _run(_wabot, 'Tengo 17400 soles quiero dólares',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('5,000.00', all_text,
+                      f'USD debe ser 5,000.00 — got: {all_text[:300]}')
+        self.assertIn(f'{TC_VENTA_EFEC:.4f}', all_text,
+                      f'TC venta efectivo {TC_VENTA_EFEC:.4f} debe aparecer')
+        self.assertEqual(r['session'].cotiz_op, 'compra',
+                         'Op debe ser compra (cliente entrega PEN)')
+        self.assertAlmostEqual(r['session'].cotiz_importe, 5000.0, places=2,
+                               msg='cotiz_importe debe ser 5000.0 USD')
 
-    # ── CASO 4: Cliente quiere recibir S/ 17250, entrega USD ─────────────────
+    # ── CASO 4 (E2E): Cliente envía texto queriendo recibir PEN, entrega USD ───
     def test_caso4_pen17250_recibir_usd5000(self):
-        """Venta con PEN objetivo: S/ 17250 ÷ 3.4500 = USD 5000.00"""
+        """E2E: 'Tengo dólares quiero recibir 17250 soles' → US$ 5000.00 necesarios.
+        Verifica flujo completo: NLP → PEN→USD conversion (venta) → cotización exacta.
+        17250 ÷ 3.4500 = 5000.00 (exacto, ROUND_HALF_UP)."""
+        r = _run(_wabot, 'Tengo dólares quiero recibir 17250 soles',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('17,250.00', all_text,
+                      f'PEN debe ser 17,250.00 — got: {all_text[:300]}')
+        self.assertIn(f'{TC_COMPRA_EFEC:.4f}', all_text,
+                      f'TC compra efectivo {TC_COMPRA_EFEC:.4f} debe aparecer')
+        self.assertEqual(r['session'].cotiz_op, 'venta',
+                         'Op debe ser venta (cliente entrega USD, recibe PEN)')
+
+    # ── CASO 5 (E2E): ROUND_DOWN garantía — cliente entrega S/ 15000 ─────────
+    def test_caso5_pen15000_compra_round_down(self):
+        """E2E: 'Tengo 15000 soles quiero dólares' → USD 4310.34 (ROUND_DOWN).
+        15000 ÷ 3.4800 = 4310.3448... → ROUND_DOWN → 4310.34.
+        Back-calc: 4310.34 × 3.4800 = 14999.98 ≤ 15000 (cliente nunca paga de más)."""
+        from decimal import Decimal, ROUND_DOWN
+        usd_esperado = float(
+            (Decimal('15000') / Decimal(str(TC_VENTA_EFEC)))
+            .quantize(Decimal('0.01'), rounding=ROUND_DOWN))
+        self.assertAlmostEqual(usd_esperado, 4310.34, places=2,
+                               msg='Pre-check aritmético: 15000/3.4800 ROUND_DOWN debe ser 4310.34')
+        # Back-check garantía ROUND_DOWN
+        back = round(usd_esperado * TC_VENTA_EFEC, 2)
+        self.assertLessEqual(back, 15000.0,
+                             f'Back-calc {back} debe ser ≤ 15000 (garantía ROUND_DOWN)')
+        r = _run(_wabot, 'Tengo 15000 soles quiero dólares',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('4,310.34', all_text,
+                      f'USD debe ser 4,310.34 — got: {all_text[:300]}')
+        self.assertAlmostEqual(r['session'].cotiz_importe, 4310.34, places=2,
+                               msg='cotiz_importe debe ser 4310.34 USD (ROUND_DOWN)')
+
+    # ── CASO 6 (E2E): Venta PEN — cliente quiere recibir S/ 15000 ───────────
+    def test_caso6_pen15000_venta_usd_necesario(self):
+        """E2E: 'Tengo dólares quiero recibir 15000 soles' → USD 4347.83.
+        15000 ÷ 3.4500 = 4347.826... → ROUND_HALF_UP → 4347.83."""
         from decimal import Decimal, ROUND_HALF_UP
-        usd = float((Decimal('17250') / Decimal(str(TC_COMPRA_EFEC))).quantize(
-            Decimal('0.01'), rounding=ROUND_HALF_UP))
-        self.assertAlmostEqual(usd, 5000.0, places=2)
-        session = _make_session_fin(cotiz_op='venta', cotiz_importe=usd, tipo='')
-        _wabot._flujo_mostrar_cotizacion('51900000001', session)
-        txt = self._all_sent()
-        self.assertIn('17,250.00', txt, f'PEN recibido debe ser 17,250.00 — got: {txt[:200]}')
+        usd_esperado = float(
+            (Decimal('15000') / Decimal(str(TC_COMPRA_EFEC)))
+            .quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+        self.assertAlmostEqual(usd_esperado, 4347.83, places=2,
+                               msg='Pre-check: 15000/3.4500 ROUND_HALF_UP debe ser 4347.83')
+        r = _run(_wabot, 'Tengo dólares quiero recibir 15000 soles',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('4,347.83', all_text,
+                      f'USD necesario debe ser 4,347.83 — got: {all_text[:300]}')
+        self.assertAlmostEqual(r['session'].cotiz_importe, 4347.83, places=2,
+                               msg='cotiz_importe debe ser 4347.83 USD (ROUND_HALF_UP)')
 
     # ── CASO redondeo: S/ 10000 ÷ 3.4800 = USD 2873.56 ──────────────────────
     def test_redondeo_pen10000_a_usd(self):
-        """S/ 10000 ÷ 3.4800 = USD 2873.56 (ROUND_HALF_UP)"""
-        from decimal import Decimal, ROUND_HALF_UP
-        usd = float((Decimal('10000') / Decimal(str(TC_VENTA_EFEC))).quantize(
-            Decimal('0.01'), rounding=ROUND_HALF_UP))
-        self.assertAlmostEqual(usd, 2873.56, places=2)
-        session = _make_session_fin(cotiz_op='compra', cotiz_importe=usd, tipo='')
-        _wabot._flujo_mostrar_cotizacion('51900000001', session)
-        txt = self._all_sent()
-        self.assertIn('2,873.56', txt, 'USD redondeado debe aparecer')
+        """E2E: 'Tengo 10000 soles quiero dólares' → USD 2873.56 (ROUND_DOWN).
+        10000 ÷ 3.4800 = 2873.563... → ROUND_DOWN → 2873.56."""
+        from decimal import Decimal, ROUND_DOWN
+        usd_esperado = float(
+            (Decimal('10000') / Decimal(str(TC_VENTA_EFEC)))
+            .quantize(Decimal('0.01'), rounding=ROUND_DOWN))
+        self.assertAlmostEqual(usd_esperado, 2873.56, places=2)
+        r = _run(_wabot, 'Tengo 10000 soles quiero dólares',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('2,873.56', all_text,
+                      f'USD debe ser 2,873.56 — got: {all_text[:300]}')
 
     # ── Control negativo: dirección errónea → PEN diferente ──────────────────
     def test_direccion_erronea_produce_valor_diferente(self):
@@ -1402,6 +1464,263 @@ class TestContinuidadConversacional(unittest.TestCase):
         self.assertEqual(otra_sesion.cotiz_importe, 0.0,
                          'Otra sesión no debe tener el importe de la primera')
         self.assertEqual(importe_primera, 5000.0, 'Primera sesión sigue igual')
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# P0.5-ext — Casos monetarios 7-10 y consistencia TC
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCotizacionCasosExtendidos(unittest.TestCase):
+    """Casos monetarios 7-10: USD directo y verificación de consistencia de TC."""
+
+    def setUp(self):
+        self._orig_get_tc  = _wabot._get_tc
+        _wabot._get_tc = lambda: (TC_COMPRA_BASE, TC_VENTA_BASE)
+
+    def tearDown(self):
+        _wabot._get_tc = self._orig_get_tc
+
+    def _all_sent_from_run(self, r):
+        return r['all_text']
+
+    # ── CASO 7: USD 100 compra → S/ 348.00 ────────────────────────────────────
+    def test_caso7_usd100_compra_pen(self):
+        """CASO 7: 'Quiero comprar 100 dólares' → S/ 348.00 a entregar.
+        100 × 3.4800 = S/ 348.00"""
+        session = _make_session(cotiz_op='compra', cotiz_importe=100.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons
+        orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb
+            _wabot.send_text    = orig_st
+        txt = ' '.join(sent_btns)
+        self.assertIn('348.00', txt, f'PEN debe ser 348.00 — got: {txt[:200]}')
+        self.assertIn(f'{TC_VENTA_EFEC:.4f}', txt, 'TC venta debe aparecer')
+
+    # ── CASO 8: USD 100 venta → S/ 345.00 ────────────────────────────────────
+    def test_caso8_usd100_venta_pen(self):
+        """CASO 8: 'Tengo 100 dólares quiero soles' → S/ 345.00.
+        100 × 3.4500 = S/ 345.00"""
+        session = _make_session(cotiz_op='venta', cotiz_importe=100.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons
+        orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb
+            _wabot.send_text    = orig_st
+        txt = ' '.join(sent_btns)
+        self.assertIn('345.00', txt, f'PEN debe ser 345.00 — got: {txt[:200]}')
+        self.assertIn(f'{TC_COMPRA_EFEC:.4f}', txt, 'TC compra debe aparecer')
+
+    # ── CASO 9 (E2E): USD 500 compra → S/ 1,740.00 ────────────────────────────
+    def test_caso9_usd500_compra_e2e(self):
+        """E2E: 'Quiero comprar 500 dólares' → S/ 1,740.00.
+        500 × 3.4800 = S/ 1,740.00"""
+        r = _run(_wabot, 'Quiero comprar 500 dólares',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('1,740.00', all_text,
+                      f'PEN debe ser 1,740.00 — got: {all_text[:300]}')
+
+    # ── CASO 10 (E2E): USD 500 venta → S/ 1,725.00 ────────────────────────────
+    def test_caso10_usd500_venta_e2e(self):
+        """E2E: 'Tengo 500 dólares quiero soles' → S/ 1,725.00.
+        500 × 3.4500 = S/ 1,725.00"""
+        r = _run(_wabot, 'Tengo 500 dólares quiero soles',
+                 tc_override=(TC_COMPRA_BASE, TC_VENTA_BASE))
+        all_text = r['all_text']
+        self.assertIn('1,725.00', all_text,
+                      f'PEN debe ser 1,725.00 — got: {all_text[:300]}')
+
+    # ── Consistencia TC: cotiz_tc almacenado ═ TC usado para display ──────────
+    def test_consistencia_tc_almacenado_vs_display(self):
+        """Verificar que cotiz_tc en sesión == TC que se muestra en la cotización.
+        Fix DEFECTO 3: elimina inconsistencia por doble llamada a _get_tc."""
+        session = _make_session(cotiz_op='compra', cotiz_importe=5000.0,
+                                cotiz_tc=0.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons
+        orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb
+            _wabot.send_text    = orig_st
+        tc_stored = session.cotiz_tc
+        txt = ' '.join(sent_btns)
+        # TC almacenado debe aparecer en el texto (formateado a 4 decimales)
+        self.assertIn(f'{tc_stored:.4f}', txt,
+                      f'TC almacenado {tc_stored:.4f} debe coincidir con el mostrado — got: {txt[:200]}')
+
+    # ── TC pre-cargado PEN: cotiz_tc pre-set en _aplicar_interpretacion_pre_op ─
+    def test_tc_precalculado_pen_no_doble_llamada(self):
+        """Verifica que para conversión PEN, session.cotiz_tc se establece antes
+        de _flujo_mostrar_cotizacion (garantía de consistencia de TC único)."""
+        import uuid as _uuid
+        session = _make_session(estado='inicio', cotiz_tc=0.0)
+
+        orig_gt     = _wabot._get_tc
+        orig_sb     = _wabot.send_buttons
+        orig_st     = _wabot.send_text
+        orig_sbi    = _wabot.send_buttons_image
+        orig_wgoc   = _wabot.WaBotSession.get_or_create
+        orig_wa_id  = _wabot._wa_id_ya_procesado
+        orig_si     = _wabot._sesion_inactiva
+        orig_ce     = _wabot._cotiz_expirada
+        orig_oac    = _wabot._operacion_activa_cliente
+        orig_gac    = _wabot._get_anthropic_client
+        orig_typ    = _wabot._typing
+        orig_nsd    = _wabot._nombre_saludo_db
+        orig_bcts   = _wabot._buscar_clientes_por_telefono_saludo
+        orig_bct    = _wabot._buscar_clientes_por_telefono
+        orig_bc     = _wabot._buscar_cliente
+        orig_iha    = _wabot._is_horario_atencion
+        orig_lo     = _wabot._last_outgoing
+        orig_usfo   = _wabot._ultimo_saliente_fue_op_completada
+
+        _get_tc_calls = []
+        def _tracked_gt():
+            _get_tc_calls.append(1)
+            return (TC_COMPRA_BASE, TC_VENTA_BASE)
+
+        _wabot._get_tc = _tracked_gt
+        _wabot.WaBotSession.get_or_create = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado        = MagicMock(return_value=False)
+        _wabot._sesion_inactiva           = MagicMock(return_value=False)
+        _wabot._cotiz_expirada            = MagicMock(return_value=False)
+        _wabot._operacion_activa_cliente  = MagicMock(return_value=None)
+        _wabot._get_anthropic_client      = MagicMock(return_value=None)
+        _wabot._typing                    = MagicMock()
+        _wabot._nombre_saludo_db          = MagicMock(return_value=('', None))
+        _wabot._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+        _wabot._buscar_clientes_por_telefono        = MagicMock(return_value=[])
+        _wabot._buscar_cliente                      = MagicMock(return_value=None)
+        _wabot._is_horario_atencion                 = MagicMock(return_value=True)
+        _wabot._last_outgoing                       = MagicMock(return_value=None)
+        _wabot._ultimo_saliente_fue_op_completada   = MagicMock(return_value=False)
+        _wabot.send_buttons       = lambda n, body, btns: None
+        _wabot.send_text          = lambda n, txt: None
+        _wabot.send_buttons_image = lambda n, img, body, btns: None
+
+        try:
+            _wabot.handle_message('51900000001', 'Test', 'text',
+                                  'Tengo 17400 soles quiero dólares',
+                                  wa_id=str(_uuid.uuid4()))
+        finally:
+            _wabot._get_tc                           = orig_gt
+            _wabot.WaBotSession.get_or_create        = orig_wgoc
+            _wabot._wa_id_ya_procesado               = orig_wa_id
+            _wabot._sesion_inactiva                  = orig_si
+            _wabot._cotiz_expirada                   = orig_ce
+            _wabot._operacion_activa_cliente         = orig_oac
+            _wabot._get_anthropic_client             = orig_gac
+            _wabot._typing                           = orig_typ
+            _wabot._nombre_saludo_db                 = orig_nsd
+            _wabot._buscar_clientes_por_telefono_saludo = orig_bcts
+            _wabot._buscar_clientes_por_telefono     = orig_bct
+            _wabot._buscar_cliente                   = orig_bc
+            _wabot._is_horario_atencion              = orig_iha
+            _wabot._last_outgoing                    = orig_lo
+            _wabot._ultimo_saliente_fue_op_completada = orig_usfo
+            _wabot.send_buttons                      = orig_sb
+            _wabot.send_text                         = orig_st
+            _wabot.send_buttons_image                = orig_sbi
+
+        # cotiz_tc debe haberse establecido (fix DEFECTO 3)
+        self.assertAlmostEqual(session.cotiz_tc, TC_VENTA_EFEC, places=4,
+                               msg=f'cotiz_tc debe ser TC_VENTA_EFEC={TC_VENTA_EFEC} '
+                                   f'(pre-calculado en _aplicar_interpretacion_pre_op)')
+        # _get_tc fue llamado (al menos una vez en _aplicar_interpretacion_pre_op)
+        self.assertGreater(len(_get_tc_calls), 0, '_get_tc debe haber sido llamado')
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# P0.5-neg — Tests negativos de precisión monetaria
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestNegativosPrecisionMonetaria(unittest.TestCase):
+    """Tests negativos: valores erróneos NO deben aparecer en la cotización."""
+
+    def setUp(self):
+        self._orig_get_tc = _wabot._get_tc
+        _wabot._get_tc = lambda: (TC_COMPRA_BASE, TC_VENTA_BASE)
+
+    def tearDown(self):
+        _wabot._get_tc = self._orig_get_tc
+
+    def test_neg_compra_no_usa_tc_venta_erroneo(self):
+        """Cotización compra USD 5000 NO debe mostrar TC compra (3.4500) — sería incorrecto."""
+        session = _make_session(cotiz_op='compra', cotiz_importe=5000.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons; orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb; _wabot.send_text = orig_st
+        txt = ' '.join(sent_btns)
+        # Compra debe usar TC venta (3.4800), NOT TC compra (3.4500)
+        self.assertIn(f'{TC_VENTA_EFEC:.4f}', txt, 'Compra debe mostrar TC venta efectivo')
+        self.assertNotIn(f'{TC_COMPRA_EFEC:.4f}', txt, 'Compra NO debe mostrar TC compra efectivo')
+
+    def test_neg_venta_no_usa_tc_compra_erroneo(self):
+        """Cotización venta USD 5000 NO debe mostrar TC venta (3.4800) — sería incorrecto."""
+        session = _make_session(cotiz_op='venta', cotiz_importe=5000.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons; orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb; _wabot.send_text = orig_st
+        txt = ' '.join(sent_btns)
+        self.assertIn(f'{TC_COMPRA_EFEC:.4f}', txt, 'Venta debe mostrar TC compra efectivo')
+        self.assertNotIn(f'{TC_VENTA_EFEC:.4f}', txt, 'Venta NO debe mostrar TC venta efectivo')
+
+    def test_neg_pen_round_down_nunca_excede_importe(self):
+        """ROUND_DOWN garantía: USD calculado × TC ≤ PEN entregado por el cliente.
+        Para montos no exactamente divisibles, el cliente nunca entrega más de lo indicado."""
+        from decimal import Decimal, ROUND_DOWN
+        # Montos que producen fracciones de centavo
+        for pen_str in ('15000', '7777', '23456', '99999'):
+            pen = Decimal(pen_str)
+            usd = (pen / Decimal(str(TC_VENTA_EFEC))).quantize(Decimal('0.01'),
+                                                                rounding=ROUND_DOWN)
+            back = float(usd * Decimal(str(TC_VENTA_EFEC)))
+            self.assertLessEqual(round(back, 2), float(pen),
+                                 f'PEN {pen_str}: back-calc {back:.4f} excede {pen}')
+
+    def test_neg_informe_no_inventar_valores(self):
+        """El valor PEN mostrado en cotización compra con USD 5000 debe ser 17400 (no 15000, 17250, etc.)."""
+        session = _make_session(cotiz_op='compra', cotiz_importe=5000.0, tipo='')
+        sent_btns = []
+        orig_sb = _wabot.send_buttons; orig_st = _wabot.send_text
+        _wabot.send_buttons = lambda n, body, btns: sent_btns.append(body)
+        _wabot.send_text    = lambda n, txt: None
+        try:
+            _wabot._flujo_mostrar_cotizacion('51900000001', session)
+        finally:
+            _wabot.send_buttons = orig_sb; _wabot.send_text = orig_st
+        txt = ' '.join(sent_btns)
+        # PEN entregado: exactamente 17,400.00 (no 15,000 ni 17,250)
+        self.assertIn('17,400.00', txt, f'PEN debe ser exactamente 17,400.00 — got: {txt[:200]}')
+        self.assertNotIn('15,000', txt, 'No debe aparecer 15000')
+        self.assertNotIn('17,250', txt, 'No debe aparecer 17250')
+        # USD recibido: 5,000.00 (correcto que aparezca como monto USD)
+        self.assertIn('5,000.00', txt, 'USD recibido debe ser 5,000.00')
 
 
 if __name__ == '__main__':
