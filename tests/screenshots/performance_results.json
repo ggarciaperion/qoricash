@@ -1,0 +1,17 @@
+{
+  "GET /crm/api/mensajes/+51900000000?formato=panel": {
+    "p50": 2.5,
+    "p95": 17.8
+  },
+  "GET /crm/api/actividades/+51900000000?formato=panel": {
+    "p50": 2.8,
+    "p95": 13.7
+  },
+  "GET /crm/api/conversaciones?formato=panel": {
+    "p50": 2.2,
+    "p95": 4.8
+  },
+  "contact_switch": {
+    "p50": 3.8
+  }
+}

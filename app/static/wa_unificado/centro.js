@@ -35,9 +35,19 @@
   function enc(n) { return encodeURIComponent(n); }
 
   function _handleResponse(r) {
-    if (r.status === 401 || r.status === 403) {
-      _manejarSesionVencida(r.status);
-      return Promise.reject({ok: false, error: 'session', status: r.status});
+    if (r.status === 401) {
+      _manejarSesionVencida();
+      return Promise.reject({ok: false, error: 'auth', status: 401});
+    }
+    if (r.status === 403) {
+      _manejarAccesoDenegado();
+      return Promise.reject({ok: false, error: 'forbidden', status: 403});
+    }
+    // Detectar respuestas HTML donde se esperaba JSON (redirección de login)
+    const ct = r.headers.get('content-type') || '';
+    if (!ct.includes('json') && !ct.includes('javascript')) {
+      _manejarSesionVencida();
+      return Promise.reject({ok: false, error: 'auth', status: r.status});
     }
     return r.json().catch(() => ({ok: false, error: 'parse'}));
   }
@@ -45,7 +55,10 @@
   function _get(url) {
     return fetch(url, {credentials: 'same-origin'})
       .then(_handleResponse)
-      .catch(e => { if (e && e.error === 'session') throw e; return {ok: false, error: 'network'}; });
+      .catch(e => {
+        if (e && (e.error === 'auth' || e.error === 'forbidden')) throw e;
+        return {ok: false, error: 'network'};
+      });
   }
 
   function _post(url, body) {
@@ -55,32 +68,50 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body || {}),
     }).then(_handleResponse)
-      .catch(e => { if (e && e.error === 'session') throw e; return {ok: false, error: 'network'}; });
+      .catch(e => {
+        if (e && (e.error === 'auth' || e.error === 'forbidden')) throw e;
+        return {ok: false, error: 'network'};
+      });
   }
 
   let _sesionVencida = false;
-  function _manejarSesionVencida(status) {
+  function _manejarSesionVencida() {
     if (_sesionVencida) return;
     _sesionVencida = true;
 
-    // Detener polling
+    // Detener polling — la sesión venció, no tiene sentido seguir consultando
     clearInterval(S.pollId);
     S.pollId = null;
 
-    // Construir next URL preservando el número de contacto activo
+    // Ocultar conversaciones privadas: limpiar el área de mensajes
+    const area = document.getElementById('wacMensajes');
+    if (area) area.innerHTML = '';
+
     const nextUrl = encodeURIComponent(
       '/whatsapp-comercial/' + (S.numero ? '?numero=' + encodeURIComponent(S.numero) : '')
     );
     const loginUrl = '/login?next=' + nextUrl;
 
-    // Mostrar banner de sesión vencida sobre el contenido
     const banner = document.createElement('div');
     banner.id = 'wacSesionBanner';
     banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#1a1a2e;color:#fff;' +
       'padding:14px 20px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 8px rgba(0,0,0,.4);';
     banner.innerHTML =
-      '<span>🔒 Tu sesión ha vencido. Para continuar, inicia sesión nuevamente.</span>' +
+      '<span style="flex:1">🔒 Tu sesión ha vencido. Para continuar, inicia sesión nuevamente.</span>' +
       '<a href="' + loginUrl + '" style="color:#196BFE;font-weight:600;white-space:nowrap;text-decoration:underline;">Iniciar sesión</a>';
+    document.body.prepend(banner);
+  }
+
+  function _manejarAccesoDenegado() {
+    const existing = document.getElementById('wacAccesoBanner');
+    if (existing) return;
+    const banner = document.createElement('div');
+    banner.id = 'wacAccesoBanner';
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#7c3aed;color:#fff;' +
+      'padding:14px 20px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 8px rgba(0,0,0,.4);';
+    banner.innerHTML =
+      '<span style="flex:1">⛔ Sin acceso: tu rol no tiene permiso para esta operación.</span>' +
+      '<button onclick="this.parentNode.remove()" style="background:transparent;border:none;color:#fff;cursor:pointer;font-size:1.2em">✕</button>';
     document.body.prepend(banner);
   }
 
