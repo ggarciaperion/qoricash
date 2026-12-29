@@ -375,6 +375,7 @@ def api_bot_status(numero):
 
 # ── API — enviar mensaje de texto libre ──────────────────────────
 @crm_bp.route('/api/enviar', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_enviar():
@@ -406,7 +407,11 @@ def api_enviar():
         'type': 'text',
         'text': {'body': texto},
     }
-    resp = http_req.post(WA_API_URL, headers=headers, json=payload, timeout=10)
+    try:
+        resp = http_req.post(WA_API_URL, headers=headers, json=payload, timeout=10)
+    except Exception as exc:
+        log.error(f'[CRM] Excepción al enviar a {destino_wa}: {exc}')
+        return jsonify({'ok': False, 'error': 'No se pudo conectar con la API de WhatsApp. Reintenta.'}), 503
 
     if resp.status_code == 200:
         # Recuperar nombre/empresa del historial para que el sidebar no pierda el nombre
@@ -460,6 +465,7 @@ def api_enviar():
 
 # ── API — iniciar conversación vía template (sin ventana de 24h) ─
 @crm_bp.route('/api/iniciar-conversacion', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_iniciar_conversacion():
@@ -2350,6 +2356,7 @@ def api_reset_sesion(numero):
 
 # ── API — Marcar conversación como resuelta ──────────────────────
 @crm_bp.route('/api/resolver/<path:numero>', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_resolver(numero):
@@ -2374,6 +2381,7 @@ def api_resolver(numero):
 
 # ── API — Guardar nota interna ───────────────────────────────────
 @crm_bp.route('/api/nota', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_nota():
@@ -2434,6 +2442,7 @@ def api_nota():
 
 # ── API — Guardar contacto (nombre/empresa manual) ──────────────
 @crm_bp.route('/api/guardar-contacto', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_guardar_contacto():
@@ -3359,6 +3368,7 @@ def api_resumen_operativo():
 
 # ── API — Asignar asesor a conversación ──────────────────────────
 @crm_bp.route('/api/asignar', methods=['POST'])
+@csrf.exempt
 @login_required
 @require_role('Master')
 def api_asignar():

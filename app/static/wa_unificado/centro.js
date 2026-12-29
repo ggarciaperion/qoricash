@@ -43,8 +43,15 @@
       _manejarAccesoDenegado();
       return Promise.reject({ok: false, error: 'forbidden', status: 403});
     }
-    // Detectar respuestas HTML donde se esperaba JSON (redirección de login)
     const ct = r.headers.get('content-type') || '';
+    // 4xx/5xx: return as API error (do NOT treat as session expiry)
+    if (r.status >= 400) {
+      if (ct.includes('json') || ct.includes('javascript')) {
+        return r.json().catch(() => ({ok: false, error: `Error HTTP ${r.status}`}));
+      }
+      return Promise.resolve({ok: false, error: `Error HTTP ${r.status}`});
+    }
+    // 2xx non-JSON: likely a login redirect followed → session expired
     if (!ct.includes('json') && !ct.includes('javascript')) {
       _manejarSesionVencida();
       return Promise.reject({ok: false, error: 'auth', status: r.status});
@@ -82,6 +89,10 @@
     // Detener polling — la sesión venció, no tiene sentido seguir consultando
     clearInterval(S.pollId);
     S.pollId = null;
+
+    // Bloquear envíos: el asesor no debe seguir enviando con sesión vencida
+    S.ready = false;
+    setDisplay('wacChatInputBar', 'none');
 
     // Ocultar conversaciones privadas: limpiar el área de mensajes
     const area = document.getElementById('wacMensajes');
@@ -513,7 +524,10 @@
       const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto));
       if (!(res.ok || res.success || res.enviado)) {
         S.drafts.set(key, texto);
-        alert('Confirma el historial de ' + fmtNum(destinatario) + ' antes de reintentar. Se conservó el borrador.');
+        const motivo = res.ventana_cerrada
+          ? 'La ventana de 24 horas ha cerrado — el cliente no ha escrito recientemente.\n\nUsa el botón "Iniciar Conversación" para contactarlo mediante una plantilla.'
+          : (res.error || 'No se pudo enviar el mensaje.');
+        alert(motivo + '\n\nSe conservó el borrador.');
       } else if (destinatario === S.numero) {
         if (!nota && res.estado_atencion === 'en_atencion') {
           S.botActivo = false;
@@ -521,6 +535,11 @@
           setText('wacBotLabel', 'Devolver al bot');
         }
         await refreshMessages(true);
+      }
+    } catch (e) {
+      // auth/forbidden throws (from _post re-throw): preserve draft so asesor doesn't lose text
+      if (e && (e.error === 'auth' || e.error === 'forbidden')) {
+        S.drafts.set(key, texto);
       }
     } finally {
       sending.delete(key);
