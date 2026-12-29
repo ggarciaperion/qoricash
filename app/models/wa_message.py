@@ -14,8 +14,9 @@ class WaMessage(db.Model):
     empresa   = db.Column(db.String(200), default='')
     mensaje   = db.Column(db.Text,        nullable=False)
     direccion = db.Column(db.String(10),  nullable=False)  # 'entrante' | 'saliente' | 'interna'
-    wa_id      = db.Column(db.String(120), default='')
-    leido      = db.Column(db.Boolean,    default=False)
+    wa_id          = db.Column(db.String(120), default='')
+    estado_entrega = db.Column(db.String(20),  default='')   # enviado|entregado|leido|fallido
+    leido          = db.Column(db.Boolean,     default=False)
     media_id         = db.Column(db.String(120), default='')   # WhatsApp media_id para proxy
     media_tipo       = db.Column(db.String(20),  default='')   # image|audio|video|document|sticker
     media_local_path = db.Column(db.String(512), default='')   # URL persistente (Cloudinary) del archivo KYC
@@ -31,6 +32,8 @@ class WaMessage(db.Model):
             'empresa':    self.empresa,
             'mensaje':    self.mensaje,
             'direccion':  self.direccion,
+            'wa_id':      self.wa_id or '',
+            'estado_entrega': self.estado_entrega or '',
             'leido':      self.leido,
             'media_id':         self.media_id or '',
             'media_tipo':       self.media_tipo or '',

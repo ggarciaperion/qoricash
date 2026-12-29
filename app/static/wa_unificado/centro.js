@@ -68,11 +68,15 @@
       });
   }
 
+  function _csrfToken() {
+    return (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  }
+
   function _post(url, body) {
     return fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {'Content-Type': 'application/json'},
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken()},
       body: JSON.stringify(body || {}),
     }).then(_handleResponse)
       .catch(e => {
@@ -388,7 +392,11 @@
       const cls    = esNota ? 'wac-msg wac-msg-nota' : (esSal ? 'wac-msg wac-msg-out' : 'wac-msg wac-msg-in');
       const texto  = esc(m.contenido || m.mensaje || '');
       const hora   = fmtFechaHora(m.created_at || m.fecha);
-      const entrega = (esSal && m.estado_entrega) ? '<small class="wac-entrega">' + esc(m.estado_entrega) + '</small>' : '';
+      const _tickIcon = {enviado: '⏳', entregado: '✓', leido: '✓✓', fallido: '❌'};
+      const _tickCls  = {enviado: 'wac-tick-sent', entregado: 'wac-tick-delivered', leido: 'wac-tick-read', fallido: 'wac-tick-failed'};
+      const entrega = (esSal && m.estado_entrega)
+        ? '<small class="wac-entrega ' + (_tickCls[m.estado_entrega] || '') + '">' + (_tickIcon[m.estado_entrega] || esc(m.estado_entrega)) + '</small>'
+        : '';
       return '<div class="' + cls + '">' +
         (esNota ? '<div class="wac-nota-label">📌 Nota interna</div>' : '') +
         '<div class="wac-msg-bubble">' + texto + '</div>' +

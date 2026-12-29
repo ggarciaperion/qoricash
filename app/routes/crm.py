@@ -375,7 +375,6 @@ def api_bot_status(numero):
 
 # ── API — enviar mensaje de texto libre ──────────────────────────
 @crm_bp.route('/api/enviar', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_enviar():
@@ -423,15 +422,22 @@ def api_enviar():
         ).order_by(WaMessage.id.desc()).first()
         nombre_contacto  = prev.nombre  if prev else ''
         empresa_contacto = prev.empresa if prev else ''
+        # Extraer wamid de la respuesta Meta para rastrear estado de entrega
+        try:
+            _wamid = resp.json().get('messages', [{}])[0].get('id', '')
+        except Exception:
+            _wamid = ''
         msg = WaMessage(
-            numero    = numero_db,
-            nombre    = nombre_contacto,
-            empresa   = empresa_contacto,
-            mensaje   = texto,
-            direccion = 'saliente',
-            leido     = True,
-            tipo      = 'mensaje',
-            origen    = 'asesor',
+            numero         = numero_db,
+            nombre         = nombre_contacto,
+            empresa        = empresa_contacto,
+            mensaje        = texto,
+            direccion      = 'saliente',
+            leido          = True,
+            tipo           = 'mensaje',
+            origen         = 'asesor',
+            wa_id          = _wamid,
+            estado_entrega = 'enviado',
         )
         db.session.add(msg)
         if not ses:
@@ -449,12 +455,18 @@ def api_enviar():
             err_msg  = err_body.get('message', 'Error API')
             err_data = err_body.get('error_data', {})
             log.error(f'[CRM] Error enviando a {destino_wa}: code={err_code} msg={err_msg} data={err_data} body={resp.text[:500]}')
-            # Código 131026: ventana de 24h expirada — solo se permiten templates
-            if '131026' in str(err_code) or '131026' in str(err_msg):
+            # 131047: ventana de 24h cerrada (re-engagement) — solo templates
+            if '131047' in str(err_code) or '131047' in str(err_msg):
                 return jsonify({
                     'ok': False,
                     'ventana_cerrada': True,
                     'error': 'Ventana de 24h cerrada — el cliente no ha escrito recientemente.',
+                }), 400
+            # 131026: Message Undeliverable (destinatario no puede recibir mensajes)
+            if '131026' in str(err_code) or '131026' in str(err_msg):
+                return jsonify({
+                    'ok': False,
+                    'error': 'El mensaje no pudo entregarse — el destinatario no puede recibir mensajes en este momento.',
                 }), 400
             return jsonify({'ok': False, 'error': f'({err_code}) {err_msg} [to:{destino_wa}]'}), 400
         except Exception:
@@ -465,7 +477,6 @@ def api_enviar():
 
 # ── API — iniciar conversación vía template (sin ventana de 24h) ─
 @crm_bp.route('/api/iniciar-conversacion', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_iniciar_conversacion():
@@ -943,6 +954,20 @@ def webhook_receive():
                     _st_status = st.get('status', '')  # sent / delivered / read / failed
                     if not _st_wa_id or not _st_status:
                         continue
+                    # ── Delivery status para mensajes directos del asesor (WaMessage) ──
+                    _ST_MAP_MSG = {'sent': 'enviado', 'delivered': 'entregado',
+                                   'read': 'leido', 'failed': 'fallido'}
+                    _ORDEN_MSG  = {'': 0, 'enviado': 1, 'fallido': 1, 'entregado': 2, 'leido': 3}
+                    _estado_msg = _ST_MAP_MSG.get(_st_status, '')
+                    if _estado_msg:
+                        try:
+                            _wa_msg = WaMessage.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
+                            if _wa_msg:
+                                if _ORDEN_MSG.get(_estado_msg, 0) > _ORDEN_MSG.get(_wa_msg.estado_entrega or '', 0):
+                                    _wa_msg.estado_entrega = _estado_msg
+                        except Exception as _em:
+                            log.warning('[Webhook] WaMessage estado_entrega: %s', _em)
+
                     registro = WaCampanaProspecto.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
                     if not registro:
                         continue
@@ -2356,7 +2381,6 @@ def api_reset_sesion(numero):
 
 # ── API — Marcar conversación como resuelta ──────────────────────
 @crm_bp.route('/api/resolver/<path:numero>', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_resolver(numero):
@@ -2381,7 +2405,6 @@ def api_resolver(numero):
 
 # ── API — Guardar nota interna ───────────────────────────────────
 @crm_bp.route('/api/nota', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_nota():
@@ -2442,7 +2465,6 @@ def api_nota():
 
 # ── API — Guardar contacto (nombre/empresa manual) ──────────────
 @crm_bp.route('/api/guardar-contacto', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_guardar_contacto():
@@ -3368,7 +3390,6 @@ def api_resumen_operativo():
 
 # ── API — Asignar asesor a conversación ──────────────────────────
 @crm_bp.route('/api/asignar', methods=['POST'])
-@csrf.exempt
 @login_required
 @require_role('Master')
 def api_asignar():

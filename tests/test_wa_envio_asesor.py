@@ -162,13 +162,23 @@ def test_ae06_payload_meta_tiene_campos_correctos(client):
 
 # ── Grupo 2: Errores de Meta API ─────────────────────────────────────────────
 
-def test_ae07_ventana_24h_retorna_ventana_cerrada(client):
-    """Meta error 131026 → 400 con ventana_cerrada=true."""
-    resp, _ = _post_enviar(client, '+51998979260', 'Hola', _mock_meta_error(131026))
+def test_ae07_ventana_24h_131047_retorna_ventana_cerrada(client):
+    """Meta error 131047 (re-engagement window) → 400 con ventana_cerrada=true."""
+    resp, _ = _post_enviar(client, '+51998979260', 'Hola', _mock_meta_error(131047))
     assert resp.status_code == 400
     data = resp.get_json()
     assert data['ok'] is False
     assert data.get('ventana_cerrada') is True
+
+
+def test_ae07b_error_131026_retorna_no_entregable_sin_ventana(client):
+    """Meta error 131026 (Message Undeliverable) → 400 sin ventana_cerrada."""
+    resp, _ = _post_enviar(client, '+51998979260', 'Hola', _mock_meta_error(131026))
+    assert resp.status_code == 400
+    data = resp.get_json()
+    assert data['ok'] is False
+    assert not data.get('ventana_cerrada')
+    assert 'no pudo entregarse' in data.get('error', '').lower() or 'undeliverable' in data.get('error', '').lower() or data.get('error')
 
 
 def test_ae08_error_meta_generico_retorna_ok_false(client):
@@ -282,35 +292,101 @@ def test_ae16_sesion_sin_asignar_permite_envio_a_cualquier_asesor(app, client):
     assert resp.status_code == 200
 
 
-# ── Grupo 4: CSRF y decoradores ──────────────────────────────────────────────
+# ── Grupo 4: CSRF vía X-CSRFToken (RC2 — no más @csrf.exempt en endpoints internos) ──
 
-def _is_csrf_exempt(fn, app):
-    """Verifica si la vista está exenta de CSRF en la instancia csrf del app."""
+def _is_csrf_exempt(fn, app_inst):
+    """Devuelve True si la vista está exenta de CSRF."""
     from app.extensions import csrf
     view_loc = f"{fn.__module__}.{fn.__name__}"
     return view_loc in csrf._exempt_views
 
 
-def test_ae17_api_enviar_es_csrf_exempt(app):
-    """@csrf.exempt debe estar en api_enviar (registrado en csrf._exempt_views)."""
+def test_ae17_api_enviar_no_es_csrf_exempt(app):
+    """RC2: api_enviar NO debe tener @csrf.exempt — el token llega por X-CSRFToken."""
     from app.routes.crm import api_enviar
     with app.app_context():
-        assert _is_csrf_exempt(api_enviar, app), \
-            "api_enviar carece de @csrf.exempt — POST sin token CSRF fallaría en producción"
+        assert not _is_csrf_exempt(api_enviar, app), \
+            "api_enviar tiene @csrf.exempt — RC2 requiere X-CSRFToken en su lugar"
 
 
-def test_ae18_api_nota_es_csrf_exempt(app):
-    """@csrf.exempt también registrado para api_nota."""
+def test_ae18_api_nota_no_es_csrf_exempt(app):
+    """RC2: api_nota NO debe tener @csrf.exempt."""
     from app.routes.crm import api_nota
     with app.app_context():
-        assert _is_csrf_exempt(api_nota, app)
+        assert not _is_csrf_exempt(api_nota, app)
 
 
-def test_ae19_api_asignar_es_csrf_exempt(app):
-    """@csrf.exempt también registrado para api_asignar."""
+def test_ae19_api_asignar_no_es_csrf_exempt(app):
+    """RC2: api_asignar NO debe tener @csrf.exempt."""
     from app.routes.crm import api_asignar
     with app.app_context():
-        assert _is_csrf_exempt(api_asignar, app)
+        assert not _is_csrf_exempt(api_asignar, app)
+
+
+# ── Grupo 4b: Integración CSRF real (WTF_CSRF_ENABLED=True) ─────────────────
+
+@pytest.fixture(scope='module')
+def app_csrf():
+    """App con CSRF habilitado para pruebas de integración real."""
+    from app import create_app
+    _app = create_app({
+        'TESTING': True,
+        'SQLALCHEMY_DATABASE_URI': 'sqlite:///:memory:',
+        'WTF_CSRF_ENABLED': True,
+        'SERVER_NAME': 'localhost',
+        'SECRET_KEY': 'test-secret-csrf-real',
+        'LOGIN_DISABLED': True,
+    })
+    with _app.app_context():
+        from app.extensions import db
+        db.create_all()
+        yield _app
+
+
+@pytest.fixture
+def client_csrf(app_csrf):
+    return app_csrf.test_client()
+
+
+def test_ae23_csrf_sin_token_retorna_400(app_csrf, client_csrf):
+    """Con CSRF habilitado, POST sin X-CSRFToken → 400."""
+    u = _mock_user()
+    with patch('app.routes.crm.http_req') as mhttp, \
+         patch('app.routes.crm.current_user', u), \
+         patch('app.utils.decorators.current_user', u):
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_csrf.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Hola'},
+            headers={'Content-Type': 'application/json'},
+        )
+    assert resp.status_code == 400
+
+
+def test_ae24_csrf_con_token_valido_retorna_ok(app_csrf, client_csrf):
+    """Con CSRF habilitado, POST con X-CSRFToken válido → 200."""
+    import re
+    # GET /login renders base.html (no auth required) → obtiene CSRF token en cookie de sesión
+    get_resp = client_csrf.get('/login')
+    html = get_resp.data.decode('utf-8', errors='replace')
+    m = re.search(r'csrf-token["\s]+content=["\']([^"\']+)', html)
+    if not m:
+        # Fallback: some templates use name=csrf-token without quotes around attribute
+        m = re.search(r'name="csrf-token"[^>]*content="([^"]+)"', html)
+    assert m, "No se encontró el CSRF token en la página de login"
+    token = m.group(1)
+
+    u = _mock_user()
+    with patch('app.routes.crm.http_req') as mhttp, \
+         patch('app.routes.crm.current_user', u), \
+         patch('app.utils.decorators.current_user', u):
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_csrf.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Hola csrf'},
+            headers={'Content-Type': 'application/json', 'X-CSRFToken': token},
+        )
+    assert resp.status_code == 200
 
 
 # ── Grupo 5: Comportamiento sin sesión previa ────────────────────────────────
@@ -329,3 +405,25 @@ def test_ae20_primer_envio_crea_sesion_en_db(app, client):
     assert ses is not None
     assert ses.bot_pausado is True
     assert ses.assigned_to == 1
+
+
+# ── Grupo 6: wamid y estado_entrega (RC2 P0.5) ──────────────────────────────
+
+def test_ae25_wa_id_guardado_desde_meta(app, client):
+    """Meta 200 con messages[0].id → WaMessage.wa_id almacenado correctamente."""
+    _post_enviar(client, '+51998979260', 'Rastrear')
+    with app.app_context():
+        from app.models.wa_message import WaMessage
+        msg = WaMessage.query.filter_by(numero='+51998979260', origen='asesor').first()
+    assert msg is not None
+    assert msg.wa_id == 'wamid.test123'
+
+
+def test_ae26_estado_entrega_enviado_tras_envio(app, client):
+    """Meta 200 → WaMessage.estado_entrega == 'enviado' al crear el registro."""
+    _post_enviar(client, '+51998979260', 'Estado entrega')
+    with app.app_context():
+        from app.models.wa_message import WaMessage
+        msg = WaMessage.query.filter_by(numero='+51998979260', origen='asesor').first()
+    assert msg is not None
+    assert msg.estado_entrega == 'enviado'

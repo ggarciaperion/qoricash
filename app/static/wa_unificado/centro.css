@@ -289,7 +289,11 @@
 .wac-msg-out .wac-msg-meta { justify-content: flex-end; }
 .wac-msg-nota .wac-msg-meta { justify-content: center; }
 .wac-msg-meta small { font-size: .68rem; color: var(--wac-muted); }
-.wac-entrega { font-size: .68rem; color: var(--wac-muted); }
+.wac-entrega { font-size: .68rem; color: var(--wac-muted); margin-left: 4px; }
+.wac-tick-sent      { color: var(--wac-muted); }
+.wac-tick-delivered { color: #4ade80; }
+.wac-tick-read      { color: #60a5fa; }
+.wac-tick-failed    { color: #f87171; }
 
 /* ── Input bar ──────────────────────────────────────────────────────────── */
 .wac-chat-input-bar {
