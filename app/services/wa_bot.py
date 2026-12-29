@@ -5979,6 +5979,7 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                         )
                     else:
                         session.cotiz_importe = monto
+                        session.cotiz_tc = 0.0  # forzar TC fresco para el nuevo importe
                         _flujo_mostrar_cotizacion(numero, session)
                         session.estado = 'viendo_cotizacion'
                 else:
@@ -7435,6 +7436,8 @@ def handle_message(numero, nombre, tipo_msg, texto, media_id='', wa_id='', conte
                                 session.cotiz_token = None
                             except Exception:
                                 pass
+                            # TC anterior puede corresponder a la dirección opuesta; forzar fresco.
+                            session.cotiz_tc = 0.0
                             # Usar nuevo importe si valido; conservar actual si no se indicó.
                             if (_interp_v.get('importe')
                                     and (_interp_v.get('moneda_importe') or 'USD') == 'USD'

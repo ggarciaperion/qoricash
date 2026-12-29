@@ -1723,6 +1723,205 @@ class TestNegativosPrecisionMonetaria(unittest.TestCase):
         self.assertIn('5,000.00', txt, 'USD recibido debe ser 5,000.00')
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# PUNTO 2 — TC vigencia: sin mezcla entre cotizaciones y botón antiguo rechazado
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestTCVigencia(unittest.TestCase):
+    """Verifica que el TC no se mezcla entre cotizaciones y que los botones
+    con token antiguo son rechazados correctamente."""
+
+    def setUp(self):
+        self._orig_gt = _wabot._get_tc
+        _wabot._get_tc = lambda: (TC_COMPRA_BASE, TC_VENTA_BASE)
+
+    def tearDown(self):
+        _wabot._get_tc = self._orig_gt
+
+    def test_tc_no_mezcla_entre_cotizaciones(self):
+        """Al cambiar dirección en viendo_cotizacion, el TC anterior (de la
+        dirección opuesta) NO debe usarse. session.cotiz_tc debe reflejar la
+        nueva dirección (compra→venta: TC compra efectivo)."""
+        # Escenario: cliente estaba en compra USD con TC venta pre-cacheado
+        # (cotiz_tc = TC_VENTA_EFEC = 3.4800, que era correcto para compra).
+        # Luego dice "mejor quiero vender mis dólares" → dirección cambia a venta
+        # → la cotización debe usar TC compra (3.4500), NO el 3.4800 cacheado.
+        session = _make_session(
+            estado='viendo_cotizacion',
+            cotiz_op='compra',
+            cotiz_importe=5000.0,
+            cotiz_tc=TC_VENTA_EFEC,   # 3.4800 — TC correcto para compra, pero debe descartarse al cambiar
+        )
+
+        orig_wgoc = _wabot.WaBotSession.get_or_create
+        orig_waid = _wabot._wa_id_ya_procesado
+        orig_si   = _wabot._sesion_inactiva
+        orig_ce   = _wabot._cotiz_expirada
+        orig_oac  = _wabot._operacion_activa_cliente
+        orig_gac  = _wabot._get_anthropic_client
+        orig_typ  = _wabot._typing
+        orig_nsd  = _wabot._nombre_saludo_db
+        orig_bcts = _wabot._buscar_clientes_por_telefono_saludo
+        orig_bct  = _wabot._buscar_clientes_por_telefono
+        orig_bc   = _wabot._buscar_cliente
+        orig_iha  = _wabot._is_horario_atencion
+        orig_lo   = _wabot._last_outgoing
+        orig_usfo = _wabot._ultimo_saliente_fue_op_completada
+        orig_sb   = _wabot.send_buttons
+        orig_st   = _wabot.send_text
+        orig_sbi  = _wabot.send_buttons_image
+
+        sent_texts = []
+        _wabot.WaBotSession.get_or_create       = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado              = MagicMock(return_value=False)
+        _wabot._sesion_inactiva                 = MagicMock(return_value=False)
+        _wabot._cotiz_expirada                  = MagicMock(return_value=False)
+        _wabot._operacion_activa_cliente        = MagicMock(return_value=None)
+        _wabot._get_anthropic_client            = MagicMock(return_value=None)
+        _wabot._typing                          = MagicMock()
+        _wabot._nombre_saludo_db                = MagicMock(return_value=('', None))
+        _wabot._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+        _wabot._buscar_clientes_por_telefono    = MagicMock(return_value=[])
+        _wabot._buscar_cliente                  = MagicMock(return_value=None)
+        _wabot._is_horario_atencion             = MagicMock(return_value=True)
+        _wabot._last_outgoing                   = MagicMock(return_value=None)
+        _wabot._ultimo_saliente_fue_op_completada = MagicMock(return_value=False)
+        _wabot.send_buttons       = lambda n, body, btns: sent_texts.append(body)
+        _wabot.send_text          = lambda n, txt: sent_texts.append(txt)
+        _wabot.send_buttons_image = lambda n, img, body, btns: sent_texts.append(body)
+
+        try:
+            _wabot.handle_message(
+                '51900000001', 'TestUser', 'text',
+                'mejor quiero vender mis dólares',
+                wa_id=str(uuid.uuid4())
+            )
+        finally:
+            _wabot.WaBotSession.get_or_create         = orig_wgoc
+            _wabot._wa_id_ya_procesado                = orig_waid
+            _wabot._sesion_inactiva                   = orig_si
+            _wabot._cotiz_expirada                    = orig_ce
+            _wabot._operacion_activa_cliente          = orig_oac
+            _wabot._get_anthropic_client              = orig_gac
+            _wabot._typing                            = orig_typ
+            _wabot._nombre_saludo_db                  = orig_nsd
+            _wabot._buscar_clientes_por_telefono_saludo = orig_bcts
+            _wabot._buscar_clientes_por_telefono      = orig_bct
+            _wabot._buscar_cliente                    = orig_bc
+            _wabot._is_horario_atencion               = orig_iha
+            _wabot._last_outgoing                     = orig_lo
+            _wabot._ultimo_saliente_fue_op_completada = orig_usfo
+            _wabot.send_buttons       = orig_sb
+            _wabot.send_text          = orig_st
+            _wabot.send_buttons_image = orig_sbi
+
+        # Después del cambio de dirección (compra → venta):
+        # cotiz_tc debe reflejar TC compra efectivo (3.4500), NO el TC venta (3.4800)
+        self.assertAlmostEqual(
+            session.cotiz_tc, TC_COMPRA_EFEC, places=4,
+            msg=(f'Al cambiar a venta, cotiz_tc debe ser TC_COMPRA_EFEC={TC_COMPRA_EFEC} '
+                 f'(no el TC de compra cacheado {TC_VENTA_EFEC}). Got: {session.cotiz_tc}')
+        )
+        # La cotización mostrada debe contener el TC compra (3.4500)
+        all_out = ' '.join(sent_texts)
+        self.assertIn(
+            f'{TC_COMPRA_EFEC:.4f}', all_out,
+            f'La cotización mostrada debe incluir TC compra {TC_COMPRA_EFEC:.4f} tras cambio de dirección. Got: {all_out[:300]}'
+        )
+        self.assertNotIn(
+            f'{TC_VENTA_EFEC:.4f}', all_out,
+            f'La cotización de venta NO debe mostrar TC venta {TC_VENTA_EFEC:.4f}. Got: {all_out[:300]}'
+        )
+
+    def test_boton_antiguo_rechazado(self):
+        """Un botón btn_aceptar_cotiz_{token} con token diferente al de sesión
+        es rechazado con 'Esta cotización ya fue reemplazada.'"""
+        old_token = 'old-token-abc'
+        new_token = 'new-token-xyz'
+
+        session = _make_session(
+            estado='viendo_cotizacion',
+            cotiz_op='compra',
+            cotiz_importe=5000.0,
+            cotiz_tc=TC_VENTA_EFEC,
+            cotiz_token=new_token,   # sesión tiene el token NUEVO
+        )
+
+        orig_wgoc = _wabot.WaBotSession.get_or_create
+        orig_waid = _wabot._wa_id_ya_procesado
+        orig_si   = _wabot._sesion_inactiva
+        orig_ce   = _wabot._cotiz_expirada
+        orig_oac  = _wabot._operacion_activa_cliente
+        orig_gac  = _wabot._get_anthropic_client
+        orig_typ  = _wabot._typing
+        orig_nsd  = _wabot._nombre_saludo_db
+        orig_bcts = _wabot._buscar_clientes_por_telefono_saludo
+        orig_bct  = _wabot._buscar_clientes_por_telefono
+        orig_bc   = _wabot._buscar_cliente
+        orig_iha  = _wabot._is_horario_atencion
+        orig_lo   = _wabot._last_outgoing
+        orig_usfo = _wabot._ultimo_saliente_fue_op_completada
+        orig_sb   = _wabot.send_buttons
+        orig_st   = _wabot.send_text
+        orig_sbi  = _wabot.send_buttons_image
+
+        sent_texts = []
+        _wabot.WaBotSession.get_or_create       = MagicMock(return_value=session)
+        _wabot._wa_id_ya_procesado              = MagicMock(return_value=False)
+        _wabot._sesion_inactiva                 = MagicMock(return_value=False)
+        _wabot._cotiz_expirada                  = MagicMock(return_value=False)
+        _wabot._operacion_activa_cliente        = MagicMock(return_value=None)
+        _wabot._get_anthropic_client            = MagicMock(return_value=None)
+        _wabot._typing                          = MagicMock()
+        _wabot._nombre_saludo_db                = MagicMock(return_value=('', None))
+        _wabot._buscar_clientes_por_telefono_saludo = MagicMock(return_value=[])
+        _wabot._buscar_clientes_por_telefono    = MagicMock(return_value=[])
+        _wabot._buscar_cliente                  = MagicMock(return_value=None)
+        _wabot._is_horario_atencion             = MagicMock(return_value=True)
+        _wabot._last_outgoing                   = MagicMock(return_value=None)
+        _wabot._ultimo_saliente_fue_op_completada = MagicMock(return_value=False)
+        _wabot.send_buttons       = lambda n, body, btns: sent_texts.append(body)
+        _wabot.send_text          = lambda n, txt: sent_texts.append(txt)
+        _wabot.send_buttons_image = lambda n, img, body, btns: sent_texts.append(body)
+
+        try:
+            # Cliente pulsa botón con el TOKEN ANTIGUO
+            _wabot.handle_message(
+                '51900000001', 'TestUser', 'interactive',
+                f'btn_aceptar_cotiz_{old_token}',
+                wa_id=str(uuid.uuid4())
+            )
+        finally:
+            _wabot.WaBotSession.get_or_create         = orig_wgoc
+            _wabot._wa_id_ya_procesado                = orig_waid
+            _wabot._sesion_inactiva                   = orig_si
+            _wabot._cotiz_expirada                    = orig_ce
+            _wabot._operacion_activa_cliente          = orig_oac
+            _wabot._get_anthropic_client              = orig_gac
+            _wabot._typing                            = orig_typ
+            _wabot._nombre_saludo_db                  = orig_nsd
+            _wabot._buscar_clientes_por_telefono_saludo = orig_bcts
+            _wabot._buscar_clientes_por_telefono      = orig_bct
+            _wabot._buscar_cliente                    = orig_bc
+            _wabot._is_horario_atencion               = orig_iha
+            _wabot._last_outgoing                     = orig_lo
+            _wabot._ultimo_saliente_fue_op_completada = orig_usfo
+            _wabot.send_buttons       = orig_sb
+            _wabot.send_text          = orig_st
+            _wabot.send_buttons_image = orig_sbi
+
+        all_out = ' '.join(sent_texts)
+        self.assertIn(
+            'reemplazada', all_out,
+            f'Botón con token antiguo debe recibir mensaje de rechazo. Got: {all_out[:300]}'
+        )
+        # El bot NO debe avanzar el flujo (estado debe permanecer en viendo_cotizacion)
+        self.assertEqual(
+            session.estado, 'viendo_cotizacion',
+            f'Estado debe seguir en viendo_cotizacion tras botón rechazado. Got: {session.estado}'
+        )
+
+
 if __name__ == '__main__':
 
     unittest.main(verbosity=2)
