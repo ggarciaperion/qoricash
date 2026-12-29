@@ -21,8 +21,12 @@ def upgrade():
         batch_op.add_column(
             sa.Column('estado_entrega', sa.String(20), nullable=True, server_default='')
         )
+        batch_op.add_column(
+            sa.Column('client_msg_id', sa.String(64), nullable=True, server_default='')
+        )
 
 
 def downgrade():
     with op.batch_alter_table('wa_messages', schema=None) as batch_op:
+        batch_op.drop_column('client_msg_id')
         batch_op.drop_column('estado_entrega')

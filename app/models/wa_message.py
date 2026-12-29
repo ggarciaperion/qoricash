@@ -15,7 +15,8 @@ class WaMessage(db.Model):
     mensaje   = db.Column(db.Text,        nullable=False)
     direccion = db.Column(db.String(10),  nullable=False)  # 'entrante' | 'saliente' | 'interna'
     wa_id          = db.Column(db.String(120), default='')
-    estado_entrega = db.Column(db.String(20),  default='')   # enviado|entregado|leido|fallido
+    estado_entrega = db.Column(db.String(20),  default='')   # aceptado|incierto|enviado|entregado|leido|fallido
+    client_msg_id  = db.Column(db.String(64),  default='')   # UUID generado en frontend para dedup
     leido          = db.Column(db.Boolean,     default=False)
     media_id         = db.Column(db.String(120), default='')   # WhatsApp media_id para proxy
     media_tipo       = db.Column(db.String(20),  default='')   # image|audio|video|document|sticker

@@ -25,7 +25,7 @@
     estado:         () => _get(BASE_WAC + '/api/estado'),
 
     // Acciones — CRM (donde vive la lógica real)
-    enviar:          (numero, mensaje)          => _post(BASE_CRM + '/api/enviar', {numero, mensaje}),
+    enviar:          (numero, mensaje, clientMsgId) => _post(BASE_CRM + '/api/enviar', {numero, mensaje, client_msg_id: clientMsgId || ''}),
     nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, texto: nota}),
     asignar:         (numero, accion) => _post(BASE_CRM + '/api/asignar', {numero, accion}),
     resolver:        (numero)                   => _post(BASE_CRM + '/api/resolver/' + enc(numero)),
@@ -524,12 +524,13 @@
     const texto = input.value.trim();
     const key = draftKey(), destinatario = S.numero, nota = S.modoNota;
     if (!texto || sending.has(key)) return;
+    const clientMsgId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : '';
     sending.add(key);
     input.value = '';
     S.drafts.delete(key);
     syncEditor();
     try {
-      const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto));
+      const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto, clientMsgId));
       if (!(res.ok || res.success || res.enviado)) {
         S.drafts.set(key, texto);
         const motivo = res.ventana_cerrada

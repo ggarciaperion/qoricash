@@ -419,11 +419,220 @@ def test_ae25_wa_id_guardado_desde_meta(app, client):
     assert msg.wa_id == 'wamid.test123'
 
 
-def test_ae26_estado_entrega_enviado_tras_envio(app, client):
-    """Meta 200 → WaMessage.estado_entrega == 'enviado' al crear el registro."""
+def test_ae26_estado_entrega_aceptado_tras_envio_con_wamid(app, client):
+    """RC3: Meta 200 con wamid → WaMessage.estado_entrega == 'aceptado' (Meta aceptó el mensaje)."""
     _post_enviar(client, '+51998979260', 'Estado entrega')
     with app.app_context():
         from app.models.wa_message import WaMessage
         msg = WaMessage.query.filter_by(numero='+51998979260', origen='asesor').first()
     assert msg is not None
-    assert msg.estado_entrega == 'enviado'
+    assert msg.estado_entrega == 'aceptado', \
+        "RC3: estado inicial debe ser 'aceptado' (Meta retornó wamid), no 'enviado'"
+
+
+def test_ae26b_estado_entrega_incierto_sin_wamid(app, client):
+    """RC3: Meta 200 sin wamid en respuesta → WaMessage.estado_entrega == 'incierto'."""
+    r = MagicMock()
+    r.status_code = 200
+    r.json.return_value = {'messages': []}  # sin id
+    r.text = '{"messages":[]}'
+    _post_enviar(client, '+51998979260', 'Sin wamid', r)
+    with app.app_context():
+        from app.models.wa_message import WaMessage
+        msg = WaMessage.query.filter_by(numero='+51998979260', origen='asesor').first()
+    assert msg is not None
+    assert msg.estado_entrega == 'incierto'
+
+
+# ── Grupo 7: Dedup server-side por client_msg_id (RC3) ──────────────────────
+
+def test_ae27_dedup_client_msg_id_devuelve_ok_sin_duplicar(app, client):
+    """RC3: segundo POST con mismo client_msg_id → ok:true, duplicate:true, sin crear 2° registro."""
+    cid = 'test-uuid-dedup-001'
+    u = _mock_user()
+    with patch('app.routes.crm.http_req') as mhttp, \
+         patch('app.routes.crm.current_user', u), \
+         patch('app.utils.decorators.current_user', u):
+        mhttp.post.return_value = _mock_meta_ok()
+        body = {'numero': '+51998979260', 'mensaje': 'Primer envio', 'client_msg_id': cid}
+        client.post('/crm/api/enviar', json=body)  # primer envío
+        resp = client.post('/crm/api/enviar', json=body)  # reintento con mismo id
+
+    data = resp.get_json()
+    assert resp.status_code == 200
+    assert data.get('ok') is True
+    assert data.get('duplicate') is True
+
+    with app.app_context():
+        from app.models.wa_message import WaMessage
+        count = WaMessage.query.filter_by(client_msg_id=cid).count()
+    assert count == 1, 'Solo debe existir 1 WaMessage con el mismo client_msg_id'
+
+
+def test_ae28_client_msg_id_guardado_en_db(app, client):
+    """RC3: client_msg_id enviado en el POST se persiste en WaMessage."""
+    cid = 'test-uuid-guardado-001'
+    u = _mock_user()
+    with patch('app.routes.crm.http_req') as mhttp, \
+         patch('app.routes.crm.current_user', u), \
+         patch('app.utils.decorators.current_user', u):
+        mhttp.post.return_value = _mock_meta_ok()
+        client.post('/crm/api/enviar',
+                    json={'numero': '+51998979260', 'mensaje': 'con id', 'client_msg_id': cid})
+    with app.app_context():
+        from app.models.wa_message import WaMessage
+        msg = WaMessage.query.filter_by(client_msg_id=cid).first()
+    assert msg is not None
+    assert msg.client_msg_id == cid
+
+
+# ── Grupo 8: Transiciones de estado válidas (RC3 _TRANSICIONES_VALIDAS) ──────
+
+def test_ae29_transicion_enviado_a_fallido_es_valida(app):
+    """RC3: enviado → fallido es una transición válida (bug en RC2: bloqueada por _ORDEN_MSG)."""
+    from app.routes.crm import _TRANSICIONES_VALIDAS_MSG
+    assert ('enviado', 'fallido') in _TRANSICIONES_VALIDAS_MSG, \
+        "RC3: 'enviado → fallido' debe ser una transición válida en _TRANSICIONES_VALIDAS_MSG"
+
+
+def test_ae30_transicion_entregado_a_fallido_no_es_valida(app):
+    """RC3: entregado → fallido NO debe ser una transición válida (ya confirmado)."""
+    from app.routes.crm import _TRANSICIONES_VALIDAS_MSG
+    assert ('entregado', 'fallido') not in _TRANSICIONES_VALIDAS_MSG
+
+
+def test_ae31_transicion_leido_a_fallido_no_es_valida(app):
+    """RC3: leido → fallido NO debe revertir estado confirmado."""
+    from app.routes.crm import _TRANSICIONES_VALIDAS_MSG
+    assert ('leido', 'fallido') not in _TRANSICIONES_VALIDAS_MSG
+
+
+def test_ae32_transicion_aceptado_a_enviado_es_valida(app):
+    """RC3: aceptado → enviado es válida (webhook 'sent' después de API acceptance)."""
+    from app.routes.crm import _TRANSICIONES_VALIDAS_MSG
+    assert ('aceptado', 'enviado') in _TRANSICIONES_VALIDAS_MSG
+
+
+# ── Grupo 9: Auth real con LOGIN_DISABLED=False (RC3) ────────────────────────
+
+@pytest.fixture
+def app_auth_real():
+    """App con LOGIN_DISABLED=False para verificar que los endpoints realmente requieren auth."""
+    from app import create_app
+    _app = create_app({
+        'TESTING': True,
+        'SQLALCHEMY_DATABASE_URI': 'sqlite:///:memory:',
+        'WTF_CSRF_ENABLED': False,
+        'SERVER_NAME': 'localhost',
+        'SECRET_KEY': 'test-secret-auth-real',
+        'LOGIN_DISABLED': False,
+    })
+    with _app.app_context():
+        from app.extensions import db
+        from app.models.user import User
+        db.create_all()
+        import uuid as _uuid
+        from werkzeug.security import generate_password_hash
+        _phash = generate_password_hash('pass1234', method='pbkdf2:sha256')
+        # Usuario Master para tests de auth real
+        u_master = User(username='asesor_test', email='asesor@test.local',
+                        role='Master', dni='00000001')
+        u_master.password_hash = _phash
+        u_master.session_token = str(_uuid.uuid4())
+        db.session.add(u_master)
+        # Usuario sin permisos suficientes
+        u_operador = User(username='operador_test', email='operador@test.local',
+                          role='Operador', dni='00000002')
+        u_operador.password_hash = _phash
+        u_operador.session_token = str(_uuid.uuid4())
+        db.session.add(u_operador)
+        db.session.commit()
+        yield _app
+
+
+@pytest.fixture
+def client_auth(app_auth_real):
+    return app_auth_real.test_client()
+
+
+def _login_real(client, app_inst, username='asesor_test'):
+    """Simula sesión Flask-Login via manipulación directa de sesión (evita rate limit del form)."""
+    import uuid as _uuid
+    with app_inst.app_context():
+        from app.models.user import User
+        u = User.query.filter_by(username=username).first()
+        if not u:
+            return None
+        uid = str(u.id)
+        tok = u.session_token or str(_uuid.uuid4())
+    with client.session_transaction() as sess:
+        sess['_user_id'] = uid
+        sess['_fresh'] = True
+        sess['_session_token'] = tok
+    return uid
+
+
+def test_ae33_sin_auth_api_enviar_retorna_401(app_auth_real, client_auth):
+    """RC3 LOGIN_DISABLED=False: sin sesión → /crm/api/enviar retorna 401."""
+    with patch('app.routes.crm.http_req') as mhttp:
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_auth.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Sin auth'},
+            headers={'Content-Type': 'application/json'},
+        )
+    assert resp.status_code == 401, \
+        f"Se esperaba 401 sin auth, se obtuvo {resp.status_code}: {resp.data[:200]}"
+
+
+def test_ae34_rol_incorrecto_retorna_403(app_auth_real, client_auth):
+    """RC3: usuario Operador (no Master) → /crm/api/enviar retorna 403."""
+    _login_real(client_auth, app_auth_real, username='operador_test')
+    with patch('app.routes.crm.http_req') as mhttp:
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_auth.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Rol incorrecto'},
+            headers={'Content-Type': 'application/json'},
+        )
+    assert resp.status_code == 403, \
+        f"Se esperaba 403 con rol Operador, se obtuvo {resp.status_code}: {resp.data[:200]}"
+
+
+def test_ae35_master_autenticado_puede_enviar(app_auth_real, client_auth):
+    """RC3: usuario Master con sesión real → /crm/api/enviar retorna 200."""
+    _login_real(client_auth, app_auth_real, username='asesor_test')
+    with patch('app.routes.crm.http_req') as mhttp:
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_auth.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Master autenticado'},
+            headers={'Content-Type': 'application/json'},
+        )
+    assert resp.status_code == 200, \
+        f"Master autenticado debería recibir 200, se obtuvo {resp.status_code}: {resp.data[:200]}"
+    assert resp.get_json().get('ok') is True
+
+
+def test_ae36_sesion_vencida_sin_session_token_retorna_401(app_auth_real, client_auth):
+    """RC3: sesión con _user_id pero sin _session_token → enforce_single_session cierra sesión → 401."""
+    with app_auth_real.app_context():
+        from app.models.user import User
+        u = User.query.filter_by(username='asesor_test').first()
+        uid = str(u.id)
+    # Sesión con _user_id pero sin _session_token (simula token robado/vencido)
+    with client_auth.session_transaction() as sess:
+        sess['_user_id'] = uid
+        sess['_fresh'] = True
+        # _session_token deliberadamente ausente
+
+    with patch('app.routes.crm.http_req') as mhttp:
+        mhttp.post.return_value = _mock_meta_ok()
+        resp = client_auth.post(
+            '/crm/api/enviar',
+            json={'numero': '+51998979260', 'mensaje': 'Token vencido'},
+            headers={'Content-Type': 'application/json'},
+        )
+    # enforce_single_session cierra la sesión cuando no hay _session_token → 401
+    assert resp.status_code in (401, 302), \
+        f"Sesión sin token debería resultar en 401 o redirect, se obtuvo {resp.status_code}"

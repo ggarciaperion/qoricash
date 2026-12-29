@@ -89,6 +89,16 @@ WA_HEADER_IMAGE   = os.environ.get('WA_HEADER_IMAGE',    'https://www.qoricash.p
 WA_API_URL        = get_messages_url(WA_PHONE_ID)  # version via META_GRAPH_API_VERSION env var
 CRM_API_KEY       = os.environ.get('CRM_API_KEY',        'qoricash_crm_2026')
 
+# Tabla explícita de transiciones válidas para WaMessage.estado_entrega.
+# Reemplaza _ORDEN_MSG (que bloqueaba 'enviado → fallido' al asignar valor 1 a ambos).
+_TRANSICIONES_VALIDAS_MSG = frozenset({
+    ('', 'aceptado'), ('', 'incierto'), ('', 'enviado'), ('', 'fallido'),
+    ('incierto', 'enviado'), ('incierto', 'fallido'),
+    ('aceptado', 'enviado'), ('aceptado', 'fallido'),
+    ('enviado', 'fallido'), ('enviado', 'entregado'),
+    ('entregado', 'leido'),
+})
+
 
 
 # ── Panel CRM WhatsApp ───────────────────────────────────────────
@@ -378,9 +388,10 @@ def api_bot_status(numero):
 @login_required
 @require_role('Master')
 def api_enviar():
-    data   = request.get_json()
-    numero = data.get('numero', '').strip()
-    texto  = data.get('mensaje', '').strip()
+    data           = request.get_json()
+    numero         = data.get('numero', '').strip()
+    texto          = data.get('mensaje', '').strip()
+    _client_msg_id = data.get('client_msg_id', '').strip()
 
     if not numero or not texto:
         return jsonify({'ok': False, 'error': 'Faltan datos'}), 400
@@ -392,6 +403,12 @@ def api_enviar():
     # numero_db: con + (como está guardado en WaMessage); destino_wa: sin + (para Meta API)
     numero_db  = f'+{digits}'
     destino_wa = digits
+
+    # Dedup server-side: si el frontend reintenta con el mismo client_msg_id ya procesado
+    if _client_msg_id:
+        _existing = WaMessage.query.filter_by(client_msg_id=_client_msg_id).first()
+        if _existing:
+            return jsonify(ok=True, estado_atencion='en_atencion', duplicate=True)
 
     from app.models.wa_bot_session import WaBotSession
     ses = WaBotSession.query.filter_by(numero=numero_db).with_for_update().first()
@@ -437,7 +454,8 @@ def api_enviar():
             tipo           = 'mensaje',
             origen         = 'asesor',
             wa_id          = _wamid,
-            estado_entrega = 'enviado',
+            estado_entrega = 'aceptado' if _wamid else 'incierto',
+            client_msg_id  = _client_msg_id,
         )
         db.session.add(msg)
         if not ses:
@@ -957,13 +975,13 @@ def webhook_receive():
                     # ── Delivery status para mensajes directos del asesor (WaMessage) ──
                     _ST_MAP_MSG = {'sent': 'enviado', 'delivered': 'entregado',
                                    'read': 'leido', 'failed': 'fallido'}
-                    _ORDEN_MSG  = {'': 0, 'enviado': 1, 'fallido': 1, 'entregado': 2, 'leido': 3}
                     _estado_msg = _ST_MAP_MSG.get(_st_status, '')
                     if _estado_msg:
                         try:
                             _wa_msg = WaMessage.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
                             if _wa_msg:
-                                if _ORDEN_MSG.get(_estado_msg, 0) > _ORDEN_MSG.get(_wa_msg.estado_entrega or '', 0):
+                                _actual = _wa_msg.estado_entrega or ''
+                                if (_actual, _estado_msg) in _TRANSICIONES_VALIDAS_MSG:
                                     _wa_msg.estado_entrega = _estado_msg
                         except Exception as _em:
                             log.warning('[Webhook] WaMessage estado_entrega: %s', _em)
