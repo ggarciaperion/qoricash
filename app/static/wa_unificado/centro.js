@@ -25,7 +25,7 @@
     estado:         () => _get(BASE_WAC + '/api/estado'),
 
     // Acciones — CRM (donde vive la lógica real)
-    enviar:          (numero, mensaje)          => _post(BASE_CRM + '/api/enviar', {numero, mensaje}),
+    enviar:          (numero, mensaje, clientMsgId) => _post(BASE_CRM + '/api/enviar', {numero, mensaje, client_msg_id: clientMsgId || ''}),
     nota:            (numero, nota)             => _post(BASE_CRM + '/api/nota', {numero, texto: nota}),
     asignar:         (numero, accion) => _post(BASE_CRM + '/api/asignar', {numero, accion}),
     resolver:        (numero)                   => _post(BASE_CRM + '/api/resolver/' + enc(numero)),
@@ -43,8 +43,15 @@
       _manejarAccesoDenegado();
       return Promise.reject({ok: false, error: 'forbidden', status: 403});
     }
-    // Detectar respuestas HTML donde se esperaba JSON (redirección de login)
     const ct = r.headers.get('content-type') || '';
+    // 4xx/5xx: return as API error (do NOT treat as session expiry)
+    if (r.status >= 400) {
+      if (ct.includes('json') || ct.includes('javascript')) {
+        return r.json().catch(() => ({ok: false, error: `Error HTTP ${r.status}`}));
+      }
+      return Promise.resolve({ok: false, error: `Error HTTP ${r.status}`});
+    }
+    // 2xx non-JSON: likely a login redirect followed → session expired
     if (!ct.includes('json') && !ct.includes('javascript')) {
       _manejarSesionVencida();
       return Promise.reject({ok: false, error: 'auth', status: r.status});
@@ -61,11 +68,15 @@
       });
   }
 
+  function _csrfToken() {
+    return (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  }
+
   function _post(url, body) {
     return fetch(url, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {'Content-Type': 'application/json'},
+      headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrfToken()},
       body: JSON.stringify(body || {}),
     }).then(_handleResponse)
       .catch(e => {
@@ -82,6 +93,10 @@
     // Detener polling — la sesión venció, no tiene sentido seguir consultando
     clearInterval(S.pollId);
     S.pollId = null;
+
+    // Bloquear envíos: el asesor no debe seguir enviando con sesión vencida
+    S.ready = false;
+    setDisplay('wacChatInputBar', 'none');
 
     // Ocultar conversaciones privadas: limpiar el área de mensajes
     const area = document.getElementById('wacMensajes');
@@ -377,7 +392,11 @@
       const cls    = esNota ? 'wac-msg wac-msg-nota' : (esSal ? 'wac-msg wac-msg-out' : 'wac-msg wac-msg-in');
       const texto  = esc(m.contenido || m.mensaje || '');
       const hora   = fmtFechaHora(m.created_at || m.fecha);
-      const entrega = (esSal && m.estado_entrega) ? '<small class="wac-entrega">' + esc(m.estado_entrega) + '</small>' : '';
+      const _tickIcon = {enviado: '⏳', entregado: '✓', leido: '✓✓', fallido: '❌'};
+      const _tickCls  = {enviado: 'wac-tick-sent', entregado: 'wac-tick-delivered', leido: 'wac-tick-read', fallido: 'wac-tick-failed'};
+      const entrega = (esSal && m.estado_entrega)
+        ? '<small class="wac-entrega ' + (_tickCls[m.estado_entrega] || '') + '">' + (_tickIcon[m.estado_entrega] || esc(m.estado_entrega)) + '</small>'
+        : '';
       return '<div class="' + cls + '">' +
         (esNota ? '<div class="wac-nota-label">📌 Nota interna</div>' : '') +
         '<div class="wac-msg-bubble">' + texto + '</div>' +
@@ -505,15 +524,19 @@
     const texto = input.value.trim();
     const key = draftKey(), destinatario = S.numero, nota = S.modoNota;
     if (!texto || sending.has(key)) return;
+    const clientMsgId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : '';
     sending.add(key);
     input.value = '';
     S.drafts.delete(key);
     syncEditor();
     try {
-      const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto));
+      const res = await (nota ? API.nota(destinatario, texto) : API.enviar(destinatario, texto, clientMsgId));
       if (!(res.ok || res.success || res.enviado)) {
         S.drafts.set(key, texto);
-        alert('Confirma el historial de ' + fmtNum(destinatario) + ' antes de reintentar. Se conservó el borrador.');
+        const motivo = res.ventana_cerrada
+          ? 'La ventana de 24 horas ha cerrado — el cliente no ha escrito recientemente.\n\nUsa el botón "Iniciar Conversación" para contactarlo mediante una plantilla.'
+          : (res.error || 'No se pudo enviar el mensaje.');
+        alert(motivo + '\n\nSe conservó el borrador.');
       } else if (destinatario === S.numero) {
         if (!nota && res.estado_atencion === 'en_atencion') {
           S.botActivo = false;
@@ -521,6 +544,11 @@
           setText('wacBotLabel', 'Devolver al bot');
         }
         await refreshMessages(true);
+      }
+    } catch (e) {
+      // auth/forbidden throws (from _post re-throw): preserve draft so asesor doesn't lose text
+      if (e && (e.error === 'auth' || e.error === 'forbidden')) {
+        S.drafts.set(key, texto);
       }
     } finally {
       sending.delete(key);

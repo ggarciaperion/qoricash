@@ -89,6 +89,16 @@ WA_HEADER_IMAGE   = os.environ.get('WA_HEADER_IMAGE',    'https://www.qoricash.p
 WA_API_URL        = get_messages_url(WA_PHONE_ID)  # version via META_GRAPH_API_VERSION env var
 CRM_API_KEY       = os.environ.get('CRM_API_KEY',        'qoricash_crm_2026')
 
+# Tabla explícita de transiciones válidas para WaMessage.estado_entrega.
+# Reemplaza _ORDEN_MSG (que bloqueaba 'enviado → fallido' al asignar valor 1 a ambos).
+_TRANSICIONES_VALIDAS_MSG = frozenset({
+    ('', 'aceptado'), ('', 'incierto'), ('', 'enviado'), ('', 'fallido'),
+    ('incierto', 'enviado'), ('incierto', 'fallido'),
+    ('aceptado', 'enviado'), ('aceptado', 'fallido'),
+    ('enviado', 'fallido'), ('enviado', 'entregado'),
+    ('entregado', 'leido'),
+})
+
 
 
 # ── Panel CRM WhatsApp ───────────────────────────────────────────
@@ -378,9 +388,10 @@ def api_bot_status(numero):
 @login_required
 @require_role('Master')
 def api_enviar():
-    data   = request.get_json()
-    numero = data.get('numero', '').strip()
-    texto  = data.get('mensaje', '').strip()
+    data           = request.get_json()
+    numero         = data.get('numero', '').strip()
+    texto          = data.get('mensaje', '').strip()
+    _client_msg_id = data.get('client_msg_id', '').strip()
 
     if not numero or not texto:
         return jsonify({'ok': False, 'error': 'Faltan datos'}), 400
@@ -392,6 +403,12 @@ def api_enviar():
     # numero_db: con + (como está guardado en WaMessage); destino_wa: sin + (para Meta API)
     numero_db  = f'+{digits}'
     destino_wa = digits
+
+    # Dedup server-side: si el frontend reintenta con el mismo client_msg_id ya procesado
+    if _client_msg_id:
+        _existing = WaMessage.query.filter_by(client_msg_id=_client_msg_id).first()
+        if _existing:
+            return jsonify(ok=True, estado_atencion='en_atencion', duplicate=True)
 
     from app.models.wa_bot_session import WaBotSession
     ses = WaBotSession.query.filter_by(numero=numero_db).with_for_update().first()
@@ -406,7 +423,11 @@ def api_enviar():
         'type': 'text',
         'text': {'body': texto},
     }
-    resp = http_req.post(WA_API_URL, headers=headers, json=payload, timeout=10)
+    try:
+        resp = http_req.post(WA_API_URL, headers=headers, json=payload, timeout=10)
+    except Exception as exc:
+        log.error(f'[CRM] Excepción al enviar a {destino_wa}: {exc}')
+        return jsonify({'ok': False, 'error': 'No se pudo conectar con la API de WhatsApp. Reintenta.'}), 503
 
     if resp.status_code == 200:
         # Recuperar nombre/empresa del historial para que el sidebar no pierda el nombre
@@ -418,15 +439,23 @@ def api_enviar():
         ).order_by(WaMessage.id.desc()).first()
         nombre_contacto  = prev.nombre  if prev else ''
         empresa_contacto = prev.empresa if prev else ''
+        # Extraer wamid de la respuesta Meta para rastrear estado de entrega
+        try:
+            _wamid = resp.json().get('messages', [{}])[0].get('id', '')
+        except Exception:
+            _wamid = ''
         msg = WaMessage(
-            numero    = numero_db,
-            nombre    = nombre_contacto,
-            empresa   = empresa_contacto,
-            mensaje   = texto,
-            direccion = 'saliente',
-            leido     = True,
-            tipo      = 'mensaje',
-            origen    = 'asesor',
+            numero         = numero_db,
+            nombre         = nombre_contacto,
+            empresa        = empresa_contacto,
+            mensaje        = texto,
+            direccion      = 'saliente',
+            leido          = True,
+            tipo           = 'mensaje',
+            origen         = 'asesor',
+            wa_id          = _wamid,
+            estado_entrega = 'aceptado' if _wamid else 'incierto',
+            client_msg_id  = _client_msg_id,
         )
         db.session.add(msg)
         if not ses:
@@ -444,12 +473,18 @@ def api_enviar():
             err_msg  = err_body.get('message', 'Error API')
             err_data = err_body.get('error_data', {})
             log.error(f'[CRM] Error enviando a {destino_wa}: code={err_code} msg={err_msg} data={err_data} body={resp.text[:500]}')
-            # Código 131026: ventana de 24h expirada — solo se permiten templates
-            if '131026' in str(err_code) or '131026' in str(err_msg):
+            # 131047: ventana de 24h cerrada (re-engagement) — solo templates
+            if '131047' in str(err_code) or '131047' in str(err_msg):
                 return jsonify({
                     'ok': False,
                     'ventana_cerrada': True,
                     'error': 'Ventana de 24h cerrada — el cliente no ha escrito recientemente.',
+                }), 400
+            # 131026: Message Undeliverable (destinatario no puede recibir mensajes)
+            if '131026' in str(err_code) or '131026' in str(err_msg):
+                return jsonify({
+                    'ok': False,
+                    'error': 'El mensaje no pudo entregarse — el destinatario no puede recibir mensajes en este momento.',
                 }), 400
             return jsonify({'ok': False, 'error': f'({err_code}) {err_msg} [to:{destino_wa}]'}), 400
         except Exception:
@@ -937,6 +972,20 @@ def webhook_receive():
                     _st_status = st.get('status', '')  # sent / delivered / read / failed
                     if not _st_wa_id or not _st_status:
                         continue
+                    # ── Delivery status para mensajes directos del asesor (WaMessage) ──
+                    _ST_MAP_MSG = {'sent': 'enviado', 'delivered': 'entregado',
+                                   'read': 'leido', 'failed': 'fallido'}
+                    _estado_msg = _ST_MAP_MSG.get(_st_status, '')
+                    if _estado_msg:
+                        try:
+                            _wa_msg = WaMessage.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
+                            if _wa_msg:
+                                _actual = _wa_msg.estado_entrega or ''
+                                if (_actual, _estado_msg) in _TRANSICIONES_VALIDAS_MSG:
+                                    _wa_msg.estado_entrega = _estado_msg
+                        except Exception as _em:
+                            log.warning('[Webhook] WaMessage estado_entrega: %s', _em)
+
                     registro = WaCampanaProspecto.query.filter_by(wa_id=_st_wa_id).with_for_update().first()
                     if not registro:
                         continue
